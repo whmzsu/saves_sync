@@ -1,5 +1,6 @@
 package dev.savesync.mobile.sync
 
+import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.SyncConfig
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.domain.TriggerSource
@@ -184,6 +185,8 @@ class SyncCoordinator(
         var uncheckedReason: String? = null
         var remoteChecked = false
         var aggregate = ReconcileResult()
+        /** 真正读到内容的根——落状态时只认这批，没检查过的不许替它记账。 */
+        val checked = ArrayList<RootBinding>(roots.size)
 
         for (binding in roots) {
             // 手动请求在队列里 → 自动源在 root 边界让位（不打断单次写盘）
@@ -207,6 +210,7 @@ class SyncCoordinator(
                 if (uncheckedReason == null) uncheckedReason = scan.uncheckedReason
                 continue
             }
+            checked += binding
 
             val transferAllowed = trigger.transferAllowed(source, config, binding.emulatorId)
             val needReconcile = trigger.needRemoteReconcile(
@@ -245,17 +249,21 @@ class SyncCoordinator(
         // §9.1.1 写入规则：'*' 行只代表全量。单模拟器成功绝不能写它，
         // 否则"单模拟器同步后全局显示已同步"——节奏带会谎报全机已同步。
         val fullScope = scope == SyncScope.All
+        // '*' 是"全量"的意思：只要还有根没读到，这轮就不是全量成功。
+        // per-emulator 行只写给 [checked]——没检查过的根不许替它记成功/失败，
+        // 否则主页会给一个打不开的目录显示"已同步"（真机实测踩到过）。
+        val fullCovered = fullScope && uncheckedRoots == 0
         when {
             aggregate.failed > 0 -> {
-                // 失败两种 scope 一样：'*' 行 + 失败项都写
+                // 失败两种 scope 一样：'*' 行 + 实际检查过的项都写
                 stateStore.markFailure(SYNC_ALL, attemptAt, "RECONCILE_FAILED", aggregate.errorMessage ?: "", finishedAt)
-                for (b in roots) {
+                for (b in checked) {
                     stateStore.markFailure(b.emulatorId, attemptAt, "RECONCILE_FAILED", aggregate.errorMessage ?: "", finishedAt)
                 }
             }
             aggregate.pendingDelete > 0 -> {
-                if (fullScope) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
-                for (b in roots) {
+                if (fullCovered) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
+                for (b in checked) {
                     stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
                     stateStore.setPending(b.emulatorId, aggregate.pendingDelete, finishedAt)
                 }
@@ -265,13 +273,13 @@ class SyncCoordinator(
             aggregate.blocked > 0 -> {
                 val reason = aggregate.blockedReason ?: "存档目录可能选得太宽，已暂停上传"
                 stateStore.markFailure(SYNC_ALL, attemptAt, "ROOT_TOO_BROAD", reason, finishedAt)
-                for (b in roots) {
+                for (b in checked) {
                     stateStore.markFailure(b.emulatorId, attemptAt, "ROOT_TOO_BROAD", reason, finishedAt)
                 }
             }
             remoteChecked -> {
-                if (fullScope) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
-                for (b in roots) stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
+                if (fullCovered) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
+                for (b in checked) stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
             }
             // 只巡检没传输：不写 success，避免节奏带撒谎（§9.1.1）
         }

@@ -315,7 +315,12 @@ class SyncCoordinatorTest {
         assertFalse(r.checkedNothing, "还有一个根是好的，这次同步确实跑了")
         assertEquals(1, f.reconcileCalls, "只对可读的那个根对账")
         assertEquals("1 个存档目录这次打不开，已跳过", r.note)
-        assertTrue(f.state.rows["*"]!!.lastSuccessAt != null)
+
+        assertTrue(f.state.rows["ppsspp"]!!.lastSuccessAt != null, "读到的根照常记成功")
+        // 真机实测踩到过：这里若不筛 checked，主页会给打不开的目录显示"已同步、
+        // 刚刚"，用户以为它刚同步过——比结果页说错更隐蔽
+        assertNull(f.state.rows["retroarch"]!!.lastSuccessAt, "没检查过的根不许记成功")
+        assertNull(f.state.rows["*"]!!.lastSuccessAt, "还有根没读到，就不是全量成功")
     }
 
     @Test
