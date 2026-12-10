@@ -112,8 +112,15 @@ class CloudPullServiceTest {
         return Kit(fs, backend, enumerator, bindings, snapshots, versions, clock, wired, service)
     }
 
-    private fun seedFile(k: Kit, gameId: String = "psp:ULJM05440", path: String = "SAVEDATA/ULJM05440", text: String = "SAVE-1") {
-        k.backend.seed(gameId, path, text.encodeToByteArray(), uploadedAt = 1_000L, device = "other")
+    private fun seedFile(
+        k: Kit,
+        gameId: String = "psp:ULJM05440",
+        path: String = "SAVEDATA/ULJM05440",
+        text: String = "SAVE-1",
+        uploadedAt: Long = 1_000L,
+        device: String = "other",
+    ) {
+        k.backend.seed(gameId, path, text.encodeToByteArray(), uploadedAt = uploadedAt, device = device)
     }
 
     // ── plan ────────────────────────────────────────────────────────────────────
@@ -129,7 +136,7 @@ class CloudPullServiceTest {
         assertEquals("ppsspp", item.emulatorId)
         assertEquals(LocalPresence.MISSING, item.local)
         assertTrue(item.selectable)
-        assertEquals(setOf(item.key), plan.defaultSelection)
+        assertEquals(setOf(item.defaultVersionKey!!), plan.defaultSelection)
         assertEquals(1, plan.missingCount)
     }
 
@@ -316,7 +323,7 @@ class CloudPullServiceTest {
         val plan = k.service.plan().getOrThrow()
 
         // 故意把"已一致"的项塞进选择集：不该被处理
-        val outcome = k.service.pull(plan, setOf(plan.items.single().key))
+        val outcome = k.service.pull(plan, setOf(plan.items.single().defaultVersionKey!!))
 
         assertEquals(0, outcome.downloaded)
         assertEquals(0, outcome.failed)
@@ -349,5 +356,70 @@ class CloudPullServiceTest {
 
         assertNull(plan.guardMessage)
         assertEquals(500, plan.items.size)
+    }
+
+    // ── 同一槽位多版本（两台机器不同进度） ─────────────────────────────────────
+
+    @Test
+    fun `plan 保留全部版本 默认只勾最新一版`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "OLD", uploadedAt = 1_000L, device = "devA")
+        seedFile(k, text = "NEW", uploadedAt = 2_000L, device = "devB")
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertEquals(2, item.versions.size)
+        assertEquals(2_000L, item.remote!!.modifiedAt, "remote 始终是最新一版")
+        assertEquals("devB", item.remote!!.deviceId)
+        assertEquals(item.remote!!.versionKey, item.defaultVersionKey, "默认选的就是最新版")
+        assertEquals(setOf(item.defaultVersionKey!!), k.service.plan().getOrThrow().defaultSelection)
+    }
+
+    @Test
+    fun `pull 按选中的旧版本写回 不被最新版顶掉`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "OLD-CONTENT", uploadedAt = 1_000L, device = "devA")
+        seedFile(k, text = "NEW-CONTENT", uploadedAt = 2_000L, device = "devB")
+        val plan = k.service.plan().getOrThrow()
+        val item = plan.items.single()
+        val oldKey = item.versions.first { it.deviceId == "devA" }.versionKey
+
+        val outcome = k.service.pull(plan, setOf(oldKey))
+
+        assertEquals(0, outcome.failed, outcome.errors.joinToString())
+        assertEquals(1, outcome.downloaded)
+        assertEquals("OLD-CONTENT", k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440")?.decodeToString())
+    }
+
+    @Test
+    fun `pull 同一槽位勾多版也只恢复一版`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "OLD", uploadedAt = 1_000L, device = "devA")
+        seedFile(k, text = "NEW", uploadedAt = 2_000L, device = "devB")
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, plan.items.single().versions.map { it.versionKey }.toSet())
+
+        assertEquals(1, outcome.downloaded, "一个槽位一次只写一版，不能把两版叠进同一路径")
+        assertEquals(0, outcome.failed)
+    }
+
+    @Test
+    fun `pull 选中版本已从云端消失时明确报错`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "OLD", uploadedAt = 1_000L, device = "devA")
+        seedFile(k, text = "NEW", uploadedAt = 2_000L, device = "devB")
+        val plan = k.service.plan().getOrThrow()
+        val oldKey = plan.items.single().versions.first { it.deviceId == "devA" }.versionKey
+        // 模拟另一台设备把旧版淘汰了
+        val slotKey = "psp:ULJM05440\nSAVEDATA/ULJM05440"
+        k.backend.remote[slotKey] = k.backend.remote.getValue(slotKey)
+            .filter { it.versionKey != oldKey }.toMutableList()
+
+        val outcome = k.service.pull(plan, setOf(oldKey))
+
+        assertEquals(1, outcome.failed)
+        assertTrue(outcome.errors.single().contains("消失"), outcome.errors.single())
+        assertEquals(0, outcome.downloaded)
     }
 }

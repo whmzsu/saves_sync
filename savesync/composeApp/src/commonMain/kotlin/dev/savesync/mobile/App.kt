@@ -127,6 +127,7 @@ fun App(container: AppContainer) {
                     state = home,
                     now = now,
                     formatClock = container.formatClock,
+                    deviceId = container.deviceId,
                     syncing = syncing,
                     syncingLabel = syncingLabel,
                     onConnectCloud = { screen = Screen.CloudConfig },
@@ -194,6 +195,7 @@ fun App(container: AppContainer) {
                             scope.launch { refresh() }
                         },
                         formatClock = container.formatClock,
+                        deviceId = container.deviceId,
                     )
                 }
 

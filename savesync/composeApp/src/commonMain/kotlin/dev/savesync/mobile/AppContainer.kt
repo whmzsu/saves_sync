@@ -59,6 +59,11 @@ class AppContainer(
     },
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
     val formatClock: (Long) -> String = { "" },
+    /**
+     * 本机完整 deviceId（`d`+8 hex，持久化于 app_setting）。UI 用它显示"本机 ID"，
+     * 并在恢复页把本机上传的版本标出来。空串 = 未注入（单测/降级），界面不显示标记。
+     */
+    val deviceId: String = "",
 
     // ── M5 收口（v1.21）：已确认的绑定也要重验 ──────────────────────────────
     /**

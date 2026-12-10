@@ -37,7 +37,15 @@ data class PullItem(
     val emulatorId: String?,
     val emulatorName: String,
     val displayName: String,
+    /** 最新一版：用于本地状态比较与默认显示。 */
     val remote: RemoteSlot?,
+    /**
+     * 该槽位的全部云端版本，按时间倒序（`list()` 已排好）。
+     *
+     * 换机时同一槽位可能有多台设备传上来的并列版本（KEEP_BOTH 冲突组）。
+     * 默认给 `listOfNotNull(remote)`——单版本的常见情况不用调用方重复填。
+     */
+    val versions: List<RemoteSlot> = listOfNotNull(remote),
     /** 存档根目录（写回目标的前半段）。 */
     val rootPath: String,
     /** 写回目标（`rootPath` + `slotPath`）。 */
@@ -48,8 +56,11 @@ data class PullItem(
 ) {
     val key: String get() = ref.key
 
+    /** 默认恢复的版本键（最新一版）；选择集里存的就是它。 */
+    val defaultVersionKey: String? get() = versions.firstOrNull()?.versionKey
+
     /** 可选 = 有明确去处且本地不是"已经一致"。 */
-    val selectable: Boolean get() = problem == null && local != LocalPresence.SAME
+    val selectable: Boolean get() = problem == null && local != LocalPresence.SAME && defaultVersionKey != null
 }
 
 data class PullPlan(
@@ -64,9 +75,16 @@ data class PullPlan(
     val guardMessage: String? = null,
 ) {
 
-    /** 默认只勾"本地没有"的：换机的标准场景，零风险。 */
+    /**
+     * 默认只勾"本地没有"的**最新一版**：换机的标准场景，零风险。
+     *
+     * 选择集里存版本键（`versionKey`）而不是槽位键——同一槽位可能有多台设备的并列版本，
+     * 只说"选这个槽位"无法确定拉哪一版。版本键全局唯一，能精确定位。
+     */
     val defaultSelection: Set<String> =
-        items.filter { it.selectable && it.local == LocalPresence.MISSING }.map { it.key }.toSet()
+        items.filter { it.selectable && it.local == LocalPresence.MISSING }
+            .mapNotNull { it.defaultVersionKey }
+            .toSet()
 
     val sameCount: Int = items.count { it.local == LocalPresence.SAME }
     val blockedCount: Int = items.count { it.problem != null }
@@ -171,8 +189,8 @@ class CloudPullService(
         if (binding == null) return blocked("还没有确认 $name 的存档目录")
         if (binding.capability != RootCapability.READ_WRITE) return blocked("存档目录是只读的，写不进去")
 
-        val remote = backend.list(ref.gameId, ref.slotPath).getOrNull()?.firstOrNull()
-            ?: return blocked("云端没有可用版本")
+        val allVersions = backend.list(ref.gameId, ref.slotPath).getOrNull().orEmpty()
+        val remote = allVersions.firstOrNull() ?: return blocked("云端没有可用版本")
 
         val localPath = join(binding.path, ref.slotPath)
         val local = localStateOf(localPath, ref.slotKind, remote)
@@ -182,6 +200,7 @@ class CloudPullService(
             emulatorName = name,
             displayName = label,
             remote = remote,
+            versions = allVersions,
             rootPath = binding.path,
             localPath = localPath,
             local = local,
@@ -211,19 +230,29 @@ class CloudPullService(
 
     // ── 执行 ────────────────────────────────────────────────────────────────────
 
+    /**
+     * @param selection 选中的**版本键**集合（`versionKey`），不是槽位键。
+     *
+     * 一个槽位只恢复一版——即使同一 slot 下用户在 UI 上勾了多版，这里也只取它列出的第一个，
+     * 绝不把两版先后写进同一个本地路径（那等于让最后下载的那版静默覆盖前面那版）。
+     */
     suspend fun pull(plan: PullPlan, selection: Set<String>): PullOutcome {
-        val chosen = plan.items.filter { it.key in selection && it.selectable }
+        val chosen = plan.items.mapNotNull { item ->
+            if (!item.selectable) return@mapNotNull null
+            val version = item.versions.firstOrNull { it.versionKey in selection } ?: return@mapNotNull null
+            item to version
+        }
         if (chosen.isEmpty()) return PullOutcome()
 
         var downloaded = 0
         val errors = ArrayList<String>()
-        for (item in chosen) {
+        for ((item, version) in chosen) {
             val adapter = item.emulatorId?.let { adapters.byEmulatorId(it) }
             if (adapter == null) {
                 errors += "${item.displayName}：适配器已不可用"
                 continue
             }
-            runCatching { pullOne(adapter, item) }
+            runCatching { pullOne(adapter, item, version) }
                 .onSuccess { downloaded++ }
                 .onFailure { errors += "${item.displayName}：${it.message ?: "恢复失败"}" }
         }
@@ -232,11 +261,13 @@ class CloudPullService(
         return PullOutcome(downloaded, errors.size, errors.take(5), published)
     }
 
-    private suspend fun pullOne(adapter: EmulatorAdapter, item: PullItem) {
+    private suspend fun pullOne(adapter: EmulatorAdapter, item: PullItem, selectedVersion: RemoteSlot) {
         val ref = item.ref
-        // 必须重新 list：download 依赖后端内部的"槽位上下文"，且清单里的版本可能已被淘汰
-        val remote = backend.list(ref.gameId, ref.slotPath).getOrNull()?.firstOrNull()
-            ?: throw IllegalStateException("云端版本已消失，请重新扫描")
+        // 必须重新 list：download 依赖后端内部的"槽位上下文"，且清单里的版本可能已被淘汰。
+        // 按 versionKey 精确找回用户选的那一版——不能图省事取 firstOrNull()，那会悄悄下成最新版。
+        val remote = backend.list(ref.gameId, ref.slotPath).getOrNull()
+            ?.firstOrNull { it.versionKey == selectedVersion.versionKey }
+            ?: throw IllegalStateException("选中的云端版本已消失，请重新扫描")
 
         val tmp = prepareTemp(ref.slotKind)
         backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()

@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * 1. **默认只勾"本地没有"的**。已存在的一律默认不勾——覆盖别人的档必须是人主动勾。
  * 2. **不可选中的项点了也没反应**：同意的动作只针对"有明确去处"的条目。
  * 3. **一个都没勾时明确提示**，不发请求、不发布清单（空操作不该往云端写东西）。
+ *
+ * `selected` 里存的是**版本键**（`versionKey`）不是槽位键：同一槽位可能有多台设备的
+ * 并列版本，一个槽位一次只恢复一版，选中哪一版必须是确定的。
  */
 data class RestoreUiState(
     val loading: Boolean = true,
@@ -65,14 +68,41 @@ class RestoreController(
         )
     }
 
+    /**
+     * 点整行的勾选框：选中该槽位的**默认版本**（最新一版），已选则取消。
+     *
+     * 参数仍是槽位键（`item.key`），保持旧的调用契约；具体选了哪一版由 [selectVersion] 决定。
+     * 点整行时如果用户之前选过旧版，这里先把该槽位的旧选择清掉，再落回最新版——
+     * 否则"取消再勾"会因为旧版还留在集合里而表现为没反应。
+     */
     fun toggle(key: String) {
         val current = _state.value
         val plan = current.plan ?: return
         val item = plan.items.firstOrNull { it.key == key } ?: return
         if (!item.selectable) return
-        val next = if (key in current.selected) current.selected - key else current.selected + key
+        val default = item.defaultVersionKey ?: return
+        val wasChosen = item.versions.any { it.versionKey in current.selected }
+        val withoutThis = current.selected - item.versions.map { it.versionKey }.toSet()
+        val next = if (wasChosen) withoutThis else withoutThis + default
         _state.value = current.copy(selected = next, message = null)
     }
+
+    /**
+     * 在展开的版本列表里单选某一版（互斥：同一槽位只保留一个版本键）。
+     * 版本键不属于该槽位时直接忽略，防止 UI 传错导致张冠李戴。
+     */
+    fun selectVersion(key: String, versionKey: String) {
+        val current = _state.value
+        val plan = current.plan ?: return
+        val item = plan.items.firstOrNull { it.key == key } ?: return
+        if (!item.selectable || item.versions.none { it.versionKey == versionKey }) return
+        val withoutThis = current.selected - item.versions.map { it.versionKey }.toSet()
+        _state.value = current.copy(selected = withoutThis + versionKey, message = null)
+    }
+
+    /** 某个槽位当前选中的版本键（未选返回 null）。UI 用它决定展开区哪一项打勾。 */
+    fun chosenVersionOf(item: PullItem): String? =
+        item.versions.firstOrNull { it.versionKey in _state.value.selected }?.versionKey
 
     /** 按模拟器整组勾选（列表里一个模拟器可能十几个游戏，逐个点太累）。 */
     fun toggleGroup(emulatorName: String, select: Boolean) {
@@ -80,10 +110,14 @@ class RestoreController(
         val plan = current.plan ?: return
         val keys = plan.items
             .filter { it.emulatorName == emulatorName && it.selectable }
-            .map { it.key }
+            .mapNotNull { it.defaultVersionKey }
             .toSet()
         if (keys.isEmpty()) return
-        val next = if (select) current.selected + keys else current.selected - keys
+        val allKeys = plan.items
+            .filter { it.emulatorName == emulatorName }
+            .flatMap { it.versions.map { v -> v.versionKey } }
+            .toSet()
+        val next = if (select) current.selected + keys else current.selected - allKeys
         _state.value = current.copy(selected = next, message = null)
     }
 

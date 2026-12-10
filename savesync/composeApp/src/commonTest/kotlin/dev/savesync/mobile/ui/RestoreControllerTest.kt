@@ -22,12 +22,16 @@ class RestoreControllerTest {
         emulator: String = "PPSSPP",
         local: LocalPresence = LocalPresence.MISSING,
         problem: String? = null,
+        // 版本键必须按游戏区分——真实 versionKey 含时间戳+设备+校验，全局唯一；
+        // 若几个 item 共用同一个键，Set 会把它们折叠成一个，全选测试会假失败。
+        versions: List<RemoteSlot> = listOf(RemoteSlot("v1-$gameId-abcd1234", "abcd1234", 1_000L, "other", 100L)),
     ) = PullItem(
         ref = RemoteSlotRef(gameId, "SAVEDATA/${gameId.substringAfter(':')}", SlotKind.DIRECTORY),
         emulatorId = if (problem == null) "ppsspp" else null,
         emulatorName = emulator,
         displayName = name,
-        remote = if (problem == null) RemoteSlot("v1-x-abcd1234", "abcd1234", 1_000L, "other", 100L) else null,
+        remote = versions.firstOrNull(),
+        versions = versions,
         rootPath = "/root",
         localPath = "/root/SAVEDATA/x",
         local = local,
@@ -47,7 +51,7 @@ class RestoreControllerTest {
 
         c.start()
 
-        assertEquals(setOf(item("psp:A").key), c.state.value.selected)
+        assertEquals(setOf(item("psp:A").defaultVersionKey!!), c.state.value.selected)
         assertEquals(1, c.state.value.selectedCount)
         assertTrue(c.state.value.canRestore)
     }
@@ -63,7 +67,7 @@ class RestoreControllerTest {
 
         c.toggle(item("psp:B").key)
 
-        assertEquals(setOf(item("psp:A").key), c.state.value.selected)
+        assertEquals(setOf(item("psp:A").defaultVersionKey!!), c.state.value.selected)
     }
 
     @Test
@@ -126,7 +130,7 @@ class RestoreControllerTest {
         val ok = c.restore()
 
         assertTrue(ok)
-        assertEquals(setOf(item("psp:A").key), received)
+        assertEquals(setOf(item("psp:A").defaultVersionKey!!), received)
         assertEquals(0, c.state.value.selectedCount)
         val outcome = assertNotNull(c.state.value.outcome)
         assertEquals(1, outcome.downloaded)
@@ -236,5 +240,64 @@ class RestoreControllerTest {
         assertEquals(null, c.state.value.message, "不能同时显示'云端还没有可恢复的存档'")
         assertTrue(c.state.value.selected.isEmpty())
         assertFalse(c.state.value.canRestore)
+    }
+
+    // ── 同一槽位多版本 ──────────────────────────────────────────────────────────
+
+    private fun multiVersionItem() = item(
+        "psp:A",
+        versions = listOf(
+            RemoteSlot("v-new-devB", "bbbb1111", 2_000L, "devB", 100L),
+            RemoteSlot("v-old-devA", "aaaa2222", 1_000L, "devA", 100L),
+        ),
+    )
+
+    @Test
+    fun `多版本时默认勾最新 且整行点击能取消`() = runTest {
+        val multi = multiVersionItem()
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        assertEquals("v-new-devB", c.chosenVersionOf(multi))
+        assertEquals(setOf("v-new-devB"), c.state.value.selected)
+
+        c.toggle(multi.key)
+        assertTrue(c.state.value.selected.isEmpty(), "点已勾选项要连它名下的所有版本一起清掉")
+    }
+
+    @Test
+    fun `选旧版会互斥掉同槽位的新版`() = runTest {
+        val multi = multiVersionItem()
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        c.selectVersion(multi.key, "v-old-devA")
+
+        assertEquals(setOf("v-old-devA"), c.state.value.selected)
+        assertEquals("v-old-devA", c.chosenVersionOf(multi))
+        assertEquals(1, c.state.value.selectedCount)
+    }
+
+    @Test
+    fun `选不属于该槽位的版本键被忽略`() = runTest {
+        val multi = multiVersionItem()
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        c.selectVersion(multi.key, "v-from-other-slot")
+
+        assertEquals(setOf("v-new-devB"), c.state.value.selected, "传错版本键不能把正确选择清掉")
+    }
+
+    @Test
+    fun `选旧版后再点整行会取消而不是切回新版`() = runTest {
+        val multi = multiVersionItem()
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        c.selectVersion(multi.key, "v-old-devA")
+        c.toggle(multi.key)
+
+        assertTrue(c.state.value.selected.isEmpty(), "已选中任意版本时点整行=取消，不该悄悄换成新版")
     }
 }

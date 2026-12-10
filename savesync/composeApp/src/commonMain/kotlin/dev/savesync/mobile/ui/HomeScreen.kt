@@ -43,6 +43,8 @@ fun HomeScreen(
     state: HomeData,
     now: Long,
     formatClock: (Long) -> String = { "" },
+    /** 本机完整 deviceId；非空时在顶部显示短 ID，方便对照云端版本来自哪台设备。 */
+    deviceId: String = "",
     syncing: Boolean = false,
     syncingLabel: String? = null,
     onConnectCloud: () -> Unit = {},
@@ -63,8 +65,19 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("存档同步", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("存档同步", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    // 本机 ID（短格式，与云端版本列表一致）：换机恢复时用它认出哪台设备传的版本。
+                    // deviceId 为空（未注入/降级）时整行不显示，不摆一个假的 "未知"
+                    val localShort = DeviceLabel.shortId(deviceId)
+                    if (localShort.isNotEmpty()) {
+                        Text(
+                            "本机 ID：$localShort",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 TextButton(onClick = onSettings) { Text("设置") }
             }
         },

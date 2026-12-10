@@ -273,6 +273,7 @@ class MainActivity : ComponentActivity() {
                 val f = if (age in 0 until 86_400_000L) clockFmt else dateFmt
                 synchronized(f) { f.format(Date(ts)) }
             },
+            deviceId = base.deviceId(),
             // 探针要写文件，明确切 IO——别占 Compose 的 main dispatcher
             revalidateBindings = { withContext(Dispatchers.IO) { scanService.revalidateAll() } },
         )
