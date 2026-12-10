@@ -13,6 +13,7 @@ import dev.savesync.mobile.sync.AdapterRegistry
 import dev.savesync.mobile.sync.BindingRootResolver
 import dev.savesync.mobile.sync.Clock
 import dev.savesync.mobile.sync.CloudPullService
+import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.DavRemoteReconciler
 import dev.savesync.mobile.sync.FileLocalScanner
 import dev.savesync.mobile.sync.ManifestPublisher
@@ -50,6 +51,26 @@ class SyncEngineFactory(
     private val registry = object : AdapterRegistry {
         override fun byEmulatorId(id: String): EmulatorAdapter? = adapters.firstOrNull { it.id == id }
         override fun all(): List<EmulatorAdapter> = adapters
+
+        /**
+         * 手动指定目录（v1.24）。rootKey 必须与 `locate()` 产出一致，
+         * 否则自定义路径会和扫描出来的那条并存成两个 ACTIVE 根，同一份存档被同步两遍。
+         */
+        override fun customRootType(adapterId: String): CustomRootType? = when (adapterId) {
+            PpssppAdapter.ID -> CustomRootType(
+                adapterId = PpssppAdapter.ID,
+                label = "PPSSPP",
+                rootKey = PpssppAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/PSP",
+            )
+            RetroArchAdapter.ID -> CustomRootType(
+                adapterId = RetroArchAdapter.ID,
+                label = "RetroArch",
+                rootKey = RetroArchAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/RetroArch/saves",
+            )
+            else -> null
+        }
     }
 
     private val snapshots = SqlDelightLocalSnapshotStore(db)

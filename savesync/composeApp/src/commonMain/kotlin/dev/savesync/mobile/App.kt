@@ -37,6 +37,13 @@ fun App(container: AppContainer) {
     var syncing by remember { mutableStateOf(false) }
     var syncingLabel by remember { mutableStateOf<String?>(null) }
     var outcome by remember { mutableStateOf<SyncOutcome?>(null) }
+    /**
+     * 请求打开「手动指定目录」弹窗（v1.24）。
+     *
+     * null = 没有请求；非 null 时进扫描页就弹窗。带上 adapterId/path 是为了主页行内「改」
+     * 能预填当前路径——否则用户要从零手打一整条绝对路径。
+     */
+    var customRequest by remember { mutableStateOf<CustomOpen?>(null) }
     val scope = rememberCoroutineScope()
 
     // 主页的"现在几点"（v1.23）。
@@ -124,7 +131,14 @@ fun App(container: AppContainer) {
                     syncingLabel = syncingLabel,
                     onConnectCloud = { screen = Screen.CloudConfig },
                     onScan = { screen = Screen.Scan },
-                    onAddCustom = { screen = Screen.Scan },
+                    onAddCustom = {
+                        customRequest = CustomOpen()
+                        screen = Screen.Scan
+                    },
+                    onEditRoot = { adapterId, path ->
+                        customRequest = CustomOpen(adapterId, path)
+                        screen = Screen.Scan
+                    },
                     onRestore = { screen = Screen.Restore },
                     onSyncAll = { startSync(SyncScope.All, "手动同步") },
                     onSyncOne = { id -> startSync(SyncScope.Emulator(id), "手动同步") },
@@ -153,6 +167,13 @@ fun App(container: AppContainer) {
 
                 Screen.Scan -> {
                     val controller = remember(s) { container.newScanController() }
+                    // 在 effect 里开弹窗（不能在 composition 里改状态）；开完立刻复位，
+                    // 否则从主页「扫描」再进来会又弹一次
+                    LaunchedEffect(customRequest) {
+                        val req = customRequest ?: return@LaunchedEffect
+                        controller.openCustom(req.adapterId, req.path)
+                        customRequest = null
+                    }
                     ScanScreen(
                         controller = controller,
                         onBack = { screen = Screen.Home },
@@ -161,7 +182,6 @@ fun App(container: AppContainer) {
                             scope.launch { refresh() }
                         },
                         formatClock = container.formatClock,
-                        onAddCustom = { screen = Screen.Home },
                     )
                 }
 
@@ -208,3 +228,7 @@ private sealed interface Screen {
     data object Restore : Screen
     data object Result : Screen
 }
+
+/** 「打开手动指定目录弹窗」的一次请求；两个字段都为空 = 从零开始添加。 */
+private data class CustomOpen(val adapterId: String? = null, val path: String? = null)
+

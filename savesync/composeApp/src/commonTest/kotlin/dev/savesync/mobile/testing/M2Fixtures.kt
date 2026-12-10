@@ -14,6 +14,7 @@ import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.sync.AdapterRegistry
 import dev.savesync.mobile.sync.Clock
+import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.LocalSnapshotRecord
 import dev.savesync.mobile.sync.LocalSnapshotStore
 import dev.savesync.mobile.sync.RebootDetector
@@ -204,9 +205,15 @@ class FakeAdapter(
     }
 }
 
-class FakeRegistry(private val adapters: List<EmulatorAdapter>) : AdapterRegistry {
+class FakeRegistry(
+    private val adapters: List<EmulatorAdapter>,
+    /** 支持"手动指定目录"的类型（v1.24）；空 = 只有扫描这一条路。 */
+    private val customTypes: List<CustomRootType> = emptyList(),
+) : AdapterRegistry {
     override fun byEmulatorId(id: String): EmulatorAdapter? = adapters.firstOrNull { it.id == id }
     override fun all(): List<EmulatorAdapter> = adapters
+    override fun customRootType(adapterId: String): CustomRootType? =
+        customTypes.firstOrNull { it.adapterId == adapterId }
 }
 
 /**

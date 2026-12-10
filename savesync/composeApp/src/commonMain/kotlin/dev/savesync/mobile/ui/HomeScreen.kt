@@ -48,6 +48,8 @@ fun HomeScreen(
     onConnectCloud: () -> Unit = {},
     onScan: () -> Unit = {},
     onAddCustom: () -> Unit = {},
+    /** 改某个模拟器的目录：带上它的 emulatorId 与当前路径，弹窗里预填好（v1.24）。 */
+    onEditRoot: (String, String) -> Unit = { _, _ -> },
     /** 换机下拉（UI §4.9）：云端有、本机没有的存档。 */
     onRestore: () -> Unit = {},
     onSyncAll: () -> Unit = {},
@@ -128,7 +130,9 @@ fun HomeScreen(
                                 formatClock = formatClock,
                                 syncing = syncing,
                                 onSyncOne = { onSyncOne(row.emulatorId) },
-                                onEdit = onScan,
+                                // 「改」= 改这个模拟器的目录（v1.24）。以前这里跳"重新扫描"：
+                                // 按钮写着"改"，做的事却是全机重扫——同一类假话。
+                                onEdit = { onEditRoot(row.emulatorId, row.absolutePath) },
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,

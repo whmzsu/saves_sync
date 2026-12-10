@@ -7,6 +7,7 @@ import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.PathPolicy
 import dev.savesync.mobile.fs.PeerVerdict
 import dev.savesync.mobile.fs.PersistenceVerdict
@@ -52,10 +53,11 @@ class ScanServiceTest {
         adapter: EmulatorAdapter,
         policy: PathPolicy = FakePolicy(),
         store: MemoryBindingStore = MemoryBindingStore(),
+        customTypes: List<CustomRootType> = emptyList(),
     ): Triple<ScanService, MemoryBindingStore, FakeClock> {
         val clock = FakeClock()
         val svc = ScanService(
-            adapters = FakeRegistry(listOf(adapter)),
+            adapters = FakeRegistry(listOf(adapter), customTypes),
             validator = RootValidator(fs, policy),
             store = store,
             writer = store,
@@ -436,6 +438,91 @@ class ScanServiceTest {
             revalidated.note,
             "适配器的长期提示不是失败原因，重验不该顺手删掉",
         )
+    }
+
+    // ── 手动指定目录（v1.24）───────────────────────────────────────────────────
+
+    private val customType = CustomRootType(
+        adapterId = "ppsspp",
+        label = "PPSSPP",
+        rootKey = "memstick",
+        pathHint = "/storage/emulated/0/PSP",
+    )
+
+    /**
+     * 最重要的一条：手输路径最容易打错，而 `RootValidator` 第 1 步在"父目录存在"时会 `mkdirs`。
+     * 如果我们先调探针再判路径，就会替用户建出一个他根本没想要的目录，
+     * 下一轮巡检看到空目录 → 判"存档全没了"（M0 那个毁档形态）。
+     */
+    @Test
+    fun `手动指定目录：不存在就拒绝 且绝不替用户创建`() = runBlocking<Unit> {
+        val fs = MemoryFs().apply { mkdir("/storage/emulated/0") }
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), customTypes = listOf(customType))
+
+        val r = svc.probeCustomRoot("ppsspp", "/storage/emulated/0/MyPSP")
+
+        assertTrue(r is CustomProbeResult.Refused)
+        assertTrue((r as CustomProbeResult.Refused).reason.contains("不存在"), "要说清是路径不存在：${r.reason}")
+        assertEquals(
+            EntryKind.MISSING,
+            fs.kind("/storage/emulated/0/MyPSP"),
+            "探针会 mkdirs——这条路径必须先被拦住，否则等于替用户造了一个目录",
+        )
+    }
+
+    @Test
+    fun `手动指定目录：同名文件要说清是文件`() = runBlocking<Unit> {
+        val fs = MemoryFs().apply {
+            mkdir("/storage/emulated/0")
+            write("/storage/emulated/0/MyPSP", byteArrayOf(1))
+        }
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), customTypes = listOf(customType))
+
+        val r = svc.probeCustomRoot("ppsspp", "/storage/emulated/0/MyPSP") as CustomProbeResult.Refused
+        assertTrue(r.reason.contains("是一个文件"), "用户看到'无法访问'只会去查权限：${r.reason}")
+    }
+
+    @Test
+    fun `手动指定目录：相对路径与空路径直接拒绝`() = runBlocking<Unit> {
+        val fs = fsWith(root)
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), customTypes = listOf(customType))
+
+        assertTrue(svc.probeCustomRoot("ppsspp", "PSP") is CustomProbeResult.Refused)
+        assertTrue(svc.probeCustomRoot("ppsspp", "   ") is CustomProbeResult.Refused)
+    }
+
+    @Test
+    fun `手动指定目录：不支持的类型拒绝`() = runBlocking<Unit> {
+        val fs = fsWith(root)
+        // 注册表不提供类型 = 这个构建不支持，不能假装成功
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()))
+
+        assertTrue(svc.probeCustomRoot("ppsspp", root) is CustomProbeResult.Refused)
+    }
+
+    @Test
+    fun `手动指定目录：可写目录跑通探针 并沿用适配器的 rootKey`() = runBlocking<Unit> {
+        val custom = "/storage/emulated/0/MyPSP"
+        val fs = fsWith(custom, "$custom/SAVEDATA/ULJM05440")
+        val adapter = FakeScanAdapter(
+            id = "ppsspp",
+            roots = emptyList(), // 没装模拟器时 discover() 返回空，正是这条路径存在的理由
+            slots = listOf(slot("$custom/SAVEDATA/ULJM05440", "psp:ULJM05440")),
+        )
+        val (svc, _, _) = service(fs, adapter, customTypes = listOf(customType))
+
+        val r = svc.probeCustomRoot("ppsspp", "$custom/") as CustomProbeResult.Probed
+
+        assertTrue(r.candidate.usable)
+        assertEquals(RootCapability.READ_WRITE, r.candidate.binding.capability)
+        assertEquals(
+            "memstick",
+            r.candidate.binding.rootKey,
+            "必须沿用适配器的 key——否则 confirm 时取代不了旧行，同一个模拟器会出现两个 ACTIVE 根",
+        )
+        assertEquals(RootSource.USER_SELECTED, r.candidate.binding.source)
+        assertEquals("$custom/", r.candidate.binding.displayPath, "UI 锚点是用户输入的原文，不是 canonical 后的路径")
+        assertEquals(1, r.candidate.evidence.saveCount, "证据要真跑 identify，不能拿 0 冒充")
     }
 }
 

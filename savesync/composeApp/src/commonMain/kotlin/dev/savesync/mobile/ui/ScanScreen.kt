@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +51,6 @@ fun ScanScreen(
     onBack: () -> Unit,
     onDone: () -> Unit,
     formatClock: (Long) -> String = { "" },
-    onAddCustom: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -129,7 +131,8 @@ fun ScanScreen(
                 else -> {
                     val emulators = state.report?.emulators.orEmpty()
                     if (emulators.isEmpty()) {
-                        EmptyState(onAddCustom)
+                        // 手机上没有模拟器时就是这里进来——直接开弹窗，不再绕回主页
+                        EmptyState { controller.openCustom() }
                     } else {
                         val now = state.report?.scannedAt ?: 0L
                         LazyColumn(
@@ -148,6 +151,132 @@ fun ScanScreen(
             }
         }
     }
+
+    if (state.custom.open) {
+        CustomRootDialog(
+            state = state.custom,
+            onType = controller::selectCustomType,
+            onPath = controller::setCustomPath,
+            onCheck = { scope.launch { controller.checkCustom() } },
+            onConfirm = { scope.launch { controller.confirmCustom() } },
+            onDismiss = controller::dismissCustom,
+        )
+    }
+}
+
+/**
+ * 手动指定目录（v1.24）。
+ *
+ * 三处刻意的写法：
+ * - 先选类型再填路径：存档怎么识别跟着类型走，选错类型会得到"0 个存档"却一切正常
+ * - 「检查这个目录」与「确认使用」分开：没跑过探针不许落库，避免把用户的手误当成事实
+ * - 认出 0 个存档时按钮改说「仍然添加」：这是把难看的事实摆在按钮上，而不是藏进小字
+ */
+@Composable
+private fun CustomRootDialog(
+    state: CustomRootUiState,
+    onType: (String) -> Unit,
+    onPath: (String) -> Unit,
+    onCheck: () -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val checked = state.checked
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动指定存档目录", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "选这个目录属于哪个模拟器——存档怎么识别跟着它走。",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.types.forEach { t ->
+                        if (t.adapterId == state.typeId) {
+                            Button(onClick = { onType(t.adapterId) }) { Text(t.label) }
+                        } else {
+                            OutlinedButton(onClick = { onType(t.adapterId) }) { Text(t.label) }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = state.path,
+                    onValueChange = onPath,
+                    singleLine = true,
+                    label = { Text("目录完整路径") },
+                    placeholder = { Text(state.type?.pathHint ?: "/storage/emulated/0/…") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "目录要先在文件管理器里建好——应用不会替你创建。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                when {
+                    state.checking -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.height(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在检查（会写一个探针文件）…", fontSize = 13.sp)
+                    }
+
+                    state.refused != null -> Text(
+                        state.refused,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+
+                    checked != null && !checked.usable -> Text(
+                        checked.validationMessage ?: "这个目录现在不能用",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+
+                    checked != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "探针通过：一级 ${checked.evidence.entryCount} 个条目，" +
+                                "认出 ${checked.evidence.saveCount} 个存档",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (checked.evidence.saveCount == 0) {
+                            Text(
+                                "一个存档都没认出来。路径没错的话，可能是这个模拟器还没玩过游戏，" +
+                                    "或者你选错了模拟器类型。",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        checked.warning?.let {
+                            Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = state.canConfirm && !state.saving) {
+                Text(
+                    when {
+                        state.saving -> "保存中…"
+                        state.emptyLooking -> "仍然添加"
+                        else -> "确认使用"
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = onCheck,
+                    enabled = !state.checking && state.path.isNotBlank() && state.typeId != null,
+                ) { Text("检查这个目录") }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
 }
 
 @Composable

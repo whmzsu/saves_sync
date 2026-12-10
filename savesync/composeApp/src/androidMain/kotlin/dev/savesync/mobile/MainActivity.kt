@@ -187,6 +187,8 @@ class MainActivity : ComponentActivity() {
                 ScanController(
                     scanner = { scanService.scan() },
                     confirmer = { scanService.confirm(it) },
+                    customTypes = { base.adapterRegistry().customRootTypes() },
+                    customProber = { id, path -> scanService.probeCustomRoot(id, path) },
                 )
             },
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },

@@ -15,6 +15,13 @@ data class EmulatorRow(
     val displayName: String,
     /** 路径全文——UI 的唯一锚点，不缩写（UI §4.2）。 */
     val path: String,
+    /**
+     * 绝对路径（canonical）。
+     *
+     * [path] 是给人看的（`Documents/PSP`），行内「改」要把它填回输入框时必须是绝对路径，
+     * 否则探针会以"要填绝对路径"拒绝——真机上就这么撞了一次。
+     */
+    val absolutePath: String = path,
     val rootCount: Int,
     val saveCount: Int,
     val pendingCount: Int,
@@ -138,6 +145,7 @@ class HomeRepository(
                 emulatorId = emulatorId,
                 displayName = nameOf(emulatorId),
                 path = group.first().displayPath.ifBlank { group.first().path },
+                absolutePath = group.first().path,
                 rootCount = group.size,
                 saveCount = saves,
                 pendingCount = st.pendingCount,

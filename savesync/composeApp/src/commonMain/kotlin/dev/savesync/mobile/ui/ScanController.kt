@@ -1,11 +1,39 @@
 package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.sync.CustomProbeResult
+import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.RootCandidate
 import dev.savesync.mobile.sync.ScanReport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * 「手动指定目录」弹窗的状态（v1.24）。
+ *
+ * 与扫描列表分开，因为它是**一条独立的决定**：用户在看到探针结论之前不该被允许确认，
+ * 所以 [checked] 为 null 时确认按钮就是灰的。
+ */
+data class CustomRootUiState(
+    val open: Boolean = false,
+    val types: List<CustomRootType> = emptyList(),
+    val typeId: String? = null,
+    val path: String = "",
+    val checking: Boolean = false,
+    /** 探针结果；null = 还没检查过。 */
+    val checked: RootCandidate? = null,
+    val refused: String? = null,
+    val saving: Boolean = false,
+) {
+    val type: CustomRootType? get() = types.firstOrNull { it.adapterId == typeId }
+
+    /** 可以落库：探针通过、且不是"宽得不像存档目录"。 */
+    val canConfirm: Boolean get() = checked?.let { it.usable && !it.broad } == true
+
+    /** 探针通过但一个存档都没认出来——大概率选错目录，确认按钮要换个说法。 */
+    val emptyLooking: Boolean get() = checked?.let { it.usable && it.evidence.saveCount == 0 } == true
+}
 
 /**
  * 扫描确认页的状态与逻辑（UI §4.6）。
@@ -26,6 +54,8 @@ data class ScanUiState(
     val saving: Boolean = false,
     val saved: Boolean = false,
     val message: String? = null,
+    /** 「手动指定目录」弹窗（v1.24）。 */
+    val custom: CustomRootUiState = CustomRootUiState(),
 ) {
     val selectableCount: Int get() = report?.usableCount ?: 0
     val selectedCount: Int get() = selected.size
@@ -34,15 +64,26 @@ data class ScanUiState(
 class ScanController(
     private val scanner: suspend () -> ScanReport,
     private val confirmer: suspend (List<RootBinding>) -> Int,
+    /** 可手动指定目录的类型；空 = 这个构建不支持（老装配处不用改）。 */
+    private val customTypes: () -> List<CustomRootType> = { emptyList() },
+    private val customProber: suspend (String, String) -> CustomProbeResult = { _, _ ->
+        CustomProbeResult.Refused("这个版本还不支持手动指定目录")
+    },
 ) {
 
     private val _state = MutableStateFlow(ScanUiState())
     val state: StateFlow<ScanUiState> = _state.asStateFlow()
 
     suspend fun start() {
-        _state.value = ScanUiState(loading = true)
+        // 扫描会重写整个状态，但**弹窗是用户在扫描期间打开的**（主页「改」进来就是这样）：
+        // 不把它带过去，扫描一回来弹窗就被抹掉，用户只会看到"点了没反应"
+        _state.value = ScanUiState(loading = true, custom = _state.value.custom)
         val report = runCatching { scanner() }.getOrElse {
-            _state.value = ScanUiState(loading = false, error = it.message ?: "扫描失败")
+            _state.value = ScanUiState(
+                loading = false,
+                error = it.message ?: "扫描失败",
+                custom = _state.value.custom,
+            )
             return
         }
         // 默认全选可用根：用户的预期是"扫到的就是要用的"，取消比逐个勾选成本低
@@ -50,7 +91,12 @@ class ScanController(
             .flatMap { it.usableRoots }
             .map { keyOf(it.binding) }
             .toSet()
-        _state.value = ScanUiState(loading = false, report = report, selected = selectable)
+        _state.value = ScanUiState(
+            loading = false,
+            report = report,
+            selected = selectable,
+            custom = _state.value.custom,
+        )
 
         // §4.6 简化路径：单模拟器单路径且可信 → 直接确认，但必须告诉用户"已替你确认"
         val auto = report.autoConfirm
@@ -118,6 +164,103 @@ class ScanController(
 
     /** 供 UI 显示"已启用"：本次扫描里已经 ACTIVE 的根。 */
     fun isAlreadyActive(c: RootCandidate): Boolean = c.alreadyActive
+
+    // ── 手动指定目录（v1.24）───────────────────────────────────────────────────
+
+    /**
+     * 打开弹窗。类型列表为空的构建（老的装配处 / 单测）也要能打开，
+     * 但要说清"这个版本不支持"，而不是弹出一个什么都不能选的空框。
+     *
+     * [prefillAdapterId] / [prefillPath] 用于主页行内「改」：预选那个模拟器、预填当前路径，
+     * 用户只需改错的那几个字符。**预填也要重新跑探针**——旧结论对一条新路径不成立。
+     */
+    fun openCustom(prefillAdapterId: String? = null, prefillPath: String? = null) {
+        val types = runCatching { customTypes() }.getOrDefault(emptyList())
+        val picked = types.firstOrNull { it.adapterId == prefillAdapterId } ?: types.firstOrNull()
+        _state.value = _state.value.copy(
+            custom = CustomRootUiState(
+                open = true,
+                types = types,
+                typeId = picked?.adapterId,
+                path = prefillPath?.takeIf { it.isNotBlank() } ?: picked?.pathHint.orEmpty(),
+                refused = if (types.isEmpty()) "这个版本还不支持手动指定目录" else null,
+            ),
+        )
+    }
+
+    fun dismissCustom() {
+        _state.value = _state.value.copy(custom = CustomRootUiState())
+    }
+
+    fun selectCustomType(adapterId: String) {
+        val c = _state.value.custom
+        if (c.typeId == adapterId) return
+        val next = c.types.firstOrNull { it.adapterId == adapterId } ?: return
+        val previousHint = c.type?.pathHint
+        _state.value = _state.value.copy(
+            custom = c.copy(
+                typeId = adapterId,
+                // 用户没改过路径（还是上一个类型的示例）才替换，改过就保留他打的字
+                path = if (c.path.isBlank() || c.path == previousHint) next.pathHint else c.path,
+                // 换了类型，之前的探针结论就不再适用——不能让它继续亮着绿灯
+                checked = null,
+                refused = null,
+            ),
+        )
+    }
+
+    fun setCustomPath(path: String) {
+        val c = _state.value.custom
+        _state.value = _state.value.copy(custom = c.copy(path = path, checked = null, refused = null))
+    }
+
+    /** 跑探针。**只有跑过探针才允许确认**——手输路径不经检查直接落库，等于把猜疑当事实。 */
+    suspend fun checkCustom() {
+        val c = _state.value.custom
+        val adapterId = c.typeId ?: return
+        _state.value = _state.value.copy(custom = c.copy(checking = true, checked = null, refused = null))
+        val result = runCatching { customProber(adapterId, c.path) }.getOrElse {
+            CustomProbeResult.Refused(it.message ?: "检查失败")
+        }
+        val now = _state.value.custom
+        _state.value = _state.value.copy(
+            custom = when (result) {
+                is CustomProbeResult.Probed -> now.copy(checking = false, checked = result.candidate)
+                is CustomProbeResult.Refused -> now.copy(checking = false, refused = result.reason)
+            },
+        )
+    }
+
+    /** 确认并落库。返回是否写入（false 时原因在 [CustomRootUiState.refused]）。 */
+    suspend fun confirmCustom(): Boolean {
+        val c = _state.value.custom
+        val binding = c.checked?.binding ?: return false
+        if (!c.canConfirm) {
+            _state.value = _state.value.copy(
+                custom = c.copy(refused = "这个目录现在还不能用，先看上面的探针结论"),
+            )
+            return false
+        }
+        _state.value = _state.value.copy(custom = c.copy(saving = true, refused = null))
+        val written = runCatching { confirmer(listOf(binding)) }.getOrElse {
+            _state.value = _state.value.copy(
+                custom = _state.value.custom.copy(saving = false, refused = it.message ?: "保存失败"),
+            )
+            return false
+        }
+        if (written <= 0) {
+            _state.value = _state.value.copy(
+                custom = _state.value.custom.copy(saving = false, refused = "没有保存：探针没通过"),
+            )
+            return false
+        }
+        _state.value = _state.value.copy(
+            custom = _state.value.custom.copy(saving = false),
+            saved = true,
+            message = "已启用自定义目录",
+        )
+        return true
+    }
 
     companion object {
         fun keyOf(b: RootBinding) = "${b.emulatorId}|${b.rootKey}|${b.path}"

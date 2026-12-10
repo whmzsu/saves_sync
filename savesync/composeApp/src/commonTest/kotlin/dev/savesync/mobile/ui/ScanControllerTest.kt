@@ -3,6 +3,8 @@ package dev.savesync.mobile.ui
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.sync.CustomProbeResult
+import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.EmulatorScan
 import dev.savesync.mobile.sync.RootCandidate
 import dev.savesync.mobile.sync.RootEvidence
@@ -162,5 +164,106 @@ class ScanControllerTest {
         val s = c.state.value
         assertFalse(s.loading)
         assertEquals("没有权限", s.error)
+    }
+
+    // ── 手动指定目录（v1.24）───────────────────────────────────────────────────
+
+    private val types = listOf(
+        CustomRootType("ppsspp", "PPSSPP", "memstick", "/storage/emulated/0/PSP"),
+        CustomRootType("retroarch", "RetroArch", "saves", "/storage/emulated/0/RetroArch/saves"),
+    )
+
+    @Test
+    fun `没跑探针就不能确认`() = runBlocking<Unit> {
+        var written = -1
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { written = it.size; it.size },
+            customTypes = { types },
+            customProber = { _, _ -> error("不该被调用：用户还没点检查") },
+        )
+        c.start()
+        c.openCustom()
+
+        assertFalse(c.confirmCustom(), "手输路径不经检查直接落库，等于把猜测当事实")
+        assertEquals(-1, written, "confirmer 一次都不该被调用")
+    }
+
+    @Test
+    fun `检查通过后确认写一条`() = runBlocking<Unit> {
+        val probed = candidate("/storage/emulated/0/MyPSP")
+        val written = mutableListOf<RootBinding>()
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { written += it; it.size },
+            customTypes = { types },
+            customProber = { _, _ -> CustomProbeResult.Probed(probed, types.first()) },
+        )
+        c.start()
+        c.openCustom()
+        assertEquals("/storage/emulated/0/PSP", c.state.value.custom.path, "预填示例路径，省得用户从零开始打")
+
+        c.checkCustom()
+        assertNotNull(c.state.value.custom.checked)
+
+        assertTrue(c.confirmCustom())
+        assertEquals(1, written.size)
+        assertTrue(c.state.value.saved, "写完要跳回主页，saved 是那个信号")
+    }
+
+    @Test
+    fun `换类型清掉上一次的探针结论`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customProber = { _, _ -> CustomProbeResult.Probed(candidate("/a"), types.first()) },
+        )
+        c.start()
+        c.openCustom()
+        c.checkCustom()
+        assertNotNull(c.state.value.custom.checked)
+
+        c.selectCustomType("retroarch")
+
+        assertEquals(null, c.state.value.custom.checked, "换了类型，旧结论不再适用——不能让它继续亮绿灯")
+        assertEquals("/storage/emulated/0/RetroArch/saves", c.state.value.custom.path, "没改过路径就跟着换示例")
+        assertFalse(c.state.value.custom.canConfirm)
+    }
+
+    /**
+     * 真机抓到的：从主页行内「改」进来时，弹窗和扫描同时开始，扫描结果一回来
+     * `start()` 就把整个状态换掉，弹窗被抹掉——用户看到的是"点了没反应"。
+     */
+    @Test
+    fun `扫描回来不会关掉已打开的弹窗`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf(candidate("/a")) },
+            confirmer = { 0 },
+            customTypes = { types },
+        )
+        c.openCustom("ppsspp", "/storage/emulated/0/Documents/PSP")
+        c.start()
+
+        assertTrue(c.state.value.custom.open, "扫描结果不该把用户正看着的弹窗抹掉")
+        assertEquals("/storage/emulated/0/Documents/PSP", c.state.value.custom.path, "预填的路径也要留着")
+        assertEquals("ppsspp", c.state.value.custom.typeId)
+    }
+
+    @Test
+    fun `路径被拒绝时说明原因且不能确认`() = runBlocking<Unit> {        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customProber = { _, _ -> CustomProbeResult.Refused("/storage/emulated/0/MyPSP 不存在") },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomPath("/storage/emulated/0/MyPSP")
+        c.checkCustom()
+
+        assertEquals("/storage/emulated/0/MyPSP 不存在", c.state.value.custom.refused)
+        assertFalse(c.state.value.custom.canConfirm)
+        assertFalse(c.confirmCustom())
     }
 }

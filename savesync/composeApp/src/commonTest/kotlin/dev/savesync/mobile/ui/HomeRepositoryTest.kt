@@ -59,6 +59,30 @@ class HomeRepositoryTest {
     )
 
     @Test
+    fun `行内改要拿到绝对路径 而不是缩短后的显示路径`() = runBlocking<Unit> {
+        val store = MemoryBindingStore().apply {
+            activate(
+                binding(
+                    "ppsspp",
+                    path = "/storage/emulated/0/Documents/PSP",
+                    capability = RootCapability.READ_WRITE,
+                ).copy(displayPath = "Documents/PSP"),
+            )
+        }
+        val row = repo(
+            store,
+            slots = listOf(fileSlot("ppsspp", "psp:X", "SAVEDATA/X", "/a", size = 8, mtime = 1_000)),
+        ).load().rows.single()
+
+        assertEquals("Documents/PSP", row.path, "给人看的是缩短后的")
+        assertEquals(
+            "/storage/emulated/0/Documents/PSP",
+            row.absolutePath,
+            "填回输入框的必须是绝对路径，否则探针会以'要填绝对路径'拒绝——真机上撞过一次",
+        )
+    }
+
+    @Test
     fun `没有绑定与云盘时不可就绪`() = runBlocking<Unit> {
         val data = repo(MemoryBindingStore()).load()
         assertFalse(data.cloudConfigured)

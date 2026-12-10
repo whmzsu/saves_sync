@@ -92,6 +92,26 @@ interface RootBindingWriter {
 }
 
 /**
+ * 「手动指定目录」时可选的类型（v1.24）。
+ *
+ * 关键取舍：**不发明"任意目录"这种新语义**，而是让用户选一个已知的模拟器类型、只换路径。
+ * 于是槽位枚举仍由 `adapter.identify()` 决定（PPSSPP 的 `SAVEDATA/<GAMEID>/`、RetroArch 的
+ * `saves/` 下那些 .srm），上传/下载/删除/恢复全部走同一条已验证的路径。
+ *
+ * 若另立一个"通用目录适配器"（每个子项算一个槽位），`gameId` 的语义、云端清单的键、
+ * 墓碑判定都要重做一遍——那是 v2 的事，不是补一个空按钮该付的代价。
+ */
+data class CustomRootType(
+    val adapterId: String,
+    /** 用户看到的类型名（"PPSSPP"），不是 `ppsspp`。 */
+    val label: String,
+    /** 沿用适配器的 key，才能让"改目录"走 `supersedeOthers` 那条既有语义。 */
+    val rootKey: String,
+    /** 输入框预填的示例路径。 */
+    val pathHint: String,
+)
+
+/**
  * 适配器注册表：`RootBinding.emulatorId` → 具体适配器。
  *
  * 引擎只认这个端口，不认识 `PpssppAdapter` / `RetroArchAdapter`——加新模拟器只需注册，
@@ -100,6 +120,16 @@ interface RootBindingWriter {
 interface AdapterRegistry {
     fun byEmulatorId(id: String): EmulatorAdapter?
     fun all(): List<EmulatorAdapter>
+
+    /**
+     * 该模拟器是否支持"手动指定目录"，以及它的 rootKey / 示例路径。
+     *
+     * 只有具体装配处（`SyncEngineFactory`）知道 `RootSpec.key` 这类细节，
+     * 所以做成带默认实现的可选能力：老实现不写也不会崩，只是不支持自定义目录。
+     */
+    fun customRootType(adapterId: String): CustomRootType? = null
+
+    fun customRootTypes(): List<CustomRootType> = all().mapNotNull { customRootType(it.id) }
 
     /** 对某个 gameId 找能写回它的适配器（按 platform 前缀猜，找不到返回 null）。 */
     fun byGameId(gameId: String): EmulatorAdapter? {

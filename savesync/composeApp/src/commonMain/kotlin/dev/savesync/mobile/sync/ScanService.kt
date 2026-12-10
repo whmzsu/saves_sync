@@ -101,6 +101,18 @@ data class RevalidateReport(
 }
 
 /**
+ * 手动指定目录的结论（v1.24）。
+ *
+ * 分成"探针跑完了"和"连探针都没跑"两种，是因为 UI 要说的话完全不同：
+ * 前者要展示能力/条目数/存档数（用户据此判断有没有选错目录），
+ * 后者只是一句"路径本身不成立"，不该伪装成一次探针结果。
+ */
+sealed interface CustomProbeResult {
+    data class Probed(val candidate: RootCandidate, val type: CustomRootType) : CustomProbeResult
+    data class Refused(val reason: String) : CustomProbeResult
+}
+
+/**
  * 扫描与确认（架构 §4.1 / §6.4，UI §4.6）。
  *
  * **扫描是一步，确认是逐项**：这里只负责探测与产出候选，不替用户做决定
@@ -150,6 +162,57 @@ class ScanService(
             }
         }
         return ScanReport(out, clock.nowMillis())
+    }
+
+    /**
+     * 手动指定某个模拟器的存档目录（UI §4.6「添加自定义模拟器」，v1.24）。
+     *
+     * 手机上没有 PPSSPP/RetroArch 时，`discover()` 按包名直接返回空，扫描页就没有任何根可确认。
+     * 这条路让用户只给路径、不装模拟器也能把目录接进来——槽位规则仍由适配器决定，
+     * 所以同步/对账/换机恢复不需要为它写第二套。
+     *
+     * 两条硬性判据：
+     * 1. **不存在就拒绝，绝不 `mkdirs`**。`RootValidator` 第 1 步在"父目录存在、自己没有"时会
+     *    替用户建目录；手输路径最容易打错，替用户建一个错目录，下一轮巡检会把它当成
+     *    "存档全没了"（M0 那个毁档形态）。创建目录是文件管理器的活，不是我们的。
+     * 2. 路径必须先过 `fs.kind` 再进探针，理由同上：不能给探针任何造目录的机会。
+     */
+    suspend fun probeCustomRoot(adapterId: String, rawPath: String): CustomProbeResult {
+        val type = adapters.customRootType(adapterId)
+            ?: return CustomProbeResult.Refused("这个模拟器还不支持手动指定目录")
+        val adapter = adapters.byEmulatorId(adapterId)
+            ?: return CustomProbeResult.Refused("没有找到对应的模拟器适配器")
+
+        val typed = rawPath.trim()
+        if (typed.isEmpty()) return CustomProbeResult.Refused("路径不能为空")
+        if (!typed.startsWith("/")) {
+            return CustomProbeResult.Refused("要填绝对路径（以 / 开头），例如 ${type.pathHint}")
+        }
+        val path = fs.canonical(typed)
+        when (fs.kind(path)) {
+            EntryKind.DIRECTORY -> Unit
+            EntryKind.FILE -> return CustomProbeResult.Refused("$path 是一个文件，不是目录")
+            EntryKind.MISSING -> return CustomProbeResult.Refused(
+                "$path 不存在。请先在文件管理器里建好这个目录，再回来添加",
+            )
+            EntryKind.UNREADABLE -> return CustomProbeResult.Refused("$path 存在但读不到（权限被收回）")
+        }
+
+        val activeKeys = runCatching { store.activeAll() }
+            .getOrDefault(emptyList())
+            .map { keyOf(it) }
+            .toSet()
+        val candidate = RootBinding(
+            emulatorId = adapterId,
+            // 沿用适配器的 rootKey：confirm 时 supersedeOthers 会把这个 rootKey 的旧行挤掉，
+            // 于是"手动指定的目录"就是"这个模拟器现在用的目录"，不会并存两个 ACTIVE 根
+            rootKey = type.rootKey,
+            path = path,
+            // UI 唯一锚点：用户看到的是他自己输入的原文，不是 canonical 后的 emulated/0
+            displayPath = typed,
+            source = RootSource.USER_SELECTED,
+        )
+        return CustomProbeResult.Probed(probe(adapter, candidate, activeKeys), type)
     }
 
     /**
