@@ -277,6 +277,8 @@ class MainActivity : ComponentActivity() {
             blocked = c?.blocked ?: 0,
             blockedReason = c?.blockedReason,
             scannedRoots = r.scannedRoots,
+            uncheckedRoots = r.uncheckedRoots,
+            uncheckedReason = r.uncheckedReason,
             note = r.note,
             errorMessage = c?.errorMessage,
         )

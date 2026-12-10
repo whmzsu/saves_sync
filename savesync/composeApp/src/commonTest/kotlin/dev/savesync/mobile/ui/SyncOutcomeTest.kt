@@ -1,0 +1,62 @@
+package dev.savesync.mobile.ui
+
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * 结果页取值契约（UI §4.4）。
+ *
+ * 这组断言守的是一条界面纪律：**"已是最新"只能用在真的检查过、且确实没有差异的时候**。
+ * 它错了不会崩，只会让用户以为存档已经在云上，换机时才发现是空的。
+ */
+class SyncOutcomeTest {
+
+    @Test
+    fun `真无差异时才是已是最新`() {
+        val o = SyncOutcome(scannedRoots = 2)
+        assertTrue(o.isClean)
+        assertFalse(o.nothingChecked)
+        assertFalse(o.noRoots)
+    }
+
+    @Test
+    fun `所有目录都打不开时不是已是最新`() {
+        val o = SyncOutcome(
+            scannedRoots = 2,
+            uncheckedRoots = 2,
+            uncheckedReason = "目录不存在或无法访问",
+        )
+        assertTrue(o.nothingChecked)
+        assertFalse(o.isClean)
+    }
+
+    @Test
+    fun `一个目录都没确认时不是已是最新`() {
+        val o = SyncOutcome(scannedRoots = 0)
+        assertTrue(o.noRoots)
+        assertFalse(o.isClean)
+    }
+
+    @Test
+    fun `部分目录打不开但其余无差异时仍是最新且带跳过数`() {
+        val o = SyncOutcome(scannedRoots = 2, uncheckedRoots = 1)
+        assertTrue(o.isClean, "可读的那个目录确实检查过且没有差异")
+        assertFalse(o.nothingChecked, "不能把整次同步说成没跑")
+        assertTrue(o.uncheckedRoots > 0, "UI 据此追加'另有 1 个目录打不开'")
+    }
+
+    @Test
+    fun `上传下载都为零但有既存差异时不算干净`() {
+        // 两边都改过 → 保留两份：既没上传也没下载，但绝不能显示'没有需要同步的存档'
+        val o = SyncOutcome(scannedRoots = 1, keptBoth = 1)
+        assertFalse(o.isClean)
+    }
+
+    @Test
+    fun `没跑的时候不是已是最新`() {
+        val o = SyncOutcome(ran = false, note = "请先连接云盘")
+        assertFalse(o.isClean)
+        assertFalse(o.noRoots, "ran=false 属于'还不能同步'，与'没有目录'不是一回事")
+    }
+}

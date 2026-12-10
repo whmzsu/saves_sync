@@ -77,6 +77,34 @@ fun ResultScreen(
                     )
                 }
 
+                // 一个目录都没读到：既没上传也没下载，绝不能说"已是最新"
+                outcome.nothingChecked -> {
+                    Text("这次没有同步", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "你确认过的 ${outcome.scannedRoots} 个存档目录现在都打不开" +
+                            (outcome.uncheckedReason?.let { "（$it）" } ?: "") + "。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "没有上传，也没有下载。可能是 SD 卡拔出、目录被删或存储权限被回收——" +
+                            "把目录恢复原样再同步，或回主页重新扫描。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // 还没确认过任何目录：连"检查"都无从谈起
+                outcome.noRoots -> {
+                    Text("还没有可同步的目录", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "这台设备还没有确认过存档目录。先回主页点「扫描存档」，确认要同步哪个目录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
                 outcome.isClean -> {
                     Text("已是最新", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(12.dp))
@@ -85,6 +113,16 @@ fun ResultScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // 部分目录没读到，不能一句"已是最新"盖过去
+                    if (outcome.uncheckedRoots > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "另有 ${outcome.uncheckedRoots} 个目录这次打不开，已跳过" +
+                                (outcome.uncheckedReason?.let { "（$it）" } ?: "") + "。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
 
                 else -> {

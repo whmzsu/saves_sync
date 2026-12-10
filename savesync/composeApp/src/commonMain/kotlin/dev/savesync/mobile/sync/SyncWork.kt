@@ -19,7 +19,17 @@ data class LocalScan(
     /** 文件已稳定（连续 5–8 秒 checksum 不变，§5.1.2）；false → 本轮传输延后。 */
     val stable: Boolean = true,
     val slotCount: Int = 0,
-)
+    /**
+     * 这一轮**根本没读到内容**（根不可达 / 只读 / 未知模拟器），值为具体原因。
+     *
+     * 必须与"读到了但没变化"分开。两者都是 `changed = false`，但含义相反：
+     * 前者等于**没检查**。混在一起时，全部目录都打不开会得到一个"零变化"的结论，
+     * 结果页就会说"已是最新"——用户以为存档已经在云上了。
+     */
+    val uncheckedReason: String? = null,
+) {
+    val unchecked: Boolean get() = uncheckedReason != null
+}
 
 interface LocalScanner {
     suspend fun scan(binding: RootBinding): LocalScan

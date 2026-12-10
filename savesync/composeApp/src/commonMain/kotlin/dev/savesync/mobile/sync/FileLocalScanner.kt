@@ -39,11 +39,11 @@ class FileLocalScanner(
     override suspend fun scan(binding: RootBinding): LocalScan {
         // 只认可写根：只读根同步进去模拟器也读不到；且 identify 会返回空，
         // 不拦就会被当成"全部删除"
-        if (binding.capability != RootCapability.READ_WRITE) return noChange(binding)
+        if (binding.capability != RootCapability.READ_WRITE) return unchecked(binding, "目录不可写")
         // 根目录本身不可达（权限被回收 / SD 卡拔出）→ 不做任何判定
-        if (fs.kind(binding.path) != EntryKind.DIRECTORY) return noChange(binding)
+        if (fs.kind(binding.path) != EntryKind.DIRECTORY) return unchecked(binding, "目录不存在或无法访问")
 
-        val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return noChange(binding)
+        val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return unchecked(binding, "没有对应的模拟器适配器")
 
         val now = clock.nowMillis()
         val slots = adapter.identify(binding)
@@ -82,7 +82,13 @@ class FileLocalScanner(
         return LocalScan(binding.rootKey, changed, stable, slots.size)
     }
 
-    private fun noChange(binding: RootBinding) = LocalScan(binding.rootKey, false, true, 0)
+    /**
+     * 没读到内容：`changed = false` 但带原因。
+     *
+     * 绝不返回"无变化且一切正常"——那会让上层把它当成一次成功的检查。
+     */
+    private fun unchecked(binding: RootBinding, reason: String) =
+        LocalScan(binding.rootKey, changed = false, stable = true, slotCount = 0, uncheckedReason = reason)
 
     /** 便宜路径：三项元数据都对得上就复用快照 checksum，否则真读一遍。 */
     private fun checksumOf(slot: SaveSlot, prior: LocalSnapshotRecord?): String? {

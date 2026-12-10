@@ -39,9 +39,22 @@ class SyncCoordinator(
         val changedRoots: Int = 0,
         val remoteChecked: Boolean = false,
         val reconcile: ReconcileResult? = null,
+        /** 这一轮**没读到内容**的根数（不可达 / 不可写 / 未知适配器）。 */
+        val uncheckedRoots: Int = 0,
+        /** 第一条"没读到内容"的原因，供结果页原样展示，不改写。 */
+        val uncheckedReason: String? = null,
         /** 自动被手动抢占 / AUTO_OFF 下检出变化——UI 据此画横幅。 */
         val note: String? = null,
-    )
+    ) {
+        /**
+         * 一个根都没能检查。
+         *
+         * 此时 `reconcile` 是空的、各项计数都是 0，**跟"检查过且没有变化"长得一模一样**。
+         * UI 必须靠这个标志区分，否则会说"已是最新"（§4.4 第五态的反面）。
+         */
+        val checkedNothing: Boolean
+            get() = scannedRoots > 0 && uncheckedRoots >= scannedRoots
+    }
 
     private data class Queued(
         val source: TriggerSource,
@@ -167,6 +180,8 @@ class SyncCoordinator(
         val roots = resolver.resolve(scope).filter { it.emulatorId !in config.disabledEmulatorIds }
         var scanned = 0
         var changed = 0
+        var uncheckedRoots = 0
+        var uncheckedReason: String? = null
         var remoteChecked = false
         var aggregate = ReconcileResult()
 
@@ -184,6 +199,14 @@ class SyncCoordinator(
             // 本地巡检无论 AUTO_OFF 与否都记——"关的是自动传输，不是自动知情"
             stateStore.markLocalCheck(binding.emulatorId, clock.nowMillis())
             stateStore.markLocalCheck(SYNC_ALL, clock.nowMillis())
+
+            // 目录读不到 → 这一轮**没有检查过它**。继续往下走会被当成"本地全删了"：
+            // 三向合并看到"本地 0 个槽位"就可能生成墓碑或下载覆盖，都是凭空的结论。
+            if (scan.unchecked) {
+                uncheckedRoots++
+                if (uncheckedReason == null) uncheckedReason = scan.uncheckedReason
+                continue
+            }
 
             val transferAllowed = trigger.transferAllowed(source, config, binding.emulatorId)
             val needReconcile = trigger.needRemoteReconcile(
@@ -258,9 +281,23 @@ class SyncCoordinator(
             !config.autoSyncEnabled && !source.isManual && changed > 0 ->
                 "AUTO_OFF：检测到 $changed 个存档有变化（未传输）"
             aggregate.deferred > 0 -> "${aggregate.deferred} 个存档写入中，已延后"
+            // 部分目录没读到：整体仍算跑完了，但必须说出来，不能让用户以为全都看过了
+            uncheckedRoots in 1 until scanned ->
+                "$uncheckedRoots 个存档目录这次打不开，已跳过"
             else -> null
         }
-        return RunResult(source, scope, decision, scanned, changed, remoteChecked, aggregate, note)
+        return RunResult(
+            source = source,
+            scope = scope,
+            decision = decision,
+            scannedRoots = scanned,
+            changedRoots = changed,
+            remoteChecked = remoteChecked,
+            reconcile = aggregate,
+            uncheckedRoots = uncheckedRoots,
+            uncheckedReason = uncheckedReason,
+            note = note,
+        )
     }
 
     private companion object {

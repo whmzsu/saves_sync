@@ -85,6 +85,8 @@ class SyncCoordinatorTest {
         val periodMinutes: Int = 10,
         val disabled: Set<String> = emptySet(),
         val rootIds: List<String> = listOf("ppsspp", "retroarch"),
+        /** 这些 root 这一轮读不到内容（模拟 SD 卡拔出 / 目录被删）。 */
+        val uncheckedIds: Set<String> = emptySet(),
         val now: Long = 1_700_000_000_000L,
         val lastRemoteCheck: Long? = null,
         val lastLocalCheck: Long? = null,
@@ -101,8 +103,16 @@ class SyncCoordinatorTest {
             }
         }
         val scanner = object : LocalScanner {
-            override suspend fun scan(binding: RootBinding) =
-                LocalScan(binding.rootKey, changed, stable, slotCount = 1)
+            override suspend fun scan(binding: RootBinding): LocalScan {
+                val reason = if (binding.emulatorId in uncheckedIds) "目录不存在或无法访问" else null
+                return LocalScan(
+                    rootKey = binding.rootKey,
+                    changed = reason == null && changed,
+                    stable = stable,
+                    slotCount = if (reason == null) 1 else 0,
+                    uncheckedReason = reason,
+                )
+            }
         }
         var reconcileCalls = 0
         val reconciler = object : RemoteReconciler {
@@ -276,6 +286,48 @@ class SyncCoordinatorTest {
         assertEquals(SyncTrigger.Outcome.SKIP, r.decision.outcome)
         assertEquals(0, f.reconcileCalls)
         assertEquals(0, r.scannedRoots)
+    }
+
+    // ── 目录读不到 ≠ 没有变化（§4.4 第五态的反面）──────────────────────────────
+
+    @Test
+    fun `所有目录都打不开时 不联网不上传 也不算成功`() = runBlocking {
+        val f = Fixture(uncheckedIds = setOf("ppsspp", "retroarch"))
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(2, r.scannedRoots, "两个根都尝试过了")
+        assertEquals(2, r.uncheckedRoots)
+        assertTrue(r.checkedNothing, "一个根都没读到内容")
+        assertEquals(0, f.reconcileCalls, "目录读不到绝不能进远端对账——会被当成'本地全删了'")
+        assertFalse(r.remoteChecked)
+        // 关键：不能落 success，否则节奏带会说'刚同步过'
+        assertNull(f.state.rows["*"]!!.lastSuccessAt, "没读到内容不算成功")
+        assertNull(r.note, "全不可用时由结果页独立态说明，不靠 note")
+    }
+
+    @Test
+    fun `部分目录打不开时 其余照常对账并报出跳过数`() = runBlocking {
+        val f = Fixture(changed = true, uncheckedIds = setOf("retroarch"))
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(2, r.scannedRoots)
+        assertEquals(1, r.uncheckedRoots)
+        assertFalse(r.checkedNothing, "还有一个根是好的，这次同步确实跑了")
+        assertEquals(1, f.reconcileCalls, "只对可读的那个根对账")
+        assertEquals("1 个存档目录这次打不开，已跳过", r.note)
+        assertTrue(f.state.rows["*"]!!.lastSuccessAt != null)
+    }
+
+    @Test
+    fun `单模拟器同步时该目录打不开 结果标记为未检查`() = runBlocking {
+        val f = Fixture(changed = true, uncheckedIds = setOf("ppsspp"))
+        val r = f.coordinator().run(TriggerSource.T4B_MANUAL_SINGLE, SyncScope.Emulator("ppsspp"))
+
+        assertEquals(1, r.scannedRoots)
+        assertEquals(1, r.uncheckedRoots)
+        assertTrue(r.checkedNothing)
+        assertEquals(0, f.reconcileCalls)
+        assertNull(f.state.rows["ppsspp"]?.lastSuccessAt)
     }
 }
 

@@ -3,8 +3,10 @@ package dev.savesync.mobile.ui
 /**
  * 一次手动同步的结果投影（UI 只认这个，不认引擎内部类型）。
  *
- * [ran] = false 表示"根本没跑"（未连云盘），与"跑了但无变化"必须区分：
- * 前者要告诉用户还差什么，后者说"已是最新"。
+ * 三种"没变化"必须区分开，它们对用户是完全不同的三件事：
+ * - [ran] = false：根本没跑（未连云盘）。
+ * - 跑了且真的没有差异：可以说"已是最新"。
+ * - 跑了但**一个目录都没读到**：既没上传也没下载，"已是最新"是假话。
  */
 data class SyncOutcome(
     val ran: Boolean = true,
@@ -18,11 +20,29 @@ data class SyncOutcome(
     val blocked: Int = 0,
     val blockedReason: String? = null,
     val scannedRoots: Int = 0,
+    /** 本轮没读到内容的目录数（不可达 / 不可写 / 未知适配器）。 */
+    val uncheckedRoots: Int = 0,
+    /** 第一条原因，原样展示给用户。 */
+    val uncheckedReason: String? = null,
     val note: String? = null,
     val errorMessage: String? = null,
 ) {
     val changed: Int get() = uploaded + downloaded
+
+    /**
+     * 一个目录都没读到内容。
+     *
+     * 判据是"扫到的根全都没读到"，而不是"总数大于零"——部分目录打不开时，
+     * 其余目录确实检查过了，不该把整次同步说成没跑。
+     */
+    val nothingChecked: Boolean
+        get() = ran && failed == 0 && blocked == 0 &&
+            scannedRoots > 0 && uncheckedRoots >= scannedRoots
+
+    /** 没有已确认的目录，本次什么也做不了。 */
+    val noRoots: Boolean get() = ran && scannedRoots == 0
+
     val isClean: Boolean
         get() = ran && changed == 0 && keptBoth == 0 && pendingDelete == 0 &&
-            failed == 0 && blocked == 0
+            failed == 0 && blocked == 0 && !nothingChecked && !noRoots
 }

@@ -68,16 +68,18 @@ class FileLocalScannerTest {
     }
 
     @Test
-    fun `只读根 直接返回无变化`() = runBlocking {
+    fun `只读根 返回未检查并说明原因`() = runBlocking {
         val f = fixture()
         f.addSlot("SAVEDATA/A/DATA.BIN", "A", "x", 1_700_000_000_000L)
         val r = f.scanner().scan(b.copy(capability = RootCapability.READ_ONLY))
         assertFalse(r.changed)
         assertEquals(0, r.slotCount)
+        assertTrue(r.unchecked, "只读根等于没检查，不能混进'无变化'")
+        assertEquals("目录不可写", r.uncheckedReason)
     }
 
     @Test
-    fun `根不可达 不当成全删 返回无变化`() = runBlocking {
+    fun `根不可达 返回未检查并说明原因`() = runBlocking {
         val f = fixture()
         // 快照里有过一个槽位，但这次根路径不存在
         f.snapshots.upsert(
@@ -86,6 +88,27 @@ class FileLocalScannerTest {
         val gone = b.copy(path = "$root/GONE")
         val r = f.scanner().scan(gone)
         assertFalse(r.changed, "根不可达绝不能判成删除——这是第一个毁档路径")
+        assertTrue(r.unchecked)
+        assertEquals("目录不存在或无法访问", r.uncheckedReason)
+    }
+
+    @Test
+    fun `没有对应适配器 返回未检查`() = runBlocking {
+        val f = fixture()
+        f.addSlot("SAVEDATA/A/DATA.BIN", "A", "x", 1_700_000_000_000L)
+        val r = f.scanner().scan(b.copy(emulatorId = "unknown"))
+        assertFalse(r.changed)
+        assertTrue(r.unchecked)
+        assertEquals("没有对应的模拟器适配器", r.uncheckedReason)
+    }
+
+    @Test
+    fun `正常读到的根标记为已检查`() = runBlocking {
+        val f = fixture()
+        f.addSlot("SAVEDATA/A/DATA.BIN", "A", "hello", 1_699_999_990_000L)
+        val r = f.scanner().scan(b)
+        assertFalse(r.unchecked, "读到内容就不该带原因——否则结果页会说'打不开'")
+        assertEquals(null, r.uncheckedReason)
     }
 
     @Test
