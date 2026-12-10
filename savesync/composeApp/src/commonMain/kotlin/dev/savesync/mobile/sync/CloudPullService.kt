@@ -1,0 +1,359 @@
+package dev.savesync.mobile.sync
+
+import dev.savesync.mobile.domain.GameIdentity
+import dev.savesync.mobile.domain.RemoteSlot
+import dev.savesync.mobile.domain.ResourceRef
+import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVersion
+import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.domain.VersionState
+import dev.savesync.mobile.fs.EntryKind
+import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.spi.EmulatorAdapter
+import dev.savesync.mobile.spi.RemoteSlotRef
+import dev.savesync.mobile.spi.StorageBackend
+
+/** 本地对某个远端槽位的现状。UI 用它决定默认勾不勾。 */
+enum class LocalPresence {
+    /** 本地没有 → 默认勾选 */
+    MISSING,
+
+    /** 本地有且与云端一致 → 禁选（没有意义） */
+    SAME,
+
+    /** 本地有但不一致 → 默认不勾（勾了会覆盖，会留 `.bak`） */
+    DIFFERENT,
+
+    /** 本地存在但读不出来（权限/损坏）→ 默认不勾 */
+    UNREADABLE,
+}
+
+data class PullItem(
+    val ref: RemoteSlotRef,
+    /** `null` = 找不到能写回这个 gameId 的适配器。 */
+    val emulatorId: String?,
+    val emulatorName: String,
+    val displayName: String,
+    val remote: RemoteSlot?,
+    /** 存档根目录（写回目标的前半段）。 */
+    val rootPath: String,
+    /** 写回目标（`rootPath` + `slotPath`）。 */
+    val localPath: String,
+    val local: LocalPresence,
+    /** 不可恢复的原因（原样展示，不翻译成"出错了"）。 */
+    val problem: String? = null,
+) {
+    val key: String get() = ref.key
+
+    /** 可选 = 有明确去处且本地不是"已经一致"。 */
+    val selectable: Boolean get() = problem == null && local != LocalPresence.SAME
+}
+
+data class PullPlan(
+    val items: List<PullItem>,
+    val scannedAt: Long,
+    /**
+     * 非空 = 整体被拦下，[items] 为空。
+     *
+     * 与逐条的 `problem` 不同：那是"这一项不能恢复"，这是"这次不恢复任何东西"。
+     * 混在一起会让用户以为"只有几条坏了"，其实是云端布局本身不对。
+     */
+    val guardMessage: String? = null,
+) {
+
+    /** 默认只勾"本地没有"的：换机的标准场景，零风险。 */
+    val defaultSelection: Set<String> =
+        items.filter { it.selectable && it.local == LocalPresence.MISSING }.map { it.key }.toSet()
+
+    val sameCount: Int = items.count { it.local == LocalPresence.SAME }
+    val blockedCount: Int = items.count { it.problem != null }
+    val missingCount: Int = items.count { it.local == LocalPresence.MISSING && it.problem == null }
+    val differentCount: Int = items.count { it.local == LocalPresence.DIFFERENT }
+}
+
+data class PullOutcome(
+    val downloaded: Int = 0,
+    val failed: Int = 0,
+    /** 逐条失败原因，最多保留若干条（不合并成一句"部分失败"）。 */
+    val errors: List<String> = emptyList(),
+    val manifestPublished: Boolean = false,
+) {
+    val clean: Boolean get() = failed == 0
+}
+
+/**
+ * 换机下拉（架构 §5.1.4「新设备首次接入」）。
+ *
+ * 与 [DavRemoteReconciler] 的分工：对账是**本地驱动**——先知道本地有哪些槽位，再去问云端；
+ * 换机是**云端驱动**——本地什么都没有，得先知道云端有哪些槽位。后者需要远端枚举，
+ * 而 `esc(gameId)` 不可逆，只能读设备清单（[dev.savesync.mobile.spi.RemoteEnumerator]）。
+ *
+ * 三条安全规则：
+ * 1. **默认只勾本地缺失的**。已存在的槽位一律默认不勾——覆盖别人的档必须是人主动勾。
+ * 2. **路径不许逃出根目录**。清单是远端文件，可能被改坏或被伪造；`..` / 绝对路径直接判不可用。
+ * 3. **写回后重算 checksum 再记 base**。远端只给 8 位，不重算就无法保证"落盘的就是云端那份"。
+ */
+class CloudPullService(
+    private val backend: StorageBackend,
+    private val enumerator: dev.savesync.mobile.spi.RemoteEnumerator,
+    private val adapters: AdapterRegistry,
+    private val bindings: RootBindingStore,
+    private val snapshots: LocalSnapshotStore,
+    private val versions: SaveVersionStore,
+    private val fs: FileOps,
+    private val clock: Clock,
+    private val tempDir: String,
+    /** 拉完发布本机清单（让下一台设备也能枚举到这些槽位）；null = 后端不支持。 */
+    private val manifest: ManifestPublisher? = null,
+) {
+
+    private var token = 0
+
+    // ── 计划 ────────────────────────────────────────────────────────────────────
+
+    suspend fun plan(): Result<PullPlan> = runCatching {
+        val refs = enumerator.enumerateSlots().getOrThrow()
+        val now = clock.nowMillis()
+        // 上传侧有"暴增熔断"（DavRemoteReconciler），下载侧原来一条都没有。
+        // 一次列出几百个槽位，正常用户不可能有这么多游戏；更可能是某台设备把
+        // 非存档目录（存储根、`Documents`）当成存档根传了上来，或清单被改坏。
+        // 这种情况下"默认只勾本地没有"也救不了：新设备上**全部**都是"本地没有"。
+        if (refs.size > MAX_REMOTE_SLOTS) {
+            return@runCatching PullPlan(
+                items = emptyList(),
+                scannedAt = now,
+                guardMessage = "云端列出了 ${refs.size} 个存档，超过 ${MAX_REMOTE_SLOTS} 个的上限，已暂停恢复。" +
+                    "这通常意味着某台设备把非存档目录（如存储根、Documents）当成存档目录同步了上去。" +
+                    "请先在云端检查 save-sync/games/ 下有哪些目录，确认无误后再重试。",
+            )
+        }
+        val bindingCache = HashMap<String, RootBinding?>()
+        val items = refs.map { ref ->
+            val adapter = adapters.byGameId(ref.gameId)
+            val binding = adapter?.let { a ->
+                bindingCache.getOrPut(a.id) {
+                    bindings.activeByEmulator(a.id)
+                        .firstOrNull { b -> b.capability == RootCapability.READ_WRITE }
+                }
+            }
+            buildItem(ref, adapter, binding)
+        }
+        PullPlan(
+            items = items.sortedWith(compareBy({ it.emulatorName }, { it.displayName })),
+            scannedAt = now,
+        )
+    }
+
+    private suspend fun buildItem(
+        ref: RemoteSlotRef,
+        adapter: EmulatorAdapter?,
+        binding: RootBinding?,
+    ): PullItem {
+        val label = displayNameOfSlot(ref)
+        fun blocked(reason: String, local: LocalPresence = LocalPresence.MISSING) = PullItem(
+            ref = ref,
+            emulatorId = adapter?.id,
+            emulatorName = adapter?.let { emulatorNameOf(it.id) } ?: "未知模拟器",
+            displayName = label,
+            remote = null,
+            rootPath = binding?.path.orEmpty(),
+            localPath = "",
+            local = local,
+            problem = reason,
+        )
+
+        if (!isSafeRelativePath(ref.slotPath)) return blocked("云端记录的路径不安全，已跳过：${ref.slotPath}")
+        if (adapter == null) return blocked("没有能写回这个游戏的模拟器")
+        val name = emulatorNameOf(adapter.id)
+        if (binding == null) return blocked("还没有确认 $name 的存档目录")
+        if (binding.capability != RootCapability.READ_WRITE) return blocked("存档目录是只读的，写不进去")
+
+        val remote = backend.list(ref.gameId, ref.slotPath).getOrNull()?.firstOrNull()
+            ?: return blocked("云端没有可用版本")
+
+        val localPath = join(binding.path, ref.slotPath)
+        val local = localStateOf(localPath, ref.slotKind, remote)
+        return PullItem(
+            ref = ref,
+            emulatorId = adapter.id,
+            emulatorName = name,
+            displayName = label,
+            remote = remote,
+            rootPath = binding.path,
+            localPath = localPath,
+            local = local,
+        )
+    }
+
+    private fun localStateOf(localPath: String, kind: SlotKind, remote: RemoteSlot): LocalPresence =
+        when (fs.kind(localPath)) {
+            EntryKind.MISSING -> LocalPresence.MISSING
+            EntryKind.UNREADABLE -> LocalPresence.UNREADABLE
+            EntryKind.FILE -> when (kind) {
+                // 云端是整目录、本地却是文件：形态不一致，不能覆盖（写回会失败或写坏）
+                SlotKind.DIRECTORY -> LocalPresence.DIFFERENT
+                SlotKind.FILE -> compare(SlotHasher.file(fs, localPath), remote)
+            }
+            EntryKind.DIRECTORY -> when (kind) {
+                SlotKind.FILE -> LocalPresence.DIFFERENT
+                SlotKind.DIRECTORY -> compare(SlotHasher.directory(fs, localPath), remote)
+            }
+        }
+
+    private fun compare(localChecksum: String?, remote: RemoteSlot): LocalPresence = when {
+        localChecksum == null -> LocalPresence.UNREADABLE
+        SlotHasher.short(localChecksum) == SlotHasher.short(remote.checksum) -> LocalPresence.SAME
+        else -> LocalPresence.DIFFERENT
+    }
+
+    // ── 执行 ────────────────────────────────────────────────────────────────────
+
+    suspend fun pull(plan: PullPlan, selection: Set<String>): PullOutcome {
+        val chosen = plan.items.filter { it.key in selection && it.selectable }
+        if (chosen.isEmpty()) return PullOutcome()
+
+        var downloaded = 0
+        val errors = ArrayList<String>()
+        for (item in chosen) {
+            val adapter = item.emulatorId?.let { adapters.byEmulatorId(it) }
+            if (adapter == null) {
+                errors += "${item.displayName}：适配器已不可用"
+                continue
+            }
+            runCatching { pullOne(adapter, item) }
+                .onSuccess { downloaded++ }
+                .onFailure { errors += "${item.displayName}：${it.message ?: "恢复失败"}" }
+        }
+
+        val published = manifest?.publish() ?: false
+        return PullOutcome(downloaded, errors.size, errors.take(5), published)
+    }
+
+    private suspend fun pullOne(adapter: EmulatorAdapter, item: PullItem) {
+        val ref = item.ref
+        // 必须重新 list：download 依赖后端内部的"槽位上下文"，且清单里的版本可能已被淘汰
+        val remote = backend.list(ref.gameId, ref.slotPath).getOrNull()?.firstOrNull()
+            ?: throw IllegalStateException("云端版本已消失，请重新扫描")
+
+        val tmp = prepareTemp(ref.slotKind)
+        backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+
+        // 目标父目录可能还不存在（新设备上第一次恢复 `saves/snes9x/`）。
+        // 不能靠适配器建：`mkdirs` 在安卓上只建最后一级，父缺了会静默失败。
+        ensureParents(item.rootPath, item.localPath)
+
+        val slot = SaveSlot(
+            game = GameIdentity(
+                platform = ref.gameId.substringBefore(':', ""),
+                gameId = ref.gameId,
+                displayName = item.displayName,
+                sourceEmulator = adapter.id,
+            ),
+            kind = ref.slotKind,
+            relativePath = ref.slotPath,
+            checksum = "",
+            sizeBytes = remote.sizeBytes,
+            modifiedAt = remote.modifiedAt,
+            localRef = ResourceRef.FsPath(item.localPath),
+        )
+        adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
+
+        // 落盘后再算一次：远端只有 8 位，不重算就不知道写进去的是不是那一份
+        val full = SlotHasher.checksumOf(fs, slot)
+            ?: throw IllegalStateException("写回后读不到：${item.localPath}")
+        if (SlotHasher.short(full) != SlotHasher.short(remote.checksum)) {
+            throw IllegalStateException("写回后 checksum 不符（期望 ${remote.checksum}，实际 ${SlotHasher.short(full)}）")
+        }
+
+        snapshots.upsert(
+            LocalSnapshotRecord(
+                gameId = ref.gameId,
+                slotPath = ref.slotPath,
+                checksum = full,
+                sizeBytes = sizeOf(slot),
+                modifiedAt = slot.modifiedAt,
+                slotKind = ref.slotKind,
+                rootPath = item.rootPath,
+                sampledAt = clock.nowMillis(),
+            )
+        )
+        versions.insert(
+            SaveVersion(
+                versionKey = remote.versionKey,
+                gameId = ref.gameId,
+                slotPath = ref.slotPath,
+                checksum = full,
+                uploadedAt = remote.modifiedAt,
+                deviceId = remote.deviceId,
+                state = VersionState.PRESENT,
+                slotKind = ref.slotKind,
+            )
+        )
+    }
+
+    // ── 工具 ────────────────────────────────────────────────────────────────────
+
+    private fun prepareTemp(kind: SlotKind): String {
+        fs.mkdirs(tempDir)
+        val t = "$tempDir/pull-${clock.nowMillis()}-${token++}"
+        if (kind == SlotKind.DIRECTORY) fs.mkdirs(t)
+        return t
+    }
+
+    private fun sizeOf(slot: SaveSlot): Long = when (slot.kind) {
+        SlotKind.FILE -> fs.readBytes((slot.localRef as ResourceRef.FsPath).path)?.size?.toLong() ?: 0L
+        SlotKind.DIRECTORY -> SlotHasher.collect(fs, (slot.localRef as ResourceRef.FsPath).path)
+            ?.sumOf { it.second.size.toLong() } ?: 0L
+    }
+
+    private fun join(root: String, relative: String) = root.trimEnd('/') + "/" + relative.trimStart('/')
+
+    /** 逐级建 `localPath` 的父目录（`FileOps.mkdirs` 只建最后一级）。 */
+    private fun ensureParents(rootPath: String, localPath: String) {
+        val base = rootPath.trimEnd('/')
+        val rel = localPath.removePrefix(base).trim('/')
+        if (rel.isEmpty()) return
+        var cur = base
+        for (seg in rel.split('/').dropLast(1)) {
+            cur = "$cur/$seg"
+            fs.mkdirs(cur)
+        }
+    }
+
+    /** 适配器 SPI 没有"显示名"（那是 `EmulatorInstance` 的字段），这里按 id 给个人类可读名。 */
+    private fun emulatorNameOf(emulatorId: String): String = when (emulatorId) {
+        "ppsspp" -> "PPSSPP"
+        "retroarch" -> "RetroArch"
+        else -> emulatorId
+    }
+
+    /** 显示名只用于列表标题：存档目录名去掉扩展名，取不到就原样显示。 */
+    private fun displayNameOfSlot(ref: RemoteSlotRef): String {
+        val tail = ref.slotPath.substringAfterLast('/').ifEmpty { ref.gameId.substringAfterLast('/') }
+        val stem = tail.substringBeforeLast('.')
+        return stem.ifEmpty { tail }
+    }
+
+    private companion object {
+        /**
+         * 一次恢复的槽位上限（含不可恢复的）。
+         *
+         * 正常规模：一个模拟器几十个游戏，两家叠起来也就一两百。500 已经是极宽的上界，
+         * 超过它基本不是"用户游戏特别多"，而是云端布局本身错了。
+         */
+        const val MAX_REMOTE_SLOTS = 500
+
+        /**
+         * 清单是远端文件，不能假定可信：带 `..` 或绝对路径的记录会让写回落根目录之外。
+         * 这不是"防御性编程"，是「远端数据可能被改坏或伪造」的直接后果。
+         */
+        fun isSafeRelativePath(path: String): Boolean {
+            if (path.isBlank() || path.startsWith("/") || path.contains('\\')) return false
+            if (path.length > 400) return false
+            return path.split('/').none { it == ".." || it == "." || it.isEmpty() }
+        }
+    }
+}

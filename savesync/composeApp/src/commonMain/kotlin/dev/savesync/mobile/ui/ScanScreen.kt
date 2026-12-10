@@ -1,0 +1,287 @@
+package dev.savesync.mobile.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.savesync.mobile.sync.EmulatorScan
+import dev.savesync.mobile.sync.RootCandidate
+import kotlinx.coroutines.launch
+
+/**
+ * 扫描与确认（UI §4.6）。
+ *
+ * **扫描是一步，确认是逐项**：每行都要让用户看到路径全文 + 证据 + 探针结论，
+ * 不可写的根直接禁选并原样展示原因——探测错目录的后果是"同步 0 条而界面一切正常"。
+ */
+@Composable
+fun ScanScreen(
+    controller: ScanController,
+    onBack: () -> Unit,
+    onDone: () -> Unit,
+    formatClock: (Long) -> String = { "" },
+    onAddCustom: () -> Unit = {},
+) {
+    val state by controller.state.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) { controller.start() }
+    LaunchedEffect(state.saved) { if (state.saved) onDone() }
+
+    Scaffold(
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack) { Text("返回") }
+                Spacer(Modifier.weight(1f))
+                Text("扫描模拟器", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.padding(horizontal = 24.dp))
+            }
+        },
+        bottomBar = {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                state.message?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.saved || state.autoConfirmed > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { scope.launch { controller.start() } },
+                        enabled = !state.loading && !state.saving,
+                    ) { Text("重新扫描") }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = { scope.launch { controller.save() } },
+                        enabled = state.selectedCount > 0 && !state.saving,
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Text(if (state.saving) "保存中…" else "确认 ${state.selectedCount} 个目录")
+                    }
+                }
+            }
+        },
+    ) { inner ->
+        Box(modifier = Modifier.padding(inner).fillMaxSize()) {
+            when {
+                state.loading -> Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text("正在扫描已安装的模拟器…", style = MaterialTheme.typography.bodyMedium)
+                }
+
+                state.error != null -> Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("扫描失败", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        state.error!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                else -> {
+                    val emulators = state.report?.emulators.orEmpty()
+                    if (emulators.isEmpty()) {
+                        EmptyState(onAddCustom)
+                    } else {
+                        val now = state.report?.scannedAt ?: 0L
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(emulators, key = { it.adapterId }) { e ->
+                                EmulatorCard(e, controller, now, formatClock)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(onAddCustom: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("没有找到支持的模拟器", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "装一个 RetroArch 或 PPSSPP 再扫描，或者手动指定存档目录。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        OutlinedButton(onClick = onAddCustom) { Text("添加自定义模拟器") }
+    }
+}
+
+@Composable
+private fun EmulatorCard(
+    e: EmulatorScan,
+    controller: ScanController,
+    now: Long,
+    formatClock: (Long) -> String,
+) {
+    val state by controller.state.collectAsState()
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(e.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    if (e.versionName != null) {
+                        Text(
+                            "v${e.versionName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (e.usableRoots.size > 1) {
+                    val allSelected = e.usableRoots.all {
+                        ScanController.keyOf(it.binding) in state.selected
+                    }
+                    TextButton(onClick = { controller.toggleAll(e.adapterId, !allSelected) }) {
+                        Text(if (allSelected) "全不选" else "全选")
+                    }
+                }
+            }
+
+            if (e.error != null) {
+                Text(
+                    "扫描出错：${e.error}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+
+            if (e.roots.isEmpty() && e.error == null) {
+                Text(
+                    "没有找到存档目录。先在模拟器里存一次档，或手动指定目录。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+
+            e.roots.forEach { c ->
+                RootRow(c, checked = ScanController.keyOf(c.binding) in state.selected, now, formatClock) {
+                    controller.toggle(c.binding)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RootRow(
+    c: RootCandidate,
+    checked: Boolean,
+    now: Long,
+    formatClock: (Long) -> String,
+    onToggle: () -> Unit,
+) {
+    val clickable = if (c.usable) Modifier.clickable(onClick = onToggle) else Modifier
+    Row(
+        modifier = Modifier.fillMaxWidth().then(clickable).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = c.usable)
+        Column(modifier = Modifier.weight(1f)) {
+            // 路径全文是用户判断对错的唯一锚点：不缩写（UI §4.2 第二条）
+            Text(c.binding.displayPath.ifEmpty { c.binding.path }, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                evidenceLine(c, now, formatClock),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!c.usable && c.validationMessage != null) {
+                Text(
+                    c.validationMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            c.warning?.let {
+                Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+            if (c.alreadyActive) {
+                Text(
+                    "已启用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+/** "7 个文件夹 · 0 个存档 · 今天 11:54"——证据行，让"0 个存档"也能被确认为正确。 */
+private fun evidenceLine(c: RootCandidate, now: Long, formatClock: (Long) -> String): String {
+    val e = c.evidence
+    val time = RelativeTime.evidence(now, e.latestModifiedAt, formatClock)
+    return "${e.entryCount} 个条目 · ${e.saveCount} 个存档 · $time"
+}

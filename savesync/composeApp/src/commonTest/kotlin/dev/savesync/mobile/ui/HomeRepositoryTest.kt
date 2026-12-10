@@ -1,0 +1,214 @@
+package dev.savesync.mobile.ui
+
+import dev.savesync.mobile.domain.CloudConfig
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.domain.SyncConfig
+import dev.savesync.mobile.spi.BackendCapabilities
+import dev.savesync.mobile.testing.FakeAdapter
+import dev.savesync.mobile.testing.FakeClock
+import dev.savesync.mobile.testing.FakeRegistry
+import dev.savesync.mobile.testing.MemoryBindingStore
+import dev.savesync.mobile.testing.MemorySettingsStore
+import dev.savesync.mobile.testing.MemoryStateStore
+import dev.savesync.mobile.testing.binding
+import dev.savesync.mobile.testing.fileSlot
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * 主页数据装配：状态点与节奏带必须来自事实表，不能"乐观显示"。
+ *
+ * 重点咬住两条会骗人的：
+ * - 只巡检没传输 → 不该显示"已同步"（`lastSuccessAt` 必须为空）
+ * - 单模拟器同步后 → 不能把"上次全量"改写成刚刚
+ */
+class HomeRepositoryTest {
+
+    private val now = 1_700_000_000_000L
+    private val min = 60_000L
+
+    private fun repo(
+        bindings: MemoryBindingStore,
+        states: MemoryStateStore = MemoryStateStore(),
+        settings: MemorySettingsStore = MemorySettingsStore(),
+        cloud: CloudConfig? = null,
+        slots: List<dev.savesync.mobile.domain.SaveSlot> = emptyList(),
+    ): HomeRepository {
+        val adapter = FakeAdapter("ppsspp", slots = slots)
+        return HomeRepository(
+            bindings = bindings,
+            stateStore = states,
+            settings = settings,
+            adapters = FakeRegistry(listOf(adapter)),
+            cloud = { cloud },
+            clock = FakeClock(now),
+            nameOf = { if (it == "ppsspp") "PPSSPP" else it },
+        )
+    }
+
+    private fun cfg() = CloudConfig(
+        presetId = "other", baseUrl = "http://x", username = "u",
+        capabilities = BackendCapabilities(), conditionalWrite = false,
+        remoteCount = 12, connectedAt = now,
+    )
+
+    @Test
+    fun `没有绑定与云盘时不可就绪`() = runBlocking<Unit> {
+        val data = repo(MemoryBindingStore()).load()
+        assertFalse(data.cloudConfigured)
+        assertEquals(0, data.confirmedRootCount)
+        assertFalse(data.ready)
+        assertTrue(data.rhythm(now).startsWith("尚未同步"))
+    }
+
+    @Test
+    fun `只有云盘没有目录也不就绪`() = runBlocking<Unit> {
+        val data = repo(MemoryBindingStore(), cloud = cfg()).load()
+        assertTrue(data.cloudConfigured)
+        assertEquals(12, data.remoteCount)
+        assertFalse(data.ready, "必须两个条件都满足")
+    }
+
+    @Test
+    fun `可用根数出存档数且未同步为灰`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val slot = fileSlot("ppsspp", "psp:A", "SAVEDATA/A", "/psp/SAVEDATA/A", 8, now - min, SlotKind.DIRECTORY)
+        val data = repo(b, cloud = cfg(), slots = listOf(slot)).load()
+
+        val row = data.rows.single()
+        assertEquals(1, row.saveCount)
+        assertEquals(RowState.UNKNOWN, row.state)
+        assertEquals(1, data.confirmedRootCount)
+        assertTrue(data.ready)
+        assertNotNull(row.latestModifiedAt)
+    }
+
+    @Test
+    fun `全量成功后为已同步且节奏带正常`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply {
+            markSuccess("*", now - 12 * min, now - 13 * min)
+            markLocalCheck("*", now - 12 * min)
+        }
+        val data = repo(b, states, cloud = cfg()).load()
+        assertEquals(RowState.SYNCED, data.rows.single().state)
+        assertEquals(now - 12 * min, data.lastFullSuccessAt)
+        assertTrue(data.rhythm(now).startsWith("上次同步 12 分钟前"))
+    }
+
+    @Test
+    fun `单模拟器成功后不改写上次全量`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply {
+            markSuccess("*", now - 3 * 60 * min, now - 3 * 60 * min)   // 上次全量 3 小时前
+            markSuccess("ppsspp", now - 1 * min, now - 1 * min)        // 刚单同步
+        }
+        val data = repo(b, states, cloud = cfg()).load()
+        assertEquals("PPSSPP", data.lastSingleName)
+        assertTrue(data.rhythm(now).startsWith("PPSSPP 已同步"))
+        assertTrue(data.rhythm(now).contains("上次全量 3 小时前"))
+    }
+
+    @Test
+    fun `有待传数为黄`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply {
+            markSuccess("*", now - min, now - min)
+            setPending("ppsspp", 2, now)
+        }
+        val data = repo(b, states, cloud = cfg()).load()
+        assertEquals(RowState.PENDING, data.rows.single().state)
+        assertEquals(2, data.pendingTotal)
+    }
+
+    @Test
+    fun `失败为红且节奏带报连不上`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply {
+            markSuccess("*", now - 3 * 60 * min, now - 3 * 60 * min)
+            // 真实协调器失败时 '*' 与 per-emulator 行都会写
+            markFailure("*", now - min, "RECONCILE_FAILED", "GET /x → HTTP 503", now - min)
+            markFailure("ppsspp", now - min, "RECONCILE_FAILED", "GET /x → HTTP 503", now - min)
+        }
+        val data = repo(b, states, cloud = cfg()).load()
+        assertEquals(RowState.ERROR, data.rows.single().state)
+        assertTrue(data.rhythm(now).contains("云盘连不上"))
+    }
+
+    @Test
+    fun `只读根不算存档且为灰`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply {
+            activate(binding("ppsspp", path = "/psp", capability = RootCapability.READ_ONLY))
+        }
+        val slot = fileSlot("ppsspp", "psp:A", "SAVEDATA/A", "/psp/SAVEDATA/A", 8, now)
+        val data = repo(b, cloud = cfg(), slots = listOf(slot)).load()
+        val row = data.rows.single()
+        assertEquals(0, row.saveCount, "只读根不跑 identify，否则会显示有存档却同步不了")
+        assertEquals(RowState.UNKNOWN, row.state)
+    }
+
+    @Test
+    fun `多 root 合并成一行`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply {
+            activate(binding("ppsspp", rootKey = "memstick", path = "/psp"))
+            activate(binding("ppsspp", rootKey = "sdcard", path = "/sdcard/PSP"))
+        }
+        val data = repo(b, cloud = cfg()).load()
+        assertEquals(1, data.rows.size)
+        assertEquals(2, data.rows.single().rootCount)
+        assertEquals(2, data.confirmedRootCount)
+    }
+
+    @Test
+    fun `总闸关闭时节奏带明说`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply { markSuccess("*", now - 5 * min, now - 5 * min) }
+        val data = repo(b, states, settings = MemorySettingsStore(auto = false), cloud = cfg()).load()
+        assertTrue(data.rhythm(now).endsWith("自动同步已关闭"))
+        assertNull(data.lastSingleName)
+    }
+
+    // ── v1.21：确认过但已经坏掉的根 ─────────────────────────────────────────
+
+    @Test
+    fun `确认过但写不进去 标为需要重新确认且不就绪`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply {
+            activate(
+                binding("ppsspp", path = "/psp", capability = RootCapability.INVALID)
+                    .copy(note = "无法访问 /psp（权限不足）")
+            )
+        }
+        val data = repo(b, cloud = cfg()).load()
+
+        val row = data.rows.single()
+        assertTrue(row.needsReconfirm, "有 ACTIVE 行却写不进去 = 坏了，不是'从没同步过'")
+        assertEquals("/psp", data.brokenRows.single().path)
+        assertEquals("无法访问 /psp（权限不足）", row.note, "原因要原样透出给横幅")
+        assertFalse(data.hasWritableRoot)
+        assertFalse(data.ready, "一个都写不进去时同步按钮必须置灰，否则点了也是空跑")
+    }
+
+    @Test
+    fun `只有一个根坏掉时仍可就绪 但坏根要报出来`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply {
+            activate(binding("ppsspp", path = "/psp"))
+            activate(
+                binding("retroarch", rootKey = "saves", path = "/ra", capability = RootCapability.INVALID)
+                    .copy(note = "目录不存在")
+            )
+        }
+        val data = repo(b, cloud = cfg()).load()
+
+        assertEquals(2, data.rows.size)
+        assertEquals(1, data.brokenRows.size)
+        assertEquals("retroarch", data.brokenRows.single().emulatorId)
+        assertTrue(data.hasWritableRoot)
+        assertTrue(data.ready, "还有一个好根，不该拦着不让同步")
+    }
+}

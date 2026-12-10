@@ -1,0 +1,77 @@
+package dev.savesync.mobile.net
+
+/**
+ * 云盘服务端预设（UI 文档 §4.5）。
+ *
+ * 四家实测确认：**各家 WebDAV URL 格式完全不同**，让用户输入裸 URL 是"配云盘"环节
+ * 放弃率最高的地方。所以先选服务端、再把模板预填进地址框，用户只改尖括号里的内容。
+ *
+ * 这里只放纯数据与纯函数，不碰网络、不碰平台 API——这样模板正确性可以用单测锁住。
+ */
+data class ServerPreset(
+    /** 稳定 id，写进配置表；新增预设不得改已有 id。 */
+    val id: String,
+    val label: String,
+    /** 地址模板，`<...>` 是待替换占位符。 */
+    val urlTemplate: String,
+    /** 选中后展示在地址框下方的坑位提示。 */
+    val hint: String,
+    /** 密码框下方的额外提示（如坚果云必须用应用密码）。 */
+    val passwordHint: String? = null,
+)
+
+object ServerPresets {
+
+    val nextcloud = ServerPreset(
+        id = "nextcloud",
+        label = "Nextcloud",
+        urlTemplate = "https://<域名>/remote.php/dav/files/<用户名>/",
+        hint = "用户名是登录名不是显示名；末尾斜杠不能少",
+    )
+
+    val synology = ServerPreset(
+        id = "synology",
+        label = "群晖 NAS",
+        urlTemplate = "https://<地址>:5006/",
+        hint = "先在套件中心装 WebDAV Server；默认 5006(HTTPS) / 5005(HTTP)",
+    )
+
+    val jianguoyun = ServerPreset(
+        id = "jianguoyun",
+        label = "坚果云",
+        urlTemplate = "https://dav.jianguoyun.com/dav/",
+        hint = "密码栏填「应用密码」，不是登录密码",
+        passwordHint = "坚果云等服务需用「应用密码」，用登录密码一定 401",
+    )
+
+    val alist = ServerPreset(
+        id = "alist",
+        label = "Alist",
+        urlTemplate = "http://<地址>:5244/dav/",
+        hint = "先在 Alist 里加至少一个存储，否则 /dav 是空的",
+    )
+
+    val other = ServerPreset(
+        id = "other",
+        label = "其他（自己填地址）",
+        urlTemplate = "",
+        hint = "不猜测格式，按你的服务端实际地址填写",
+    )
+
+    /** 顺序即下拉顺序，"其他"固定最后。 */
+    val all: List<ServerPreset> = listOf(nextcloud, synology, jianguoyun, alist, other)
+
+    fun byId(id: String): ServerPreset = all.firstOrNull { it.id == id } ?: other
+
+    /**
+     * 用 [values] 替换模板里的 `<占位符>`；没提供的占位符原样保留，
+     * 继续提示用户"这里要改"——比静默塞空串安全（空串会拼出能请求但必然 404 的地址）。
+     */
+    fun fill(template: String, values: Map<String, String>): String =
+        PLACEHOLDER.replace(template) { m ->
+            val key = m.groupValues[1]
+            values[key] ?: m.value
+        }
+
+    private val PLACEHOLDER = Regex("""<([^<>]+)>""")
+}

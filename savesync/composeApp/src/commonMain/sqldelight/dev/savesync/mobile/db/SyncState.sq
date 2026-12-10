@@ -1,0 +1,60 @@
+-- 事实表（架构 §9.1.1）：何时检查过、何时成功过、失败原因。
+-- 重建 = 「从未同步」，会误判要不要补账、节奏带撒谎，所以「清空索引」不许删它。
+
+CREATE TABLE sync_state (
+    emulatorId          TEXT    NOT NULL,                    -- '*' = 全量行；其余为 per-emulator
+    lastLocalCheckAt    INTEGER,                             -- 本地巡检（mtime/size，不联网）
+    lastRemoteCheckAt   INTEGER,                             -- 云端对账（PROPFIND），30 分钟兜底依据
+    lastAttemptAt       INTEGER,                             -- 上次尝试同步开始
+    lastSuccessAt       INTEGER,                             -- 上次成功完成（节奏带只用这个）
+    lastResult          TEXT    NOT NULL DEFAULT 'NEVER',    -- NEVER|OK|PARTIAL|FAILED|SKIPPED
+    pendingCount        INTEGER NOT NULL DEFAULT 0,          -- 未完成数（横幅直接读，不现算）
+    lastErrorCode       TEXT,
+    lastErrorMessage    TEXT,
+    consecutiveFailures INTEGER NOT NULL DEFAULT 0,          -- 退避 + 同错 24h 只报一次
+    updatedAt           INTEGER NOT NULL,
+    PRIMARY KEY (emulatorId)
+);
+
+selectByEmulator:
+SELECT * FROM sync_state WHERE emulatorId = ?;
+
+selectAll:
+SELECT * FROM sync_state;
+
+ensureRow:
+INSERT INTO sync_state(emulatorId, updatedAt) VALUES (?, ?)
+ON CONFLICT(emulatorId) DO NOTHING;
+
+markLocalCheck:
+UPDATE sync_state SET lastLocalCheckAt = ?, updatedAt = ? WHERE emulatorId = ?;
+
+markRemoteCheck:
+UPDATE sync_state SET lastRemoteCheckAt = ?, updatedAt = ? WHERE emulatorId = ?;
+
+-- 只记成功：失败也更新 lastSuccessAt 是「节奏带撒谎」的头号来源
+markSuccess:
+UPDATE sync_state
+SET lastSuccessAt = ?, lastAttemptAt = ?, lastResult = 'OK',
+    pendingCount = 0, consecutiveFailures = 0, updatedAt = ?
+WHERE emulatorId = ?;
+
+markFailure:
+UPDATE sync_state
+SET lastAttemptAt = ?, lastResult = 'FAILED', lastErrorCode = ?, lastErrorMessage = ?,
+    consecutiveFailures = consecutiveFailures + 1, updatedAt = ?
+WHERE emulatorId = ?;
+
+-- 自动检查被手动抢占：只落 SKIPPED，不写 success
+markSkipped:
+UPDATE sync_state SET lastResult = 'SKIPPED', updatedAt = ? WHERE emulatorId = ?;
+
+-- 时钟回拨：只落错误码，不改 result/successAt（它不是同步失败，是判定依据异常）
+markClockSkew:
+UPDATE sync_state SET lastErrorCode = ?, updatedAt = ? WHERE emulatorId = ?;
+
+clearPending:
+UPDATE sync_state SET pendingCount = ?, updatedAt = ? WHERE emulatorId = ?;
+
+deleteByEmulator:
+DELETE FROM sync_state WHERE emulatorId = ?;

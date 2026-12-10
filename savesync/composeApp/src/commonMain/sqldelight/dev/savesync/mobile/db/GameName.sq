@@ -1,0 +1,28 @@
+-- 缓存表（架构 §9.1.3）：解析出的游戏名与图标路径。
+-- PPSSPP 读 PARAM.SFO 的 TITLE + ICON0.PNG；RetroArch 用文件名；无则显示 gameId（§5.7）。
+
+CREATE TABLE game_name (
+    gameId      TEXT NOT NULL,
+    displayName TEXT NOT NULL,
+    platform    TEXT NOT NULL,
+    iconPath    TEXT,
+    resolvedAt  INTEGER NOT NULL,
+    PRIMARY KEY (gameId)
+);
+
+select:
+SELECT * FROM game_name WHERE gameId = ?;
+
+selectAll:
+SELECT * FROM game_name;
+
+upsert:
+INSERT INTO game_name(gameId, displayName, platform, iconPath, resolvedAt)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(gameId) DO UPDATE SET
+    displayName = excluded.displayName,
+    iconPath = excluded.iconPath,
+    resolvedAt = excluded.resolvedAt;
+
+clearAll:
+DELETE FROM game_name;

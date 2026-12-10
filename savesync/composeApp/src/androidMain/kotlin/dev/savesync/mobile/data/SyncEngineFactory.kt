@@ -1,0 +1,118 @@
+package dev.savesync.mobile.data
+
+import android.content.Context
+import dev.savesync.mobile.db.SaveSyncDb
+import dev.savesync.mobile.emulator.PpssppAdapter
+import dev.savesync.mobile.emulator.RetroArchAdapter
+import dev.savesync.mobile.fs.AndroidFileOps
+import dev.savesync.mobile.net.DavConfig
+import dev.savesync.mobile.net.WebDavBackend
+import dev.savesync.mobile.spi.EmulatorAdapter
+import dev.savesync.mobile.spi.RemoteEnumerator
+import dev.savesync.mobile.sync.AdapterRegistry
+import dev.savesync.mobile.sync.BindingRootResolver
+import dev.savesync.mobile.sync.Clock
+import dev.savesync.mobile.sync.CloudPullService
+import dev.savesync.mobile.sync.DavRemoteReconciler
+import dev.savesync.mobile.sync.FileLocalScanner
+import dev.savesync.mobile.sync.ManifestPublisher
+import dev.savesync.mobile.sync.SyncCoordinator
+import dev.savesync.mobile.sync.SyncTrigger
+import io.ktor.client.HttpClient
+
+/**
+ * M2 真实现的**唯一装配点**：把扫描 / 对账 / 解析 / 落库 / 传输拼成一个 [SyncCoordinator]。
+ *
+ * 之所以集中在一处：协调器依赖 7 个端口，散落装配必然出现"自检用一套、UI 用另一套"，
+ * 最后自检全绿而线上行为不同。这里在 androidMain，因为要碰 `Context` / `HttpClient` /
+ * `SQLDelight`；`commonMain` 那边仍是纯端口。
+ */
+class SyncEngineFactory(
+    private val context: Context,
+    private val db: SaveSyncDb,
+    private val http: HttpClient,
+    /** WebDAV 连接（来自云盘配置页保存的地址/账号/密码）。未配置时为 null。 */
+    private val dav: DavConfig?,
+    private val deviceId: String = DeviceId.getOrCreate(db.appSettingQueries),
+    private val clock: Clock = AndroidClock(),
+) {
+
+    private val fs = AndroidFileOps()
+    private val inventory = AndroidPackageInventory(context)
+    private val reboot = SharedPrefsRebootDetector(db.appSettingQueries)
+
+    /** M2 只注册已实现的两个适配器；加新模拟器只需 `adapters += XxxAdapter(...)`。 */
+    private val adapters: List<EmulatorAdapter> = listOf(
+        PpssppAdapter(fs, inventory),
+        RetroArchAdapter(fs, inventory),
+    )
+
+    private val registry = object : AdapterRegistry {
+        override fun byEmulatorId(id: String): EmulatorAdapter? = adapters.firstOrNull { it.id == id }
+        override fun all(): List<EmulatorAdapter> = adapters
+    }
+
+    private val snapshots = SqlDelightLocalSnapshotStore(db)
+    private val versions = SqlDelightSaveVersionStore(db)
+    private val bindingStore = SqlDelightRootBindingStore(db)
+    private val stateStore = SqlDelightSyncStateStore(db)
+
+    /** 未配置云盘时返回 null——扫描照跑（本地巡检不需要云），对账不跑。 */
+    private val backend: WebDavBackend? = dav?.let {
+        WebDavBackend(http, it, deviceId, fs) { clock.nowMillis() }
+    }
+
+    fun create(configProvider: () -> dev.savesync.mobile.domain.SyncConfig): SyncCoordinator? {
+        val b = backend ?: return null
+        val reconciler = DavRemoteReconciler(
+            adapters = registry,
+            backend = b,
+            fs = fs,
+            snapshots = snapshots,
+            versions = versions,
+            clock = clock,
+            deviceId = deviceId,
+            tempDir = context.cacheDir.absolutePath + "/savesync-dl",
+            manifest = ManifestPublisher(versions, b as? RemoteEnumerator, deviceId),
+        )
+        return SyncCoordinator(
+            trigger = SyncTrigger(),
+            stateStore = stateStore,
+            resolver = BindingRootResolver(bindingStore),
+            localScanner = FileLocalScanner(registry, fs, snapshots, versions, clock),
+            reconciler = reconciler,
+            clock = clock,
+            reboot = reboot,
+            configProvider = configProvider,
+        )
+    }
+
+    /**
+     * 换机下拉（v1.19）。后端不支持枚举（`RemoteEnumerator`）时返回 null——
+     * 那不是错误，只是这个后端只能做本地驱动的同步。
+     */
+    fun createPullService(): CloudPullService? {
+        val b = backend ?: return null
+        val enumerator = b as? RemoteEnumerator ?: return null
+        return CloudPullService(
+            backend = b,
+            enumerator = enumerator,
+            adapters = registry,
+            bindings = bindingStore,
+            snapshots = snapshots,
+            versions = versions,
+            fs = fs,
+            clock = clock,
+            tempDir = context.cacheDir.absolutePath + "/savesync-pull",
+            manifest = ManifestPublisher(versions, enumerator, deviceId),
+        )
+    }
+
+    fun deviceId(): String = deviceId
+    fun fileOps() = fs
+    fun adapterRegistry() = registry
+    fun snapshots() = snapshots
+    fun versions() = versions
+    fun bindingStore() = bindingStore
+    fun stateStore() = stateStore
+}

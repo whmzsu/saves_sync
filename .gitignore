@@ -1,0 +1,18 @@
+# 本地产物，不进仓库
+.fixtures/
+savesync/.shots/
+
+# 构建产物与本地环境
+build/
+.gradle/
+.kotlin/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# M0 探针用到的第三方二进制（APK 与解包结果），源码与截图保留
+m0-probe/*.apk
+m0-probe/apkx/

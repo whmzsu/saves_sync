@@ -1,0 +1,482 @@
+package dev.savesync.mobile.net
+
+import dev.savesync.mobile.domain.GameIdentity
+import dev.savesync.mobile.domain.ResourceRef
+import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.fs.EntryKind
+import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.FsEntry
+import dev.savesync.mobile.spi.RemoteSlotRef
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * WebDAV 后端的协议契约测试。
+ *
+ * 用手写的 [FakeDav] 当服务端，**刻意按四家实测行为建模**（§8.6 / `WebDAV服务端兼容性实测.md`）：
+ * Alist 忽略 `If-None-Match`、`MOVE` 会覆盖目标、`HEAD` 没有 ETag。这些不是假想，
+ * 是四家容器上真的复现过的行为——所以测试要能在这些行为下仍然正确。
+ */
+class WebDavBackendTest {
+
+    private val base = "http://192.168.1.68:8080"
+    private val device = "testdev1"
+    private val gameId = "psp:ULJS00001"
+    private val slotPath = "SAVEDATA/ULJS00001"
+
+    /**
+     * 服务端看到的路径。用生产侧同一个 `slotDir` 构造，避免测试自己拼一份——
+     * 编码规则一改，测试跟着改就会失去"契约"意义（M3 的 `%2F` 事故正是测试硬编码掩盖的）。
+     */
+    private val dirDecoded = DavProtocol.slotDir(gameId, slotPath)
+
+    private fun slot(bytes: ByteArray, kind: SlotKind = SlotKind.FILE) = SaveSlot(
+        game = GameIdentity(
+            platform = "psp",
+            gameId = gameId,
+            displayName = "テスト",
+            sourceEmulator = "ppsspp",
+        ),
+        kind = kind,
+        relativePath = slotPath,
+        checksum = sha256(bytes),
+        sizeBytes = bytes.size.toLong(),
+        modifiedAt = 0L,
+        localRef = ResourceRef.FsPath("/local/$slotPath"),
+    )
+
+    private fun sha256(b: ByteArray) = DavProtocol.checksumOf(b)
+
+    private fun fsWith(path: String, bytes: ByteArray) = FakeFs().apply { files[path] = bytes }
+
+    private fun backend(dav: FakeDav, fs: FakeFs = FakeFs()) =
+        WebDavBackend(
+            http = HttpClient(dav.engine()),
+            config = DavConfig(base, "admin", "SaveSync2026!"),
+            deviceId = device,
+            fs = fs,
+            nowMillis = { 1_797_000_000_000L },
+        )
+
+    // ---------------------------------------------------------------- list
+
+    @Test
+    fun `list 目录不存在时返回空清单而不是报错`() = runTest {
+        val dav = FakeDav()
+        val r = backend(dav).list(gameId, slotPath)
+        assertEquals(emptyList(), r.getOrThrow())
+    }
+
+    @Test
+    fun `list 解析 D 前缀命名空间 并忽略临时文件`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+        dav.putFile("$dir/.tmp-deadbeef", "半个文件".toByteArray())
+        dav.putFile("$dir/notes.txt", "不该被当成版本".toByteArray())
+
+        val list = backend(dav).list(gameId, slotPath).getOrThrow()
+
+        assertEquals(1, list.size)
+        assertEquals("v20261210T110301Z-abcdef12-9f8e7d6c.sav", list[0].versionKey)
+        assertEquals("9f8e7d6c", list[0].checksum)
+        assertEquals("abcdef12", list[0].deviceId)
+        assertEquals(3L, list[0].sizeBytes)
+    }
+
+    @Test
+    fun `list 能解析无命名空间前缀的响应`() = runTest {
+        val dav = FakeDav(prefix = "")
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+
+        assertEquals(1, backend(dav).list(gameId, slotPath).getOrThrow().size)
+    }
+
+    @Test
+    fun `list 能解析小写 d 前缀的响应`() = runTest {
+        val dav = FakeDav(prefix = "d:")
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+
+        assertEquals(1, backend(dav).list(gameId, slotPath).getOrThrow().size)
+    }
+
+    // ---------------------------------------------------------------- upload
+
+    @Test
+    fun `upload 支持 MOVE 时走临时名再改名`() = runTest {
+        val dav = FakeDav()
+        val b = backend(dav, fsWith("/local/x", "hello".toByteArray()))
+        assertTrue(b.probe().atomicWrite)
+
+        val checksum = b.upload(slot("hello".toByteArray()), ResourceRef.FsPath("/local/x")).getOrThrow()
+
+        val dir = dirDecoded
+        val puts = dav.log.filter { it.startsWith("PUT ") }
+        val moves = dav.log.filter { it.startsWith("MOVE ") }
+        assertEquals(1, puts.size)
+        assertTrue(puts[0].contains("/${DavProtocol.TMP_PREFIX}"), "先写临时名：${puts[0]}")
+        assertEquals(1, moves.size)
+        val final = dav.files.keys.single { it.endsWith(DavProtocol.VERSION_SUFFIX) }
+        assertTrue(final.startsWith("$dir/v"), "最终名必须是 versionKey：$final")
+        assertTrue(dav.files.values.single().contentEquals("hello".toByteArray()))
+        assertEquals(checksum, sha256("hello".toByteArray()))
+    }
+
+    @Test
+    fun `upload 不支持 MOVE 时直接写最终名 且不发 MOVE`() = runTest {
+        val dav = FakeDav().apply { allow = "OPTIONS, GET, PUT, PROPFIND, MKCOL, DELETE" }
+        val b = backend(dav, fsWith("/local/x", "hello".toByteArray()))
+        assertFalse(b.probe().atomicWrite)
+
+        b.upload(slot("hello".toByteArray()), ResourceRef.FsPath("/local/x")).getOrThrow()
+
+        assertTrue(dav.log.none { it.startsWith("MOVE ") }, "无 MOVE 能力时不许发 MOVE")
+        assertTrue(dav.files.keys.single().endsWith(DavProtocol.VERSION_SUFFIX))
+    }
+
+    @Test
+    fun `upload 校验大小不一致时删除并失败`() = runTest {
+        val dav = FakeDav().apply { truncatePut = true }
+        val b = backend(dav, fsWith("/local/x", "hello world".toByteArray()))
+
+        val r = b.upload(slot("hello world".toByteArray()), ResourceRef.FsPath("/local/x"))
+
+        assertTrue(r.isFailure, "大小不符必须报错，不能留个坏版本")
+        assertTrue(dav.files.keys.none { it.endsWith(DavProtocol.VERSION_SUFFIX) }, "坏文件要删掉")
+    }
+
+    // ---------------------------------------------------------------- download
+
+    @Test
+    fun `download checksum 不匹配时不落盘`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-deadbeef.sav", "corrupted".toByteArray())
+        val fs = FakeFs().apply { dirs += "/local" }
+        val b = backend(dav, fs)
+
+        val remote = b.list(gameId, slotPath).getOrThrow().single()
+        val r = b.download(remote, ResourceRef.FsPath("/local/$slotPath"))
+
+        assertTrue(r.isFailure)
+        assertTrue(fs.files.isEmpty(), "校验不过就不许写本地")
+    }
+
+    @Test
+    fun `download 成功时校验通过并写入本地`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        val content = "save-data".toByteArray()
+        val ck = sha256(content)
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-${ck.take(8)}.sav", content)
+        val fs = FakeFs().apply { dirs += "/local" }
+        val b = backend(dav, fs)
+
+        val remote = b.list(gameId, slotPath).getOrThrow().single()
+        b.download(remote, ResourceRef.FsPath("/local/$slotPath")).getOrThrow()
+
+        assertTrue(fs.files.getValue("/local/$slotPath").contentEquals(content))
+    }
+
+    @Test
+    fun `download 缺上下文时报错 而不是瞎猜路径`() = runTest {
+        val dav = FakeDav()
+        val b = backend(dav)
+        val remote = dev.savesync.mobile.domain.RemoteSlot(
+            versionKey = "v20261210T110301Z-abcdef12-9f8e7d6c.sav",
+            checksum = "9f8e7d6c",
+            modifiedAt = 0,
+            deviceId = "abcdef12",
+            sizeBytes = 1,
+        )
+        val r = b.download(remote, ResourceRef.FsPath("/local/x"))
+        assertTrue(r.isFailure)
+    }
+
+    // ---------------------------------------------------------------- archive
+
+    @Test
+    fun `archive 用 MOVE 移到 trash 且目标名唯一`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+        val b = backend(dav)
+
+        val remote = b.list(gameId, slotPath).getOrThrow().single()
+        b.archive(remote).getOrThrow()
+
+        assertTrue(dav.log.any { it.startsWith("MOVE ") }, "有 MOVE 能力就该走回收站而不是真删")
+        assertTrue(dav.files.keys.any { it.contains("/${DavProtocol.TRASH}/") }, "必须落到回收站：${dav.files.keys}")
+        assertTrue(dav.files.keys.none { it.startsWith("$dir/v") }, "原位置必须清空")
+    }
+
+    @Test
+    fun `archive 在无 MOVE 服务端降级为 DELETE`() = runTest {
+        val dav = FakeDav().apply { allow = "OPTIONS, GET, PUT, PROPFIND, MKCOL, DELETE" }
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+        val b = backend(dav)
+        b.probe()
+
+        val remote = b.list(gameId, slotPath).getOrThrow().single()
+        b.archive(remote).getOrThrow()
+
+        assertTrue(dav.log.none { it.startsWith("MOVE ") })
+        assertTrue(dav.files.keys.none { it.startsWith("$dir/v") })
+    }
+
+    // ---------------------------------------------------------------- probe
+
+    @Test
+    fun `probe 401 直接报凭据错误`() = runTest {
+        val dav = FakeDav().apply { unauthorized = true }
+        assertFailsWith<DavException> { backend(dav).probe() }
+    }
+
+    @Test
+    fun `probe 记录 LOCK 但从不发送 LOCK 请求`() = runTest {
+        val dav = FakeDav()
+        val b = backend(dav, fsWith("/local/x", "hello".toByteArray()))
+        assertTrue(b.probe().serverLock)
+
+        b.upload(slot("hello".toByteArray()), ResourceRef.FsPath("/local/x")).getOrThrow()
+
+        assertTrue(dav.log.none { it.startsWith("LOCK") || it.startsWith("UNLOCK") }, "首版不引入 LOCK（§16.2 第 16 条）")
+    }
+
+    // ---------------------------------------------------------------- 设备清单（RemoteEnumerator）
+
+    @Test
+    fun `publishManifest 写到本机设备目录`() = runTest {
+        val dav = FakeDav()
+        val b = backend(dav)
+        val slots = listOf(
+            RemoteSlotRef("psp:ULJS00001", "SAVEDATA/ULJS00001", SlotKind.DIRECTORY),
+        )
+        b.publishManifest(device, slots).getOrThrow()
+
+        val expected = DavProtocol.manifestUrl(device)
+        assertTrue(dav.files.containsKey(expected), "清单必须落在 $expected，实际 ${dav.files.keys}")
+        val decoded = DavManifest.decode(dav.files.getValue(expected).decodeToString())!!
+        assertEquals(slots.map { it.key }, decoded.slots.map { it.key })
+    }
+
+    @Test
+    fun `publishManifest 内容没变不重复上传`() = runTest {
+        val dav = FakeDav()
+        val b = backend(dav)
+        val slots = listOf(RemoteSlotRef("psp:A", "SAVEDATA/A", SlotKind.DIRECTORY))
+
+        b.publishManifest(device, slots).getOrThrow()
+        val putsAfterFirst = dav.log.count { it.startsWith("PUT ") && it.endsWith(DavProtocol.MANIFEST) }
+        b.publishManifest(device, slots).getOrThrow()
+        val putsAfterSecond = dav.log.count { it.startsWith("PUT ") && it.endsWith(DavProtocol.MANIFEST) }
+
+        assertEquals(1, putsAfterFirst)
+        assertEquals(putsAfterFirst, putsAfterSecond, "同样的清单不该再传一次")
+    }
+
+    @Test
+    fun `enumerateSlots 合并多台设备的清单`() = runTest {
+        val dav = FakeDav()
+        val a = "device-aaaa-1111"
+        val c = "device-cccc-3333"
+        dav.putFile(
+            DavProtocol.manifestUrl(a),
+            DavManifest.encode(
+                a,
+                listOf(
+                    RemoteSlotRef("psp:ULJS00001", "SAVEDATA/ULJS00001", SlotKind.DIRECTORY),
+                    RemoteSlotRef("retroarch:snes9x/Mario", "snes9x/Mario.srm", SlotKind.FILE),
+                ),
+            ).encodeToByteArray(),
+        )
+        dav.putFile(
+            DavProtocol.manifestUrl(c),
+            DavManifest.encode(c, listOf(RemoteSlotRef("psp:ULJS00002", "SAVEDATA/ULJS00002", SlotKind.DIRECTORY)))
+                .encodeToByteArray(),
+        )
+
+        val refs = backend(dav).enumerateSlots().getOrThrow()
+
+        assertEquals(3, refs.size, "两台设备的清单都要读到：$refs")
+        assertEquals(setOf("psp:ULJS00001", "retroarch:snes9x/Mario", "psp:ULJS00002"), refs.map { it.gameId }.toSet())
+    }
+
+    @Test
+    fun `enumerateSlots 同一槽位多份记录只留一份`() = runTest {
+        val dav = FakeDav()
+        val a = "device-aaaa-1111"
+        val c = "device-cccc-3333"
+        val same = RemoteSlotRef("psp:ULJS00001", "SAVEDATA/ULJS00001", SlotKind.DIRECTORY)
+        dav.putFile(DavProtocol.manifestUrl(a), DavManifest.encode(a, listOf(same)).encodeToByteArray())
+        dav.putFile(DavProtocol.manifestUrl(c), DavManifest.encode(c, listOf(same)).encodeToByteArray())
+
+        assertEquals(1, backend(dav).enumerateSlots().getOrThrow().size)
+    }
+
+    @Test
+    fun `enumerateSlots 没有任何清单时返回空`() = runTest {
+        val dav = FakeDav()
+        assertEquals(0, backend(dav).enumerateSlots().getOrThrow().size)
+    }
+
+    @Test
+    fun `enumerateSlots 忽略坏掉的单台清单`() = runTest {
+        val dav = FakeDav()
+        val good = "device-aaaa-1111"
+        val broken = "device-bbbb-2222"
+        dav.putFile(
+            DavProtocol.manifestUrl(good),
+            DavManifest.encode(good, listOf(RemoteSlotRef("psp:A", "SAVEDATA/A", SlotKind.DIRECTORY))).encodeToByteArray(),
+        )
+        dav.putFile(DavProtocol.manifestUrl(broken), "<<<not a manifest>>>".encodeToByteArray())
+
+        val refs = backend(dav).enumerateSlots().getOrThrow()
+
+        assertEquals(1, refs.size, "坏清单只跳过它自己，不能拖垮整个枚举")
+        assertEquals("psp:A", refs.single().gameId)
+    }
+
+    // ---------------------------------------------------------------- 服务端模拟
+
+    /** 一个够用的 WebDAV 服务端：只实现被测代码会用到的那几个方法。 */
+    private class FakeDav(val prefix: String = "D:") {
+        val files = linkedMapOf<String, ByteArray>()
+        val dirs = linkedSetOf<String>()
+        val log = mutableListOf<String>()
+
+        var allow = "OPTIONS, GET, PUT, PROPFIND, MKCOL, DELETE, MOVE"
+        var unauthorized = false
+
+        /** 模拟"上传被截断"：PUT 只存一半。 */
+        var truncatePut = false
+
+        fun putFile(rawPath: String, bytes: ByteArray) {
+            val path = decode(rawPath)
+            files[path] = bytes
+            var cur = path.substringBeforeLast('/', "")
+            while (cur.isNotEmpty() && dirs.add(cur)) cur = cur.substringBeforeLast('/', "")
+        }
+
+        fun engine() = MockEngine { req ->
+            val rawPath = req.url.encodedPath
+            val path = decode(rawPath)
+            log += "${req.method.value} $path"
+
+            when {
+                unauthorized -> respondError(HttpStatusCode.Unauthorized)
+                req.method.value == "OPTIONS" -> respond(
+                    ByteArray(0),
+                    HttpStatusCode.OK,
+                    headersOf("Allow" to listOf(allow), "DAV" to listOf("1, 2")),
+                )
+
+                req.method.value == "MKCOL" -> if (dirs.add(path)) respond("", HttpStatusCode.Created)
+                else respond("exists", HttpStatusCode.MethodNotAllowed)
+
+                req.method.value == "PUT" -> {
+                    val body = req.body.toByteArray()
+                    files[path] = if (truncatePut) body.copyOf(body.size / 2) else body
+                    putFile(path, files[path]!!)
+                    respond("", HttpStatusCode.Created)
+                }
+
+                req.method.value == "GET" -> files[path]?.let {
+                    respond(ByteReadChannel(it), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/octet-stream"))
+                } ?: respondError(HttpStatusCode.NotFound)
+
+                req.method.value == "DELETE" -> if (files.remove(path) != null) respond("", HttpStatusCode.NoContent)
+                else respondError(HttpStatusCode.NotFound)
+
+                // MOVE 的 Destination 是绝对 URL；这里只取路径。刻意**不实现 Overwrite**，和 Alist 一样
+                req.method.value == "MOVE" -> {
+                    val dest = decode(DavXml.pathOf(req.headers["Destination"]!!))
+                    val src = files[path]
+                    if (src == null) respondError(HttpStatusCode.NotFound) else {
+                        files[dest] = src
+                        files.remove(path)
+                        respond("", HttpStatusCode.Created)
+                    }
+                }
+
+                req.method.value == "PROPFIND" -> respond(
+                    multistatus(path, req.headers["Depth"] ?: "1"),
+                    HttpStatusCode.MultiStatus,
+                    headersOf(HttpHeaders.ContentType, "application/xml; charset=utf-8"),
+                )
+
+                else -> respondError(HttpStatusCode.MethodNotAllowed)
+            }
+        }
+
+        private fun multistatus(path: String, depth: String): String {
+            if (!dirs.contains(path) && !files.containsKey(path)) return ""
+            val sb = StringBuilder("""<?xml version="1.0" encoding="utf-8"?><$prefix""".trimEnd(':'))
+                .append("multistatus xmlns:D=\"DAV:\">")
+            fun entry(p: String, isDir: Boolean, size: Long) {
+                sb.append("<$prefix").append("response><$prefix").append("href>").append(p).append("</$prefix")
+                    .append("href><$prefix").append("propstat><$prefix").append("prop>")
+                if (isDir) sb.append("<$prefix").append("resourcetype><$prefix").append("collection/></$prefix").append("resourcetype>")
+                else sb.append("<$prefix").append("resourcetype/><$prefix").append("getcontentlength>")
+                    .append(size).append("</$prefix").append("getcontentlength>")
+                sb.append("<$prefix").append("getlastmodified>Tue, 10 Dec 2026 11:03:01 GMT</$prefix>")
+                    .append("getlastmodified></$prefix").append("prop><$prefix").append("status>HTTP/1.1 200 OK</$prefix>")
+                    .append("status></$prefix>").append("propstat></$prefix").append("response>")
+            }
+            entry(path, dirs.contains(path), files[path]?.size?.toLong() ?: 0L)
+            if (depth != "0") {
+                val prefixPath = if (path.endsWith("/")) path else "$path/"
+                dirs.filter { it != path && it.startsWith(prefixPath) && !it.removePrefix(prefixPath).contains('/') }
+                    .forEach { entry(it, true, 0) }
+                files.filterKeys { it.startsWith(prefixPath) && !it.removePrefix(prefixPath).contains('/') }
+                    .forEach { (p, b) -> entry(p, false, b.size.toLong()) }
+            }
+            sb.append("</$prefix").append("multistatus>")
+            return sb.toString()
+        }
+
+        private fun decode(s: String): String = DavProtocol.percentDecode(s)
+    }
+
+    private class FakeFs : FileOps {
+        val dirs = linkedSetOf<String>()
+        val files = linkedMapOf<String, ByteArray>()
+
+        override fun canonical(path: String) = path
+        override fun kind(path: String) = when {
+            files.containsKey(path) -> EntryKind.FILE
+            dirs.contains(path) -> EntryKind.DIRECTORY
+            else -> EntryKind.MISSING
+        }
+
+        override fun mkdirs(path: String): Boolean = dirs.add(path)
+        override fun writeBytes(path: String, bytes: ByteArray): Boolean {
+            files[path] = bytes
+            return true
+        }
+
+        override fun readBytes(path: String): ByteArray? = files[path]
+        override fun delete(path: String): Boolean = files.remove(path) != null
+        override fun list(path: String): List<FsEntry>? = dirs.filter { it.startsWith("$path/") }.map {
+            FsEntry(it, it.substringAfterLast('/'), true, 0, 0)
+        }
+    }
+}

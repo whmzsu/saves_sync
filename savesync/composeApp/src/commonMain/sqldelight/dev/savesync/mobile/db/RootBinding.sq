@@ -1,0 +1,65 @@
+-- 事实表（架构 §9.1.2）：这台设备上每个 root 的实际路径与探针结论。
+-- 只存本地、不进云端、不回写 yaml；旧行标 SUPERSEDED 不删（迁移回滚要用）。
+
+CREATE TABLE root_binding (
+    emulatorId       TEXT NOT NULL,
+    rootKey          TEXT NOT NULL,                          -- yaml saveRoots[].key
+    path             TEXT NOT NULL,                          -- canonical，唯一性判定
+    displayPath      TEXT NOT NULL,                          -- 用户看到的原文（UI 唯一锚点）
+    state            TEXT NOT NULL DEFAULT 'ACTIVE',         -- ACTIVE | SUPERSEDED
+    source           TEXT NOT NULL,                          -- DEFAULT | DETECTED | USER_SELECTED
+    capability       TEXT NOT NULL DEFAULT 'UNKNOWN',        -- READ_WRITE|READ_ONLY|INVALID|UNKNOWN
+    validatedAt      INTEGER,
+    validatedUptime  INTEGER,                                -- 校验时的开机时长（判重启）
+    note             TEXT,
+    createdAt        INTEGER NOT NULL,
+    PRIMARY KEY (emulatorId, rootKey, path)
+);
+
+CREATE INDEX idx_root_binding_active ON root_binding(emulatorId, rootKey) WHERE state = 'ACTIVE';
+
+selectActiveByEmulator:
+SELECT * FROM root_binding WHERE emulatorId = ? AND state = 'ACTIVE';
+
+-- 全量 ACTIVE（SyncScope.All 用）：跨模拟器一次取回，避免 N 次查询
+selectAllActive:
+SELECT * FROM root_binding WHERE state = 'ACTIVE' ORDER BY emulatorId, rootKey;
+
+selectAllByEmulator:
+SELECT * FROM root_binding WHERE emulatorId = ?;
+
+selectActive:
+SELECT * FROM root_binding WHERE emulatorId = ? AND rootKey = ? AND state = 'ACTIVE';
+
+upsert:
+INSERT INTO root_binding(
+    emulatorId, rootKey, path, displayPath, state, source, capability,
+    validatedAt, validatedUptime, note, createdAt
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(emulatorId, rootKey, path) DO UPDATE SET
+    -- 重新激活必须把 SUPERSEDED 拉回 ACTIVE：否则"改回原来的目录"会写成功却仍然是死行
+    state = 'ACTIVE',
+    displayPath = excluded.displayPath,
+    source = excluded.source,
+    capability = excluded.capability,
+    validatedAt = excluded.validatedAt,
+    validatedUptime = excluded.validatedUptime,
+    note = excluded.note;
+
+-- 切换时先把这个 rootKey 下其他 ACTIVE 行降级（同一 rootKey 只允许一条 ACTIVE）
+supersedeOthers:
+UPDATE root_binding SET state = 'SUPERSEDED'
+WHERE emulatorId = ? AND rootKey = ? AND path <> ? AND state = 'ACTIVE';
+
+-- 用户明确撤销某一条绑定（改目录后回滚）
+supersedeOne:
+UPDATE root_binding SET state = 'SUPERSEDED'
+WHERE emulatorId = ? AND rootKey = ? AND path = ?;
+
+upsertVerified:
+UPDATE root_binding
+SET capability = ?, validatedAt = ?, validatedUptime = ?, note = ?
+WHERE emulatorId = ? AND rootKey = ? AND path = ?;
+
+deleteByEmulator:
+DELETE FROM root_binding WHERE emulatorId = ?;

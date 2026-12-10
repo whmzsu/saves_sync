@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+# Windows 批处理保留 CRLF，其余脚本与源码统一 LF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+gradlew text eol=lf
+*.sh text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.jar binary
+*.apk binary
+*.aab binary

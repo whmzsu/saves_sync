@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- targetSdk 29 + legacy 存储：唯一能在无 SAF / 无 MANAGE 的裁剪 ROM 上免 root 全盘读写的组合。
+         注意 WRITE_EXTERNAL_STORAGE **不能加 maxSdkVersion**：加了以后 API 30+ 的系统上
+         这个权限压根不存在，requestLegacyExternalStorage 就变成空转——实测 API 33 盒子连
+         `/sdcard/Documents` 都写不进（Permission denied），而且失败是静默的（list 仍返回内容）。 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 自建 WebDAV 大量是 http（群晖/OpenMediaVault/rclone 默认不配证书），
+         不透明明文会直接 UnknownServiceException。UI 侧仍提示"建议 HTTPS"（密码是明文传输）。 -->
+
+    <!-- targetSdk 30+ 才需要包可见性声明；29 不受限，这里不写 queries，避免误导 -->
+    <application
+        android:allowBackup="false"
+        android:label="存档同步"
+        android:requestLegacyExternalStorage="true"
+        android:usesCleartextTraffic="true"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

@@ -1,0 +1,291 @@
+package dev.savesync.mobile.sync
+
+import dev.savesync.mobile.domain.BindingState
+import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.fs.FileOps
+
+/** 一个候选根的"证据"：让用户能判断"0 个存档"到底是没玩过还是探错了目录（UI §4.2）。 */
+data class RootEvidence(
+    /** 根目录下一级条目数（PPSSPP 的 `7 个文件夹`）。 */
+    val entryCount: Int = 0,
+    /** `identify` 数出来的存档单元数。 */
+    val saveCount: Int = 0,
+    /** 这些存档里最新的 mtime；`null` = 一个都没有。 */
+    val latestModifiedAt: Long? = null,
+)
+
+/** 候选根：适配器给的路径 + 探针结论 + 证据。 */
+data class RootCandidate(
+    /** 探针后的绑定（`path` 已 canonical，`capability` 为真实值）。 */
+    val binding: RootBinding,
+    val evidence: RootEvidence,
+    /** 探针失败原因（用户可见，原样展示，UI §6.4.2）。 */
+    val validationMessage: String? = null,
+    /** 通过了但有隐患（如探针删不掉），不阻止保存。 */
+    val warning: String? = null,
+    /** 当前已经就是 ACTIVE 绑定——UI 显示"已启用"，避免用户以为还要再点一次。 */
+    val alreadyActive: Boolean = false,
+    /**
+     * 一级条目数异常多（> [BROAD_ENTRY_LIMIT]）——几乎不可能是存档目录。
+     *
+     * 与 [warning] 的区别：warning 只是提示，broad 会**禁止自动确认**。
+     * 真正的存档根下面是 `SAVEDATA/`、`saves/` 或若干 core 目录，撑死几十个。
+     */
+    val broad: Boolean = false,
+) {
+    val usable: Boolean get() = binding.capability == RootCapability.READ_WRITE
+}
+
+/** 一个模拟器实例的扫描结果。 */
+data class EmulatorScan(
+    val adapterId: String,
+    val displayName: String,
+    val packageName: String?,
+    val versionName: String?,
+    val roots: List<RootCandidate>,
+    /** `discover` / `locate` 抛异常时的原因；此时 [roots] 通常为空。 */
+    val error: String? = null,
+) {
+    val usableRoots: List<RootCandidate> get() = roots.filter { it.usable }
+}
+
+/** 一次完整扫描。纯数据，可序列化给 UI 层持有。 */
+data class ScanReport(
+    val emulators: List<EmulatorScan>,
+    val scannedAt: Long,
+) {
+    val rootCount: Int get() = emulators.sumOf { it.roots.size }
+    val usableCount: Int get() = emulators.sumOf { it.usableRoots.size }
+    val hasAnyUsable: Boolean get() = usableCount > 0
+
+    /**
+     * UI §4.6 的"简化路径"：只有**全机 1 个模拟器 1 个可用根、且不是空目录**才自动确认。
+     *
+     * 多命中一律要用户确认——探测错目录的后果是"同步 0 条而界面一切正常"，
+     * 用户会以为存档丢了。宁可多一次点击。
+     */
+    val autoConfirm: RootBinding?
+        get() {
+            if (emulators.size != 1) return null
+            val e = emulators.single()
+            if (e.roots.size != 1) return null
+            val c = e.roots.single()
+            if (!c.usable || c.alreadyActive) return null
+            // 目录宽得不像存档目录：一律要用户自己点，不替他决定
+            if (c.broad) return null
+            // 从模拟器配置里读到的路径最可信：即使当前 0 存档也可以直接确认
+            if (c.binding.source == RootSource.DETECTED) return c.binding
+            return c.binding.takeIf { c.evidence.saveCount > 0 }
+        }
+}
+
+/** 一个降级的根：以前确认过，现在探针不通过。 */
+data class BrokenRoot(
+    val emulatorId: String,
+    /** 用户看到的路径原文（不缩写）。 */
+    val path: String,
+    val reason: String,
+)
+
+/** 一次启动重验的结论。 */
+data class RevalidateReport(
+    val checked: Int = 0,
+    val degraded: List<BrokenRoot> = emptyList(),
+    val checkedAt: Long = 0L,
+) {
+    val allGood: Boolean get() = degraded.isEmpty()
+}
+
+/**
+ * 扫描与确认（架构 §4.1 / §6.4，UI §4.6）。
+ *
+ * **扫描是一步，确认是逐项**：这里只负责探测与产出候选，不替用户做决定
+ * （唯一例外是 §4.6 的"1 个模拟器 1 个路径"简化路径，见 [ScanReport.autoConfirm]）。
+ *
+ * 关键顺序：**先跑四步探针，再用探针后的 capability 去 `identify`**。
+ * 反过来的话适配器会因 `capability == UNKNOWN` 直接返回空表，扫描结果全是"0 个存档"——
+ * 界面看起来正常，其实什么都没探到（M1 适配器就是这么设计的，见 `identify` 首行判断）。
+ */
+class ScanService(
+    private val adapters: AdapterRegistry,
+    private val validator: RootValidator,
+    private val store: RootBindingStore,
+    private val writer: RootBindingWriter,
+    private val fs: FileOps,
+    private val clock: Clock,
+) {
+
+    suspend fun scan(): ScanReport {
+        val activeKeys = runCatching { store.activeAll() }
+            .getOrDefault(emptyList())
+            .map { keyOf(it) }
+            .toSet()
+
+        val out = ArrayList<EmulatorScan>()
+        for (adapter in adapters.all()) {
+            val instances = try {
+                adapter.discover()
+            } catch (t: Throwable) {
+                out += EmulatorScan(adapter.id, adapter.id, null, null, emptyList(), t.message ?: "发现失败")
+                continue
+            }
+            for (instance in instances) {
+                val located = try {
+                    adapter.locate(instance)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val candidates = located.distinctBy { it.path }.map { probe(adapter, it, activeKeys) }
+                out += EmulatorScan(
+                    adapterId = adapter.id,
+                    displayName = instance.displayName,
+                    packageName = instance.packageName,
+                    versionName = instance.versionName,
+                    roots = candidates,
+                )
+            }
+        }
+        return ScanReport(out, clock.nowMillis())
+    }
+
+    /**
+     * 保存用户确认的根。**不可用的根直接丢弃**（探针失败还存进去 = 以后每次都同步失败）。
+     * 返回实际写入的条数，UI 用它区分"保存成功"与"全都不可用"。
+     */
+    suspend fun confirm(bindings: List<RootBinding>): Int {
+        var written = 0
+        for (b in bindings) {
+            if (b.capability != RootCapability.READ_WRITE) continue
+            writer.activate(b.copy(state = BindingState.ACTIVE))
+            written++
+        }
+        return written
+    }
+
+    /**
+     * 重探一个已有绑定（§9.1.2 第 3 条：开机后权限/SD 卡/用户在系统设置里撤销授权都可能变）。
+     *
+     * **v1.21 改**：以前不可用时只返回新状态、不写库，于是库里一直是 `READ_WRITE`，
+     * 下次同步照旧去扫那个已经坏掉的目录——**探针跑了等于没跑**。
+     * 现在不可用也写回（`updateProbe` 只改探针四列，行仍是 ACTIVE、不删），
+     * 引擎按 `capability` 拦（`FileLocalScanner` 首行），同步就真的会跳过它。
+     * 目录恢复可用后，下一次重验会把它拉回 `READ_WRITE`——自愈，不需要用户重扫。
+     */
+    suspend fun revalidate(binding: RootBinding): RootBinding {
+        val v = validator.validate(binding.path, binding.emulatorId)
+        val probe = binding.copy(
+            // 不可用时保留原 path 定位：canonical 解析失败时 v.canonicalPath 未必等于库里那行
+            path = if (v.usable) v.canonicalPath else binding.path,
+            capability = v.capability,
+            validatedAt = if (v.usable) clock.nowMillis() else null,
+            validatedUptime = if (v.usable) clock.uptimeMillis() else null,
+            note = v.message ?: v.warning ?: binding.note,
+        )
+        if (v.usable) writer.activate(probe) else writer.updateProbe(probe)
+        return probe
+    }
+
+    /**
+     * 启动时把所有 `ACTIVE` 绑定重探一遍，返回降级清单。
+     *
+     * 为什么必须做：护栏只在"用户确认"与"从没同步过的新根"上生效。一条早先确认过的
+     * `/sdcard` 绑定会永远被当成可写根——启动时没人重验它，它就一直是合法配置。
+     * 这里把这类历史绑定也拉回同一条判据下。
+     *
+     * 单条失败不影响其余：某个根抛异常只记成"这条没验成"，不中断整轮。
+     */
+    suspend fun revalidateAll(): RevalidateReport {
+        val active = runCatching { store.activeAll() }.getOrDefault(emptyList())
+        val degraded = ArrayList<BrokenRoot>()
+        var checked = 0
+        for (b in active) {
+            // 单条失败不中断整轮：某个根抛异常只说明"这条没验成"，其余照验
+            val after = try {
+                revalidate(b)
+            } catch (_: Throwable) {
+                continue
+            }
+            checked++
+            if (after.capability != RootCapability.READ_WRITE) {
+                degraded += BrokenRoot(
+                    emulatorId = after.emulatorId,
+                    path = after.displayPath.ifBlank { after.path },
+                    reason = after.note ?: "目录当前不可用",
+                )
+            }
+        }
+        return RevalidateReport(checked = checked, degraded = degraded, checkedAt = clock.nowMillis())
+    }
+
+    // ── 内部 ────────────────────────────────────────────────────────────────────
+
+    private suspend fun probe(
+        adapter: dev.savesync.mobile.spi.EmulatorAdapter,
+        candidate: RootBinding,
+        activeKeys: Set<String>,
+    ): RootCandidate {
+        val v = validator.validate(candidate.path, candidate.emulatorId)
+        val binding = candidate.withValidation(
+            canonicalPath = v.canonicalPath,
+            capability = v.capability,
+            validatedAt = if (v.usable) clock.nowMillis() else null,
+            validatedUptime = if (v.usable) clock.uptimeMillis() else null,
+            note = v.message ?: v.warning ?: candidate.note,
+        )
+        val slots: List<SaveSlot> = if (v.usable) {
+            runCatching { adapter.identify(binding) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val evidence = evidenceOf(binding.path, slots)
+        val broad = evidence.entryCount > BROAD_ENTRY_LIMIT
+        val broadNote = if (broad) {
+            "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
+                "请确认路径是否选到了存储根或公共目录"
+        } else {
+            null
+        }
+        return RootCandidate(
+            binding = binding,
+            evidence = evidence,
+            validationMessage = v.message,
+            warning = listOfNotNull(v.warning, broadNote).joinToString("；").ifEmpty { null },
+            alreadyActive = keyOf(binding) in activeKeys,
+            broad = broad,
+        )
+    }
+
+    private fun evidenceOf(path: String, slots: List<SaveSlot>): RootEvidence = RootEvidence(
+        entryCount = fs.list(path)?.size ?: 0,
+        saveCount = slots.size,
+        latestModifiedAt = slots.maxOfOrNull { it.modifiedAt }?.takeIf { it > 0 },
+    )
+
+    private fun keyOf(b: RootBinding) = "${b.emulatorId}|${b.rootKey}|${b.path}"
+}
+
+/**
+ * 一级条目数上限。
+ *
+ * 真实存档根：PPSSPP 只有 `SAVEDATA/` + `SYSTEM/` 等几个；RetroArch 是 `saves/` 或
+ * 若干 core 目录。200 已经是极其宽松的上界——超了基本就是选到了存储根/公共目录。
+ */
+internal const val BROAD_ENTRY_LIMIT = 200
+
+/** 探针结论应用到绑定上的唯一写法，避免 probe/revalidate 两处字段漏改。 */
+private fun RootBinding.withValidation(
+    canonicalPath: String,
+    capability: RootCapability,
+    validatedAt: Long?,
+    validatedUptime: Long?,
+    note: String?,
+) = copy(
+    path = canonicalPath,
+    capability = capability,
+    validatedAt = validatedAt,
+    validatedUptime = validatedUptime,
+    note = note,
+)

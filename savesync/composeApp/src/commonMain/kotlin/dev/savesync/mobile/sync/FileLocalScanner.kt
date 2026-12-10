@@ -1,0 +1,135 @@
+package dev.savesync.mobile.sync
+
+import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVersion
+import dev.savesync.mobile.domain.VersionState
+import dev.savesync.mobile.fs.EntryKind
+import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SlotHasher
+
+/**
+ * 本地巡检真实现（架构 §5.1.3 第 ① 步：**只读，不联网**）。
+ *
+ * 三条必须写死的判据：
+ *
+ * 1. **`changed` 以 `save_version` 的 base（上次成功同步的版本）为基准**，不是"上次巡检看到的"。
+ *    否则文件刚改完、本轮因不稳定被判 `DEFERRED`，快照却已更新成新 checksum，
+ *    下一轮就判"没变化"→ **永久漏传**。以 base 为准时，只有真正上传成功、base 前进后才算"没变"。
+ * 2. **只读根 / 路径不可达 → 直接返回"无变化"**，绝不进入消失检测。
+ *    M0 实测：无权限时 `list` 返回空而不是报错，把它当"全删了"是第一个毁档路径（§5.2.1 熔断 1）。
+ * 3. **消失检测带批量熔断**：一次消失 > 10 个或 > 30% → 宁可当"没变化"不动作（§5.2.1 熔断 2）。
+ *
+ * 便宜路径：快照里 `sizeBytes/modifiedAt/slotKind` 三项都对得上就复用快照 checksum，不重读文件。
+ * 这是"周期设 5 分钟也不耗流量"的前提——绝大多数轮次止步于 stat。
+ */
+class FileLocalScanner(
+    private val adapters: AdapterRegistry,
+    private val fs: FileOps,
+    private val snapshots: LocalSnapshotStore,
+    private val versions: SaveVersionStore,
+    private val clock: Clock,
+    /** 文件写入中的判定窗口（§5.1.2 的 5–8 秒，这里取上界，宁慢一拍不传半个档）。 */
+    private val stabilityWindowMs: Long = 8_000L,
+    private val maxDisappearBatch: Int = 10,
+    private val maxDisappearRatio: Double = 0.30,
+) : LocalScanner {
+
+    override suspend fun scan(binding: RootBinding): LocalScan {
+        // 只认可写根：只读根同步进去模拟器也读不到；且 identify 会返回空，
+        // 不拦就会被当成"全部删除"
+        if (binding.capability != RootCapability.READ_WRITE) return noChange(binding)
+        // 根目录本身不可达（权限被回收 / SD 卡拔出）→ 不做任何判定
+        if (fs.kind(binding.path) != EntryKind.DIRECTORY) return noChange(binding)
+
+        val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return noChange(binding)
+
+        val now = clock.nowMillis()
+        val slots = adapter.identify(binding)
+        val present = HashSet<String>(slots.size * 2)
+        var changed = false
+        var stable = true
+
+        for (slot in slots) {
+            present += key(slot.game.gameId, slot.relativePath)
+            val prior = snapshots.bySlot(slot.game.gameId, slot.relativePath)
+            val ck = checksumOf(slot, prior)
+            if (ck == null) {
+                // 读不到既不能当"没变"，也不能当"删了"——本轮不传输，下轮再试
+                stable = false
+                continue
+            }
+            // last-seen 快照（便宜路径的缓存）；不参与 changed 判定
+            snapshots.upsert(snapshotOf(binding, slot, ck, prior, now))
+
+            if (differsFromBase(ck, versions.latest(slot.game.gameId, slot.relativePath))) changed = true
+            if (!isStable(slot.modifiedAt, now)) stable = false
+        }
+
+        // 消失检测：上次快照里有、这次没扫到（且用户没记过删除意图）
+        val priorRows = snapshots.byRoot(binding.path)
+        val disappeared = priorRows.filter {
+            key(it.gameId, it.slotPath) !in present && it.localDeletedAt == null
+        }
+        if (disappeared.isNotEmpty()) {
+            val suspicious = disappeared.size > maxDisappearBatch ||
+                disappeared.size.toDouble() / priorRows.size.coerceAtLeast(1) > maxDisappearRatio
+            // 换机 / 清卡 / 卸载重装的典型形态——绝不置 changed，宁可不删（§5.2.1 熔断 2）
+            if (!suspicious) changed = true
+        }
+
+        return LocalScan(binding.rootKey, changed, stable, slots.size)
+    }
+
+    private fun noChange(binding: RootBinding) = LocalScan(binding.rootKey, false, true, 0)
+
+    /** 便宜路径：三项元数据都对得上就复用快照 checksum，否则真读一遍。 */
+    private fun checksumOf(slot: SaveSlot, prior: LocalSnapshotRecord?): String? {
+        if (prior != null && prior.checksum.isNotEmpty() &&
+            prior.sizeBytes == slot.sizeBytes &&
+            prior.modifiedAt == slot.modifiedAt &&
+            prior.slotKind == slot.kind
+        ) {
+            return prior.checksum
+        }
+        return SlotHasher.checksumOf(fs, slot)
+    }
+
+    /**
+     * 与 base 比对（归一化到 8 位，因为远端只给得出 8 位）。
+     * base 为墓碑（DELETED）而本地又有文件 = 用户恢复了本地 → 也算"变"（走 #16 上传并清墓碑）。
+     */
+    private fun differsFromBase(localCk: String, base: SaveVersion?): Boolean = when {
+        base == null -> true
+        base.state == VersionState.DELETED -> true
+        else -> SlotHasher.short(base.checksum) != SlotHasher.short(localCk)
+    }
+
+    private fun isStable(modifiedAt: Long, now: Long): Boolean {
+        // 拿不到 mtime（0）时无法判断，不能因此永久卡住；其余用"龄期 > 窗口"近似连续不变
+        if (modifiedAt <= 0L) return true
+        return now - modifiedAt >= stabilityWindowMs
+    }
+
+    private fun snapshotOf(
+        binding: RootBinding,
+        slot: SaveSlot,
+        checksum: String,
+        prior: LocalSnapshotRecord?,
+        now: Long,
+    ): LocalSnapshotRecord = LocalSnapshotRecord(
+        gameId = slot.game.gameId,
+        slotPath = slot.relativePath,
+        checksum = checksum,
+        sizeBytes = slot.sizeBytes,
+        modifiedAt = slot.modifiedAt,
+        slotKind = slot.kind,
+        rootPath = binding.path,
+        // upsert 的 ON CONFLICT 不覆盖 localDeletedAt，这里传什么都不影响已有行
+        localDeletedAt = prior?.localDeletedAt,
+        sampledAt = now,
+    )
+
+    private fun key(gameId: String, slotPath: String) = "$gameId\n$slotPath"
+}

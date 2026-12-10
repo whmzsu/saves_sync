@@ -1,0 +1,152 @@
+package dev.savesync.mobile.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/**
+ * 同步结果（UI §4.4）。
+ *
+ * A 路线下最常出现的其实是"无变化"——每次启动都会走一遍，所以这条文案的使用频率
+ * 远高于"同步完成"。有问题时必须展开原因，不能只给一个数字。
+ */
+@Composable
+fun ResultScreen(
+    outcome: SyncOutcome,
+    onDone: () -> Unit,
+    onRetry: () -> Unit = {},
+) {
+    Scaffold(
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Spacer(Modifier.weight(1f))
+                Text("同步结果", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.padding(horizontal = 24.dp))
+            }
+        },
+    ) { inner ->
+        Column(
+            modifier = Modifier.padding(inner).fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            when {
+                !outcome.ran -> {
+                    Text("还不能同步", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        outcome.note ?: "请先连接云盘并确认存档目录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // 保护性中止：一个文件都没传，也不能说"已是最新"（否则用户以为同步过了）
+                outcome.blocked > 0 -> {
+                    Text("已暂停同步", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        outcome.blockedReason ?: "这个目录看起来不像存档目录，已停止上传",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "没有上传任何文件。请回主页重新扫描，确认存档目录不是存储根或公共目录" +
+                            "（如 Documents、DCIM）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                outcome.isClean -> {
+                    Text("已是最新", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "没有需要同步的存档。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                else -> {
+                    Text("同步完成", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text(summary(outcome), style = MaterialTheme.typography.bodyMedium)
+                    if (outcome.keptBoth > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${outcome.keptBoth} 个存档两边都改过，已保留两份（不会自动覆盖）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                    if (outcome.pendingDelete > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${outcome.pendingDelete} 个存档在本地消失了，云端先保留，等你确认。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (outcome.deferred > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${outcome.deferred} 个存档正在写入，已延后到下一轮。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (outcome.failed > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "${outcome.failed} 个同步失败" + (outcome.errorMessage?.let { "：$it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    outcome.note?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (outcome.failed > 0 || outcome.deferred > 0) {
+                    TextButton(onClick = onRetry) { Text("立即重试") }
+                    Spacer(Modifier.height(0.dp))
+                }
+                Button(onClick = onDone, modifier = Modifier.height(48.dp)) { Text("完成") }
+            }
+        }
+    }
+}
+
+private fun summary(o: SyncOutcome): String {
+    val parts = mutableListOf<String>()
+    if (o.uploaded > 0) parts += "上传 ${o.uploaded} 个"
+    if (o.downloaded > 0) parts += "下载 ${o.downloaded} 个"
+    if (o.keptBoth > 0) parts += "合并 ${o.keptBoth} 个"
+    if (parts.isEmpty()) parts += "检查了 ${o.scannedRoots} 个目录"
+    return parts.joinToString(" · ")
+}

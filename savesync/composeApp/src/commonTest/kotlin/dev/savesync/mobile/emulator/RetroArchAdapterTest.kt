@@ -1,0 +1,200 @@
+package dev.savesync.mobile.emulator
+
+import dev.savesync.mobile.domain.ResourceRef
+import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.domain.SaveKind
+import dev.savesync.mobile.spi.PackageInventory
+import dev.savesync.mobile.testing.MemoryFs
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * RetroArch 适配器契约测试（§5.7 v1.11 修正）。
+ *
+ * 最重要的一条：**core 必须进 gameId**。原文档写成 `saves/<ROM名>.srm`，漏了 core 层，
+ * 按那个实现会把 `snes9x` 当成游戏名，整台机器的存档身份全部错位。
+ */
+class RetroArchAdapterTest {
+
+    private val home = "/storage/emulated/0"
+    private val saves = "$home/RetroArch/saves"
+    private val pkg = "com.retroarch.aarch64"
+
+    private fun adapter(
+        fs: MemoryFs,
+        installed: List<String> = listOf(pkg),
+    ) = RetroArchAdapter(fs, FakeInventory(installed), home)
+
+    // ------------------------------------------------------------------ identify
+
+    @Test
+    fun `分层布局的 gameId 带 core`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$saves/snes9x/Super Mario World.srm", ByteArray(8), mtime = 42)
+
+        val slot = adapter(fs).identify(binding()).single()
+
+        assertEquals("retroarch:snes9x/Super Mario World", slot.game.gameId)
+        assertEquals("Super Mario World", slot.game.displayName, "显示名就是文件名去扩展名")
+        assertEquals("snes9x/Super Mario World.srm", slot.relativePath)
+        assertEquals(SaveKind.BATTERY, slot.saveKind)
+        assertEquals(42L, slot.modifiedAt)
+    }
+
+    @Test
+    fun `扁平布局的 core 段为 _flat`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$saves/Super Mario World.srm", ByteArray(8))
+
+        val slot = adapter(fs).identify(binding()).single()
+
+        assertEquals("retroarch:_flat/Super Mario World", slot.game.gameId)
+        assertEquals("Super Mario World.srm", slot.relativePath)
+    }
+
+    @Test
+    fun `两种布局共存时都能认出来`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .write("$saves/snes9x/Super Mario World.srm", ByteArray(8))
+            .write("$saves/Pokemon Emerald.srm", ByteArray(8))
+
+        val ids = adapter(fs).identify(binding()).map { it.game.gameId }.toSet()
+
+        assertEquals(
+            setOf("retroarch:snes9x/Super Mario World", "retroarch:_flat/Pokemon Emerald"),
+            ids,
+        )
+    }
+
+    @Test
+    fun `电池存档与即时存档是两个槽位`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .write("$saves/mgba/Pokemon Emerald.srm", ByteArray(8))
+            .write("$saves/mgba/Pokemon Emerald.state", ByteArray(8))
+            .write("$saves/mgba/Pokemon Emerald.state.auto", ByteArray(8))
+
+        val slots = adapter(fs).identify(binding())
+
+        assertEquals(3, slots.size)
+        assertEquals(setOf("retroarch:mgba/Pokemon Emerald"), slots.map { it.game.gameId }.toSet())
+        assertEquals(1, slots.count { it.saveKind == SaveKind.BATTERY })
+        assertEquals(2, slots.count { it.saveKind == SaveKind.STATE })
+        assertTrue(slots.filter { it.saveKind == SaveKind.STATE }.all { !it.saveKind.portable })
+    }
+
+    @Test
+    fun `非存档文件与隐藏文件一律忽略`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .write("$saves/snes9x/Game.srm", ByteArray(8))
+            .write("$saves/snes9x/Game.rtc", ByteArray(8))
+            .write("$saves/snes9x/Game.state.png", ByteArray(8))
+            .write("$saves/.nomedia", ByteArray(0))
+
+        val slots = adapter(fs).identify(binding())
+
+        assertEquals(1, slots.size, "只认 .srm/.sav 与 .state*：${slots.map { it.relativePath }}")
+        assertEquals("retroarch:snes9x/Game", slots.single().game.gameId)
+    }
+
+    @Test
+    fun `sav 扩展名也是电池存档`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$saves/snes9x/Old Game.sav", ByteArray(8))
+
+        val slot = adapter(fs).identify(binding()).single()
+
+        assertEquals(SaveKind.BATTERY, slot.saveKind)
+        assertEquals("retroarch:snes9x/Old Game", slot.game.gameId)
+    }
+
+    @Test
+    fun `只读根不枚举槽位`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$saves/snes9x/Game.srm", ByteArray(8))
+
+        assertTrue(adapter(fs).identify(binding(RootCapability.READ_ONLY)).isEmpty())
+    }
+
+    // ------------------------------------------------------------------ discover
+
+    @Test
+    fun `读到 retroarch_cfg 的 savefile_directory 时用它`() = runBlocking<Unit> {
+        val custom = "$home/MySaves"
+        val fs = MemoryFs()
+            .mkdir("$saves")
+            .mkdir(custom)
+            .writeText(
+                "$home/Android/data/$pkg/files/retroarch.cfg",
+                """
+                # 注释行不该被当成配置
+                video_vsync = "true"
+                savefile_directory = "$custom"
+                sort_savefiles_enable = "true"
+                """.trimIndent(),
+            )
+
+        val root = adapter(fs).discover().single().roots.single()
+
+        assertEquals(custom, root.path)
+        assertEquals(RootSource.DETECTED, root.source)
+    }
+
+    @Test
+    fun `savefile_directory 为 default 时不用它`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .mkdir(saves)
+            .writeText("$home/Android/data/$pkg/files/retroarch.cfg", "savefile_directory = \"default\"")
+
+        val root = adapter(fs).discover().single().roots.single()
+
+        assertEquals(RootSource.DEFAULT, root.source, "default 表示没设过，退回默认模板")
+        assertEquals(saves, root.path)
+    }
+
+    @Test
+    fun `存档目录存在但没有骨架时要提示确认`() = runBlocking<Unit> {
+        val fs = MemoryFs().mkdir(saves)
+
+        val root = adapter(fs).discover().single().roots.single()
+
+        assertEquals(RootSource.DEFAULT, root.source)
+        assertTrue(root.note != null, "空目录无法自证是 RA 的存档目录")
+    }
+
+    @Test
+    fun `没装 RetroArch 时返回空`() = runBlocking<Unit> {
+        val fs = MemoryFs().mkdir(saves)
+
+        assertTrue(adapter(fs, installed = emptyList()).discover().isEmpty())
+    }
+
+    // ------------------------------------------------------------------ writeBack
+
+    @Test
+    fun `单文件写回覆盖目标`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .write("$saves/snes9x/Game.srm", byteArrayOf(1))
+            .write("/cache/dl.sav", byteArrayOf(2, 3))
+
+        val slot = adapter(fs).identify(binding()).single()
+        val result = adapter(fs).writeBack(slot, ResourceRef.FsPath("/cache/dl.sav"))
+
+        assertTrue(result.isSuccess, "$result")
+        assertEquals(listOf<Byte>(2, 3), fs.readBytes("$saves/snes9x/Game.srm")!!.toList())
+    }
+
+    // -------------------------------------------------------------------- helpers
+
+    private fun binding(capability: RootCapability = RootCapability.READ_WRITE) = RootBinding(
+        emulatorId = "retroarch",
+        rootKey = "saves",
+        path = saves,
+        displayPath = "RetroArch/saves",
+        source = RootSource.USER_SELECTED,
+        capability = capability,
+    )
+
+    private class FakeInventory(private val packages: List<String>) : PackageInventory {
+        override suspend fun installed(): Map<String, String?> = packages.associateWith { "1.22.2" }
+    }
+}

@@ -1,0 +1,353 @@
+package dev.savesync.mobile.sync
+
+import dev.savesync.mobile.domain.RemoteSlot
+import dev.savesync.mobile.domain.ResourceRef
+import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.domain.VersionState
+import dev.savesync.mobile.spi.EmulatorAdapter
+import dev.savesync.mobile.spi.EmulatorInstance
+import dev.savesync.mobile.spi.RemoteEnumerator
+import dev.savesync.mobile.spi.RemoteSlotRef
+import dev.savesync.mobile.spi.StorageBackend
+import dev.savesync.mobile.testing.FakeAdapter
+import dev.savesync.mobile.testing.FakeClock
+import dev.savesync.mobile.testing.FakeDavBackend
+import dev.savesync.mobile.testing.FakeRegistry
+import dev.savesync.mobile.testing.MemoryBindingStore
+import dev.savesync.mobile.testing.MemoryFs
+import dev.savesync.mobile.testing.MemorySnapshotStore
+import dev.savesync.mobile.testing.MemoryVersionStore
+import dev.savesync.mobile.util.sha256Hex
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * 换机下拉（云端驱动）的行为契约。
+ *
+ * 重点不是"能不能下载"，而是**本地已有档时会不会乱覆盖**——默认只勾缺失项、
+ * 校验不过就不记 base，这两条一旦错了，用户的档就没了。
+ */
+class CloudPullServiceTest {
+
+    private val rootPath = "/root"
+    private val tempDir = "/tmp/savesync-pull"
+
+    private class FakeEnumerator(var refs: List<RemoteSlotRef> = emptyList()) : RemoteEnumerator {
+        var published: Pair<String, List<RemoteSlotRef>>? = null
+        var failEnumerate: String? = null
+        var failPublish: String? = null
+        var publishCount = 0
+
+        override suspend fun enumerateSlots(): Result<List<RemoteSlotRef>> =
+            failEnumerate?.let { Result.failure(IllegalStateException(it)) } ?: Result.success(refs)
+
+        override suspend fun publishManifest(deviceId: String, slots: List<RemoteSlotRef>): Result<Unit> {
+            failPublish?.let { return Result.failure(IllegalStateException(it)) }
+            publishCount++
+            published = deviceId to slots
+            return Result.success(Unit)
+        }
+    }
+
+    private class Kit(
+        val fs: MemoryFs = MemoryFs(),
+        val backend: FakeDavBackend,
+        val enumerator: FakeEnumerator,
+        val bindings: MemoryBindingStore = MemoryBindingStore(),
+        val snapshots: MemorySnapshotStore = MemorySnapshotStore(),
+        val versions: MemoryVersionStore = MemoryVersionStore(),
+        val clock: FakeClock = FakeClock(),
+        val adapters: List<EmulatorAdapter> = emptyList(),
+        val service: CloudPullService,
+    )
+
+    private suspend fun kit(
+        adapters: List<EmulatorAdapter> = listOf(FakeAdapter("ppsspp")),
+        bind: Boolean = true,
+        capability: RootCapability = RootCapability.READ_WRITE,
+        refs: List<RemoteSlotRef> = emptyList(),
+    ): Kit {
+        val fs = MemoryFs().mkdir(rootPath).mkdir(tempDir)
+        val backend = FakeDavBackend(fs)
+        val enumerator = FakeEnumerator(refs)
+        val bindings = MemoryBindingStore()
+        val snapshots = MemorySnapshotStore()
+        val versions = MemoryVersionStore()
+        val clock = FakeClock()
+        if (bind) {
+            bindings.activate(
+                RootBinding(
+                    emulatorId = "ppsspp",
+                    rootKey = "memstick",
+                    path = rootPath,
+                    displayPath = rootPath,
+                    source = RootSource.USER_SELECTED,
+                    capability = capability,
+                )
+            )
+        }
+        // FakeAdapter 的写回要落到同一份内存盘上（真机上本来就是同一个文件系统）
+        val wired = adapters.map { if (it is FakeAdapter) FakeAdapter(it.id, fs = fs) else it }
+        val service = CloudPullService(
+            backend = backend,
+            enumerator = enumerator,
+            adapters = FakeRegistry(wired),
+            bindings = bindings,
+            snapshots = snapshots,
+            versions = versions,
+            fs = fs,
+            clock = clock,
+            tempDir = tempDir,
+            manifest = ManifestPublisher(versions, enumerator, "me-device"),
+        )
+        return Kit(fs, backend, enumerator, bindings, snapshots, versions, clock, wired, service)
+    }
+
+    private fun seedFile(k: Kit, gameId: String = "psp:ULJM05440", path: String = "SAVEDATA/ULJM05440", text: String = "SAVE-1") {
+        k.backend.seed(gameId, path, text.encodeToByteArray(), uploadedAt = 1_000L, device = "other")
+    }
+
+    // ── plan ────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `plan 列出云端槽位 本地缺失默认勾选`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+
+        val plan = k.service.plan().getOrThrow()
+
+        val item = plan.items.single()
+        assertEquals("ppsspp", item.emulatorId)
+        assertEquals(LocalPresence.MISSING, item.local)
+        assertTrue(item.selectable)
+        assertEquals(setOf(item.key), plan.defaultSelection)
+        assertEquals(1, plan.missingCount)
+    }
+
+    @Test
+    fun `plan 本地一致时为 SAME 且不可选`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "SAVE-1")
+        k.fs.write("$rootPath/SAVEDATA/ULJM05440", "SAVE-1".encodeToByteArray())
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertEquals(LocalPresence.SAME, plan.items.single().local)
+        assertFalse(plan.items.single().selectable, "已经一致的不该让人再点一次")
+        assertTrue(plan.defaultSelection.isEmpty())
+        assertEquals(1, plan.sameCount)
+    }
+
+    @Test
+    fun `plan 本地不同时为 DIFFERENT 且默认不勾`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "CLOUD")
+        k.fs.write("$rootPath/SAVEDATA/ULJM05440", "LOCAL".encodeToByteArray())
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertEquals(LocalPresence.DIFFERENT, plan.items.single().local)
+        assertTrue(plan.items.single().selectable, "允许人工覆盖")
+        assertTrue(plan.defaultSelection.isEmpty(), "覆盖必须是人主动勾的")
+        assertEquals(1, plan.differentCount)
+    }
+
+    @Test
+    fun `plan 没确认目录时给原因而不是抛错`() = runTest {
+        val k = kit(bind = false, refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertNotNull(item.problem)
+        assertTrue(item.problem!!.contains("存档目录"), item.problem!!)
+        assertFalse(item.selectable)
+    }
+
+    @Test
+    fun `plan 没有适配器时给原因`() = runTest {
+        val k = kit(adapters = emptyList(), refs = listOf(RemoteSlotRef("snes9x:foo", "snes9x/foo.srm", SlotKind.FILE)))
+        k.backend.seed("snes9x:foo", "snes9x/foo.srm", "X".encodeToByteArray(), 1_000L)
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertTrue(item.problem!!.contains("模拟器"), item.problem!!)
+    }
+
+    @Test
+    fun `plan 拒绝逃出根目录的路径`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:EVIL", "../../databases/x", SlotKind.FILE)))
+        k.backend.seed("psp:EVIL", "../../databases/x", "X".encodeToByteArray(), 1_000L)
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertTrue(item.problem!!.contains("不安全"), item.problem!!)
+        assertFalse(item.selectable)
+        assertTrue(k.fs.files.keys.none { it.contains("databases") })
+    }
+
+    @Test
+    fun `plan 枚举失败时把错误带出来`() = runTest {
+        val k = kit()
+        k.enumerator.failEnumerate = "网络不通"
+
+        val error = k.service.plan().exceptionOrNull()
+
+        assertNotNull(error)
+        assertTrue(error!!.message!!.contains("网络不通"))
+    }
+
+    // ── pull ────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `pull 把云端文件写回并记下快照与 base`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "CLOUD-SAVE")
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, plan.defaultSelection)
+
+        assertEquals(0, outcome.failed, outcome.errors.joinToString())
+        assertEquals(1, outcome.downloaded)
+        assertEquals("CLOUD-SAVE", k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440")?.decodeToString())
+        val snap = assertNotNull(k.snapshots.bySlot("psp:ULJM05440", "SAVEDATA/ULJM05440"))
+        assertEquals(sha256Hex("CLOUD-SAVE".encodeToByteArray()), snap.checksum)
+        assertEquals(rootPath, snap.rootPath)
+        val base = assertNotNull(k.versions.latest("psp:ULJM05440", "SAVEDATA/ULJM05440"))
+        assertEquals(VersionState.PRESENT, base.state)
+    }
+
+    @Test
+    fun `pull 之后重新 plan 变成已一致`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "CLOUD-SAVE")
+        k.service.pull(k.service.plan().getOrThrow(), k.service.plan().getOrThrow().defaultSelection)
+
+        val again = k.service.plan().getOrThrow().items.single()
+
+        assertEquals(LocalPresence.SAME, again.local)
+        assertTrue(k.service.plan().getOrThrow().defaultSelection.isEmpty())
+    }
+
+    @Test
+    fun `pull 目录槽位整体写回`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.DIRECTORY)))
+        val members = mapOf("DATA.BIN" to "D".encodeToByteArray(), "PARAM.SFO" to "P".encodeToByteArray())
+        val aggregate = dev.savesync.mobile.fs.SlotHasher.aggregate(members.entries.map { it.key to it.value })
+        k.backend.remote["psp:ULJM05440\nSAVEDATA/ULJM05440"] = mutableListOf(
+            FakeDavBackend.Stored(
+                versionKey = "v20260101T000000Z-other-abcd1234",
+                checksumFull = aggregate,
+                uploadedAt = 1_000L,
+                deviceId = "other",
+                bytes = ByteArray(0),
+                isDir = true,
+                members = members,
+            )
+        )
+
+        val plan = k.service.plan().getOrThrow()
+        assertEquals(LocalPresence.MISSING, plan.items.single().local)
+        val outcome = k.service.pull(plan, plan.defaultSelection)
+
+        assertEquals(0, outcome.failed, outcome.errors.joinToString())
+        assertEquals("D", k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440/DATA.BIN")?.decodeToString())
+        assertEquals("P", k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440/PARAM.SFO")?.decodeToString())
+    }
+
+    @Test
+    fun `pull 校验不过则失败且不记 base`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "CLOUD")
+        // 让远端报一个跟内容不符的 checksum：模拟"目录里躺着一个坏版本"
+        val key = "psp:ULJM05440\nSAVEDATA/ULJM05440"
+        val stored = k.backend.remote.getValue(key).single()
+        k.backend.remote[key] = mutableListOf(stored.copy(checksumFull = "deadbeef" + stored.checksumFull.drop(8)))
+
+        val plan = k.service.plan().getOrThrow()
+        val outcome = k.service.pull(plan, plan.defaultSelection)
+
+        assertEquals(1, outcome.failed)
+        assertFalse(outcome.clean)
+        assertTrue(outcome.errors.single().contains("checksum"), outcome.errors.single())
+        assertNull(k.versions.latest("psp:ULJM05440", "SAVEDATA/ULJM05440"), "校验不过绝不能记 base")
+    }
+
+    @Test
+    fun `pull 成功后发布本机清单`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, plan.defaultSelection)
+
+        assertTrue(outcome.manifestPublished)
+        val (device, slots) = assertNotNull(k.enumerator.published)
+        assertEquals("me-device", device)
+        assertTrue(slots.any { it.gameId == "psp:ULJM05440" }, "拉回来的槽位也要进清单，否则下一台设备看不到")
+    }
+
+    @Test
+    fun `pull 一个都没选时不发布清单`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, emptySet())
+
+        assertEquals(0, outcome.downloaded)
+        assertEquals(0, k.enumerator.publishCount, "什么都没做就别往云端写清单")
+    }
+
+    @Test
+    fun `pull 只处理可选中的项`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "SAME")
+        k.fs.write("$rootPath/SAVEDATA/ULJM05440", "SAME".encodeToByteArray())
+        val plan = k.service.plan().getOrThrow()
+
+        // 故意把"已一致"的项塞进选择集：不该被处理
+        val outcome = k.service.pull(plan, setOf(plan.items.single().key))
+
+        assertEquals(0, outcome.downloaded)
+        assertEquals(0, outcome.failed)
+    }
+
+    @Test
+    fun `云端槽位异常多时整体拦下 不产出任何可恢复项`() = runTest {
+        // 换机场景下"默认只勾本地没有"救不了：新设备上全部都是"本地没有"。
+        // 所以只能在源头拦——一次列出上千个槽位基本等于云端布局被人搞坏了。
+        val many = (1..501).map {
+            RemoteSlotRef("psp:GAME$it", "SAVEDATA/GAME$it", SlotKind.FILE)
+        }
+        val k = kit(refs = many)
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertTrue(plan.items.isEmpty(), "被拦下时不能给出可点选的列表")
+        assertNotNull(plan.guardMessage)
+        assertTrue(plan.guardMessage!!.contains("501"), "原因里要有实际数量，别只说'太多了'")
+        assertTrue(plan.defaultSelection.isEmpty(), "默认勾选也必须为空——不能替用户勾一堆")
+    }
+
+    @Test
+    fun `刚好到上限不触发守卫`() = runTest {
+        // 边界：500 是允许的，501 才拦。写死这个边界，避免以后调常量时把正常用户挡在外面
+        val many = (1..500).map { RemoteSlotRef("psp:GAME$it", "SAVEDATA/GAME$it", SlotKind.FILE) }
+        val k = kit(refs = many)
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertNull(plan.guardMessage)
+        assertEquals(500, plan.items.size)
+    }
+}

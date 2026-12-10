@@ -1,0 +1,22 @@
+-- 意愿表（架构 §9.1.3）：用户手加的自定义模拟器（yaml schema:2 原文）。
+-- 存 DB 不存文件：KMP 里文件 IO 要平台实现，「导出 yaml」是纯功能，不该给 M1 加跨平台 IO 依赖。
+
+CREATE TABLE emulator_custom (
+    id        TEXT NOT NULL,
+    yamlText  TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    PRIMARY KEY (id)
+);
+
+selectAll:
+SELECT * FROM emulator_custom;
+
+selectById:
+SELECT * FROM emulator_custom WHERE id = ?;
+
+put:
+INSERT INTO emulator_custom(id, yamlText, createdAt) VALUES (?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET yamlText = excluded.yamlText;
+
+delete:
+DELETE FROM emulator_custom WHERE id = ?;

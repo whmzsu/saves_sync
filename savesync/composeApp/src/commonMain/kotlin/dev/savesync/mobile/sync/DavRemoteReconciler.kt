@@ -1,0 +1,427 @@
+package dev.savesync.mobile.sync
+
+import dev.savesync.mobile.domain.BaseState
+import dev.savesync.mobile.domain.ConflictPolicy
+import dev.savesync.mobile.domain.DeletePolicy
+import dev.savesync.mobile.domain.KeepBothPolicy
+import dev.savesync.mobile.domain.Presence
+import dev.savesync.mobile.domain.RemoteSlot
+import dev.savesync.mobile.domain.ResourceRef
+import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVersion
+import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.domain.SyncDecision
+import dev.savesync.mobile.domain.VersionState
+import dev.savesync.mobile.fs.EntryKind
+import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.spi.StorageBackend
+
+/**
+ * 云端对账真实现（架构 §5.1.3 第 ② 步 / §5.2 / §5.4）。
+ *
+ * 流程：每个同步单元 `(gameId, slot)` 取 base(`save_version`) + local(`FileOps` 算) + remote(`PROPFIND`)，
+ * 归一成三态后交给 [ThreeWayMerge]，再按结论**执行真实动作**。
+ *
+ * 四条必须写死的约束：
+ *
+ * 1. **checksum 一律归一化到 8 位再比较**：远端能给的只有 `versionKey` 里的 8 位，
+ *    本地是完整 64 位，直接 `==` 永远不相等。
+ * 2. **下载走临时区**：`backend.download` 落到临时路径 → 校验（backend 内做）→ `.bak` 备份现有文件
+ *    → 适配器 `writeBack` → 再更新快照。任一步失败都不能污染存档（§5.4）。
+ * 3. **上传后要回查 versionKey 才能记 base**：`StorageBackend.upload` 只返回 checksum（SPI 已冻结），
+ *    所以再 `list` 一次按 checksum 找回刚传的版本；找不回就用合成键兜底，绝不"上传成功但 base 没前进"
+ *    ——否则每轮都重传同一份。
+ * 4. **KEEP_BOTH 记成冲突组**，不是"把本地覆盖上去"：上传本地为新版本 + 把远端版本一起登记到同一
+ *    `conflictGroup`，base 变成并列组，下次两边都没再改时命中 #10 不再重复冲突。
+ *
+ * 范围：**本地驱动的双向同步**。换机（云端驱动）由 [CloudPullService] 负责——两者共用三向合并，
+ * 但入口相反：这里先知道本地有哪些槽位，那边先知道云端有哪些。远端墓碑（`_trash/`）仍未读取，
+ * 当前远端"没有版本"= `Absent`。
+ */
+class DavRemoteReconciler(
+    private val adapters: AdapterRegistry,
+    private val backend: StorageBackend,
+    private val fs: FileOps,
+    private val snapshots: LocalSnapshotStore,
+    private val versions: SaveVersionStore,
+    private val clock: Clock,
+    private val deviceId: String,
+    /** 下载临时区（应用私有缓存目录），写回成功后可保留供排障。 */
+    private val tempDir: String,
+    private val policy: ConflictPolicy = KeepBothPolicy,
+    private val deletePolicy: DeletePolicy = DeletePolicy.KEEP_CLOUD,
+    /** 本机清单发布（v1.19）。为 null 时退化成"远端不可枚举"，只做本地驱动的同步。 */
+    private val manifest: ManifestPublisher? = null,
+) : RemoteReconciler {
+
+    private var token = 0
+
+    override suspend fun reconcile(binding: RootBinding): ReconcileResult {
+        if (binding.capability != RootCapability.READ_WRITE) return ReconcileResult()
+        val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return ReconcileResult()
+
+        val now = clock.nowMillis()
+        val current = adapter.identify(binding)
+        val byKey = current.associateBy { key(it.game.gameId, it.relativePath) }
+        val priorRows = snapshots.byRoot(binding.path)
+
+        var result = ReconcileResult()
+        val handled = HashSet<String>()
+
+        // ⓪ 上传侧的对称熔断（下载/删除侧早有 §5.2.1 熔断 1、2，上传侧从来没设过）
+        // 全新根（无任何快照）+ 一次检出上百个"存档"，只可能是根选宽了：/sdcard 或 Documents
+        // 被当成存档根时，适配器会把里面别的 App 的档一并认成存档，静默传上云。
+        val portable = current.filter {
+            it.saveKind.portable && !(it.kind == SlotKind.DIRECTORY && it.relativePath.isEmpty())
+        }
+        if (portable.size > MAX_UPLOAD_BURST && priorRows.isEmpty()) {
+            return ReconcileResult(
+                blocked = portable.size,
+                blockedReason = "这个目录下有 ${portable.size} 个存档，但没有任何同步记录。" +
+                    "为避免把非存档文件传上云，已暂停传输，请先确认存档目录是否选对",
+            )
+        }
+
+        // ① 当前存在的槽位
+        for (slot in current) {
+            if (!slot.saveKind.portable) continue // 即时存档默认不跨端（§3.2）
+            if (slot.kind == SlotKind.DIRECTORY && slot.relativePath.isEmpty()) continue
+            handled += key(slot.game.gameId, slot.relativePath)
+            result = runCatching { reconcileOne(adapter, binding, slot, now) }
+                .fold(
+                    onSuccess = { result.merge(it) },
+                    onFailure = { result.copy(failed = result.failed + 1, errorMessage = it.message ?: "reconcile 失败") },
+                )
+        }
+
+        // ② 快照里有过、这次没出现的（本地消失）——只在少量时处理，交给删除确认
+        val disappeared = priorRows.filter { key(it.gameId, it.slotPath) !in byKey }
+        val suspicious = disappeared.size > MAX_DISAPPEAR_BATCH ||
+            disappeared.size.toDouble() / priorRows.size.coerceAtLeast(1) > MAX_DISAPPEAR_RATIO
+        if (!suspicious) {
+            for (row in disappeared) {
+                if (key(row.gameId, row.slotPath) in handled) continue
+                result = runCatching { reconcileMissing(binding, row, now) }
+                    .fold(
+                        onSuccess = { result.merge(it) },
+                        onFailure = { result.copy(failed = result.failed + 1, errorMessage = it.message ?: "reconcile 失败") },
+                    )
+            }
+        }
+        // 疑似批量消失不产生任何删除动作（§5.2.1 熔断 2），只在结果里透出待办数
+        else if (disappeared.isNotEmpty()) {
+            result = result.copy(pendingDelete = result.pendingDelete + disappeared.size)
+        }
+
+        // 只有真的往云端写了东西才更新清单：没上传时清单内容不可能变，
+        // 多发一次 PUT 只会让慢速云盘上的每轮同步多一次往返
+        if (result.uploaded > 0 || result.keptBoth > 0) {
+            runCatching { manifest?.publish() }
+        }
+
+        return result
+    }
+
+    // ── 单个存在槽位 ────────────────────────────────────────────────────────────
+
+    private suspend fun reconcileOne(
+        adapter: dev.savesync.mobile.spi.EmulatorAdapter,
+        binding: RootBinding,
+        slot: SaveSlot,
+        now: Long,
+    ): ReconcileResult {
+        val localCk = SlotHasher.checksumOf(fs, slot)
+            ?: return ReconcileResult(deferred = 1) // 读不到：本轮不判，延后
+        val gameId = slot.game.gameId
+        val slotPath = slot.relativePath
+
+        val remoteList = backend.list(gameId, slotPath).getOrThrow()
+        val remoteLatest = remoteList.firstOrNull()
+
+        val merge = ThreeWayMerge.merge(
+            MergeInput(
+                base = baseStateOf(gameId, slotPath),
+                local = Presence.Present(SlotHasher.short(localCk)),
+                remote = remoteLatest?.let { Presence.Present(SlotHasher.short(it.checksum)) } ?: Presence.Absent,
+                localStable = true, // 协调器只在 scan.stable 时才调 reconcile
+                policy = policy,
+                deletePolicy = deletePolicy,
+            )
+        )
+
+        return when (merge) {
+            SyncDecision.UPLOAD -> {
+                val full = backend.upload(slot, slot.localRef).getOrThrow()
+                recordBase(gameId, slotPath, full, slot.kind, now)
+                ReconcileResult(uploaded = 1)
+            }
+
+            SyncDecision.DOWNLOAD -> {
+                if (remoteLatest == null) return ReconcileResult(failed = 1, errorMessage = "判定 DOWNLOAD 但远端版本为空")
+                downloadInto(adapter, binding, slot, remoteLatest, now)
+                ReconcileResult(downloaded = 1)
+            }
+
+            SyncDecision.KEEP_BOTH -> {
+                keepBoth(slot, remoteLatest, localCk, now)
+                ReconcileResult(keptBoth = 1)
+            }
+
+            SyncDecision.NOOP -> {
+                // 冷启动两边一致（#8 同值）时补记 base，避免下次又从头判
+                if (baseStateOf(gameId, slotPath) is BaseState.None && remoteLatest != null) {
+                    recordBase(gameId, slotPath, localCk, slot.kind, now)
+                }
+                ReconcileResult()
+            }
+
+            SyncDecision.DEFERRED -> ReconcileResult(deferred = 1)
+
+            SyncDecision.SKIP_STATE -> ReconcileResult() // 即时存档不跨端；前置已过滤，防御性保留
+
+            SyncDecision.PENDING_DELETE_DECISION,
+            SyncDecision.LOCAL_MODIFIED_CLOUD_DELETED,
+            SyncDecision.LOCAL_DELETED_REMOTE_MODIFIED,
+            SyncDecision.KEEP_LOCAL_CLOUD_DELETED,
+            SyncDecision.PROPAGATE_DELETE,
+            -> ReconcileResult(pendingDelete = 1) // 需要人决定，本轮不动
+        }
+    }
+
+    // ── 本地消失的槽位 ──────────────────────────────────────────────────────────
+
+    private suspend fun reconcileMissing(
+        binding: RootBinding,
+        row: LocalSnapshotRecord,
+        now: Long,
+    ): ReconcileResult {
+        val local: Presence = row.localDeletedAt?.let { Presence.Deleted(it) } ?: Presence.Absent
+        val remoteList = backend.list(row.gameId, row.slotPath).getOrThrow()
+        val remoteLatest = remoteList.firstOrNull()
+        val remote: Presence = remoteLatest?.let { Presence.Present(SlotHasher.short(it.checksum)) } ?: Presence.Absent
+
+        val merge = ThreeWayMerge.merge(
+            MergeInput(
+                base = baseStateOf(row.gameId, row.slotPath),
+                local = local,
+                remote = remote,
+                localStable = true,
+                policy = policy,
+                deletePolicy = deletePolicy,
+            )
+        )
+        return when (merge) {
+            SyncDecision.NOOP -> ReconcileResult()
+            SyncDecision.UPLOAD -> ReconcileResult() // 本地已没了，没有东西可传
+            SyncDecision.DOWNLOAD -> ReconcileResult(pendingDelete = 1) // 由上层恢复流程显式触发，不自动拉
+            else -> ReconcileResult(pendingDelete = 1)
+        }
+    }
+
+    // ── 动作实现 ────────────────────────────────────────────────────────────────
+
+    private suspend fun downloadInto(
+        adapter: dev.savesync.mobile.spi.EmulatorAdapter,
+        binding: RootBinding,
+        slot: SaveSlot,
+        remote: RemoteSlot,
+        now: Long,
+    ) {
+        val tmp = prepareTemp(slot.kind)
+        backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+
+        // 写回前备份本地（§5.4 第 4 步）——只在本地确实有内容时
+        backupLocal(binding, slot, now)
+
+        adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
+
+        // 以写回后的真实内容为准更新快照与 base（不信任远端 8 位）
+        val full = SlotHasher.checksumOf(fs, slot)
+            ?: throw IllegalStateException("写回后读不到槽位：${slot.relativePath}")
+        snapshots.upsert(
+            LocalSnapshotRecord(
+                gameId = slot.game.gameId,
+                slotPath = slot.relativePath,
+                checksum = full,
+                sizeBytes = slot.sizeBytes,
+                modifiedAt = slot.modifiedAt,
+                slotKind = slot.kind,
+                rootPath = binding.path,
+                sampledAt = now,
+            )
+        )
+        versions.insert(
+            SaveVersion(
+                versionKey = remote.versionKey,
+                gameId = slot.game.gameId,
+                slotPath = slot.relativePath,
+                checksum = full,
+                uploadedAt = remote.modifiedAt,
+                deviceId = remote.deviceId,
+                state = VersionState.PRESENT,
+                slotKind = slot.kind,
+            )
+        )
+    }
+
+    private suspend fun keepBoth(slot: SaveSlot, remote: RemoteSlot?, localCk: String, now: Long) {
+        val gameId = slot.game.gameId
+        val slotPath = slot.relativePath
+        val group = "cg:$gameId|$slotPath|$now"
+
+        val full = backend.upload(slot, slot.localRef).getOrThrow()
+        val uploadedKey = findUploadedVersionKey(gameId, slotPath, full) ?: "up-${SlotHasher.short(full)}-$now"
+        versions.insert(
+            SaveVersion(
+                versionKey = uploadedKey,
+                gameId = gameId,
+                slotPath = slotPath,
+                checksum = full,
+                uploadedAt = now,
+                deviceId = deviceId,
+                conflictGroup = group,
+                state = VersionState.PRESENT,
+                slotKind = slot.kind,
+            )
+        )
+        // 远端那一份也登记进同一组，base 才会是并列组而不是单值
+        if (remote != null) {
+            versions.insert(
+                SaveVersion(
+                    versionKey = remote.versionKey,
+                    gameId = gameId,
+                    slotPath = slotPath,
+                    checksum = remote.checksum,
+                    uploadedAt = remote.modifiedAt,
+                    deviceId = remote.deviceId,
+                    conflictGroup = group,
+                    state = VersionState.PRESENT,
+                    slotKind = slot.kind,
+                )
+            )
+        }
+    }
+
+    // ── base 解析 ───────────────────────────────────────────────────────────────
+
+    private suspend fun baseStateOf(gameId: String, slotPath: String): BaseState {
+        val latest = versions.latest(gameId, slotPath) ?: return BaseState.None
+        if (latest.state == VersionState.DELETED) {
+            return BaseState.Deleted(latest.deletedAt ?: latest.uploadedAt)
+        }
+        val group = latest.conflictGroup
+        if (group != null) {
+            val cks = versions.bySlot(gameId, slotPath)
+                .filter { it.conflictGroup == group && it.state == VersionState.PRESENT }
+                .map { SlotHasher.short(it.checksum) }
+                .toSet()
+            if (cks.size >= 2) return BaseState.ConflictGroup(cks)
+        }
+        return BaseState.Single(SlotHasher.short(latest.checksum))
+    }
+
+    /** 上传后回查刚创建的 versionKey：`upload` 只返回 checksum，SPI 冻结不能改返回值。 */
+    private suspend fun findUploadedVersionKey(gameId: String, slotPath: String, fullChecksum: String): String? {
+        val short = SlotHasher.short(fullChecksum)
+        val list = backend.list(gameId, slotPath).getOrNull().orEmpty()
+        // list 按 modifiedAt 倒序，取第一份 checksum 对得上的就是刚传的
+        return list.firstOrNull { it.checksum.equals(short, ignoreCase = true) }?.versionKey
+    }
+
+    private suspend fun recordBase(gameId: String, slotPath: String, fullChecksum: String, kind: SlotKind, now: Long) {
+        val vk = findUploadedVersionKey(gameId, slotPath, fullChecksum) ?: "up-${SlotHasher.short(fullChecksum)}-$now"
+        versions.insert(
+            SaveVersion(
+                versionKey = vk,
+                gameId = gameId,
+                slotPath = slotPath,
+                checksum = fullChecksum,
+                uploadedAt = now,
+                deviceId = deviceId,
+                state = VersionState.PRESENT,
+                slotKind = kind,
+            )
+        )
+    }
+
+    // ── 临时区与备份 ────────────────────────────────────────────────────────────
+
+    private fun prepareTemp(kind: SlotKind): String {
+        // 父目录先建好：AndroidFileOps.mkdirs 只建最后一级，父不存在会返回 false
+        fs.mkdirs(tempDir)
+        val t = "$tempDir/dl-${clock.nowMillis()}-${token++}"
+        if (kind == SlotKind.DIRECTORY) fs.mkdirs(t)
+        return t
+    }
+
+    /**
+     * 覆盖前留一手。
+     *
+     * **必须放在同步根之外**：PPSSPP 的 `savedataSlots` 只按"是不是目录"筛，不看名字，
+     * 所以 `SAVEDATA/<id>.bak-<ts>/` 会在下一轮被认成新游戏 `psp:<id>.bak-1700…` 并上传。
+     * 放到 `<root>/.savesync-bak/` 后两个适配器都扫不到：PPSSPP 只看 `SAVEDATA/`，
+     * RetroArch 跳过 `.` 开头的条目。备份仍在用户存储里，找得回来。
+     */
+    private fun backupLocal(binding: RootBinding, slot: SaveSlot, now: Long) {
+        val path = (slot.localRef as? ResourceRef.FsPath)?.path ?: return
+        if (slot.relativePath.isEmpty()) return
+        val dest = "${binding.path}/$BACKUP_DIR/${slot.relativePath}.bak-$now"
+        ensureDirs(dest.substringBeforeLast('/'))
+        when (fs.kind(path)) {
+            EntryKind.FILE -> fs.readBytes(path)?.let { fs.writeBytes(dest, it) }
+            EntryKind.DIRECTORY -> copyTree(path, dest)
+            else -> Unit
+        }
+    }
+
+    /** `FileOps.mkdirs` 在安卓只建最后一级，这里逐级建（M2 踩过的坑）。 */
+    private fun ensureDirs(dir: String) {
+        if (fs.kind(dir) == EntryKind.DIRECTORY) return
+        var acc = ""
+        for (part in dir.trim('/').split('/')) {
+            acc += "/$part"
+            if (fs.kind(acc) != EntryKind.DIRECTORY) fs.mkdirs(acc)
+        }
+    }
+
+    private fun copyTree(from: String, to: String) {
+        val entries = fs.list(from) ?: return
+        fs.mkdirs(to)
+        for (e in entries) {
+            val dest = "$to/${e.name}"
+            if (e.isDirectory) copyTree(e.path, dest)
+            else fs.readBytes(e.path)?.let { fs.writeBytes(dest, it) }
+        }
+    }
+
+    private fun key(gameId: String, slotPath: String) = "$gameId\n$slotPath"
+
+    private fun ReconcileResult.merge(other: ReconcileResult) = ReconcileResult(
+        uploaded = uploaded + other.uploaded,
+        downloaded = downloaded + other.downloaded,
+        keptBoth = keptBoth + other.keptBoth,
+        deferred = deferred + other.deferred,
+        pendingDelete = pendingDelete + other.pendingDelete,
+        failed = failed + other.failed,
+        errorMessage = other.errorMessage ?: errorMessage,
+    )
+
+    private companion object {
+        const val MAX_DISAPPEAR_BATCH = 10
+        const val MAX_DISAPPEAR_RATIO = 0.30
+
+        /**
+         * 全新根一次能接受的"存档"上限。
+         *
+         * 100 已经很宽松：PSP 玩满 100 个游戏、每个都存过档才会撞到。撞到就停下来问人，
+         * 比默默把 300 个来路不明的文件传上云强——上传虽然可撤销，但隐私已经出去了。
+         */
+        const val MAX_UPLOAD_BURST = 100
+
+        /** 覆盖前备份的落点：必须在同步根之外，否则会被适配器认成新存档。 */
+        const val BACKUP_DIR = ".savesync-bak"
+    }
+}

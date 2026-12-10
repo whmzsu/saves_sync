@@ -1,0 +1,21 @@
+-- 意愿表（架构 §9.1.3）：周期、总闸、通知、禁用列表、device.id。
+-- device.id 必须持久化：它进 SaveVersion.deviceId 参与因果排序，每次随机生成就分不清先后。
+
+CREATE TABLE app_setting (
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (key)
+);
+
+select:
+SELECT value FROM app_setting WHERE key = ?;
+
+selectAll:
+SELECT * FROM app_setting;
+
+put:
+INSERT INTO app_setting(key, value) VALUES (?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+
+delete:
+DELETE FROM app_setting WHERE key = ?;

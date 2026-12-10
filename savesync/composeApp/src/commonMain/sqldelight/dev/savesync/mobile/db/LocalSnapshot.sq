@@ -1,0 +1,51 @@
+-- 缓存表（架构 §9.1.3）：本地最后一次看到的存档状态（巡检写入，不联网）。
+-- localDeletedAt 非空 = 「用户在本机删过」的意图记录（§5.2.1 KEEP_CLOUD）。
+
+CREATE TABLE local_snapshot (
+    gameId         TEXT NOT NULL,
+    slotPath       TEXT NOT NULL,
+    checksum       TEXT NOT NULL,
+    sizeBytes      INTEGER NOT NULL,
+    modifiedAt     INTEGER NOT NULL,
+    slotKind       TEXT NOT NULL DEFAULT 'FILE',
+    rootPath       TEXT NOT NULL,
+    localDeletedAt INTEGER,
+    sampledAt      INTEGER NOT NULL,
+    PRIMARY KEY (gameId, slotPath)
+);
+
+selectByGame:
+SELECT * FROM local_snapshot WHERE gameId = ?;
+
+selectBySlot:
+SELECT * FROM local_snapshot WHERE gameId = ? AND slotPath = ?;
+
+selectAll:
+SELECT * FROM local_snapshot;
+
+-- 按 root 取快照：巡检判"疑似删除"时要对比上次看到的整个 root（§5.2.1）
+selectByRoot:
+SELECT * FROM local_snapshot WHERE rootPath = ?;
+
+upsert:
+INSERT INTO local_snapshot(
+    gameId, slotPath, checksum, sizeBytes, modifiedAt, slotKind, rootPath, localDeletedAt, sampledAt
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(gameId, slotPath) DO UPDATE SET
+    checksum = excluded.checksum,
+    sizeBytes = excluded.sizeBytes,
+    modifiedAt = excluded.modifiedAt,
+    rootPath = excluded.rootPath,
+    sampledAt = excluded.sampledAt;
+
+markLocalDeleted:
+UPDATE local_snapshot SET localDeletedAt = ?, sampledAt = ? WHERE gameId = ? AND slotPath = ?;
+
+clearLocalDeleted:
+UPDATE local_snapshot SET localDeletedAt = NULL WHERE gameId = ? AND slotPath = ?;
+
+deleteSlot:
+DELETE FROM local_snapshot WHERE gameId = ? AND slotPath = ?;
+
+clearAll:
+DELETE FROM local_snapshot;

@@ -1,0 +1,72 @@
+package dev.savesync.mobile
+
+import dev.savesync.mobile.domain.CloudConfig
+import dev.savesync.mobile.domain.SyncScope
+import dev.savesync.mobile.net.DavConfig
+import dev.savesync.mobile.net.DavPreflight
+import dev.savesync.mobile.net.PreflightReport
+import dev.savesync.mobile.spi.CredentialStore
+import dev.savesync.mobile.ui.CloudConfigController
+import dev.savesync.mobile.ui.HomeData
+import dev.savesync.mobile.ui.RestoreController
+import dev.savesync.mobile.ui.ScanController
+import dev.savesync.mobile.ui.SyncOutcome
+import dev.savesync.mobile.sync.PullOutcome
+import dev.savesync.mobile.sync.RevalidateReport
+
+/**
+ * 应用层依赖容器（轻量手动 DI，不引 Koin）。
+ *
+ * 平台相关实现（HttpClient 引擎、Keystore、SQLDelight）在 androidMain 组装后传进来，
+ * commonMain 只认端口与纯逻辑。这样 App / 配置页 / 扫描页 / 主页可以在 JVM 单测里
+ * 用假依赖驱动。
+ */
+class AppContainer(
+    val credentialStore: CredentialStore,
+    val loadConfig: suspend () -> CloudConfig?,
+    val saveConfig: suspend (CloudConfig, String) -> Boolean,
+    val nowMillis: () -> Long = { 0L },
+    /** 预检工厂：每次测试新建 DavPreflight（它的能力探测结果是一次性的）。 */
+    val probe: (DavConfig) -> suspend () -> PreflightReport,
+
+    // ── M3：让主页真正可用 ──────────────────────────────────────────────────
+    /** 主页快照（root_binding + sync_state + adapter.identify 的投影）。 */
+    val loadHome: suspend () -> HomeData = { HomeData() },
+    /** 每次进扫描页新建一个（扫描结果是一次性的，不该跨页复用状态）。 */
+    val newScanController: () -> ScanController = {
+        ScanController(
+            scanner = { dev.savesync.mobile.sync.ScanReport(emptyList(), 0) },
+            confirmer = { 0 },
+        )
+    },
+    val setAutoSync: suspend (Boolean) -> Unit = {},
+    /** 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。 */
+    val runSync: suspend (SyncScope) -> SyncOutcome = { SyncOutcome(ran = false, note = "尚未连接云盘") },
+    /** 换机恢复页：每次进入新建（云端清单是一次性的快照）。 */
+    val newRestoreController: () -> RestoreController = {
+        RestoreController(
+            planner = { Result.failure(IllegalStateException("尚未连接云盘")) },
+            puller = { _, _ -> PullOutcome() },
+        )
+    },
+    /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
+    val formatClock: (Long) -> String = { "" },
+
+    // ── M5 收口（v1.21）：已确认的绑定也要重验 ──────────────────────────────
+    /**
+     * 启动时把 `ACTIVE` 绑定重探一遍，不可用的就地降级。
+     *
+     * 必须与 [loadHome] 分开：`loadHome` 每次刷新都跑（含回到前台），
+     * 重验要写探针文件，不能每刷一次就写一遍用户存储。
+     */
+    val revalidateBindings: suspend () -> RevalidateReport = { RevalidateReport() },
+) {
+    fun newCloudConfigController(onSaved: (CloudConfig) -> Unit) = CloudConfigController(
+        probe = { cfg -> probe(cfg)() },
+        save = saveConfig,
+        loadConfig = loadConfig,
+        loadPassword = { credentialStore.load(CredentialStore.KEY_WEBDAV_PASSWORD) ?: "" },
+        nowMillis = nowMillis,
+        onSaved = onSaved,
+    )
+}

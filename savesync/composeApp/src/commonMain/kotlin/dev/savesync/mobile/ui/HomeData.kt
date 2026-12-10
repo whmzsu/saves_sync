@@ -1,0 +1,188 @@
+package dev.savesync.mobile.ui
+
+import dev.savesync.mobile.domain.CloudConfig
+import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.sync.AdapterRegistry
+import dev.savesync.mobile.sync.Clock
+import dev.savesync.mobile.sync.LocalSnapshotStore
+import dev.savesync.mobile.sync.RootBindingStore
+import dev.savesync.mobile.sync.SettingsStore
+import dev.savesync.mobile.sync.SyncStateStore
+
+/** 一行 = 一个模拟器（多个 root 合并到一行，路径显示主 root）。 */
+data class EmulatorRow(
+    val emulatorId: String,
+    val displayName: String,
+    /** 路径全文——UI 的唯一锚点，不缩写（UI §4.2）。 */
+    val path: String,
+    val rootCount: Int,
+    val saveCount: Int,
+    val pendingCount: Int,
+    val latestModifiedAt: Long?,
+    val state: RowState,
+    /** 探针给的提示（如"无法确认能否写入"）。 */
+    val note: String? = null,
+    /**
+     * 确认过、但现在一个根都写不进去（v1.21 启动重验的产物）。
+     *
+     * 与 `state == UNKNOWN` 不是一回事：从没同步过的可写根也是 UNKNOWN。
+     * 这个字段只表示"它坏了"，主页据此显示横幅——否则用户只会看到"0 个存档"，
+     * 以为自己的档没了。
+     */
+    val needsReconfirm: Boolean = false,
+)
+
+/** 状态点：绿=已同步 / 黄=待上传 / 红=错误 / 灰=未确认（UI §4.2）。 */
+enum class RowState { SYNCED, PENDING, ERROR, UNKNOWN }
+
+/**
+ * 主页一次性快照。所有字段都来自事实表（`root_binding` / `sync_state`），
+ * **不做乐观状态**：UI 显示"已同步"必须意味着 `lastSuccessAt` 真的非空。
+ */
+data class HomeData(
+    val cloudConfigured: Boolean = false,
+    val remoteCount: Int = -1,
+    val autoSyncEnabled: Boolean = true,
+    val periodMinutes: Int = SettingsStore.DEFAULT_PERIOD_MINUTES,
+    val rows: List<EmulatorRow> = emptyList(),
+    val lastFullSuccessAt: Long? = null,
+    val lastLocalCheckAt: Long? = null,
+    val lastSingleName: String? = null,
+    val lastSingleAt: Long? = null,
+    val lastResult: String = "NEVER",
+    val lastErrorMessage: String? = null,
+    val pendingTotal: Int = 0,
+    val loading: Boolean = false,
+    val error: String? = null,
+) {
+    /** 已确认的 root 数（不是模拟器数）——决定 `[同步存档]` 能不能点。 */
+    val confirmedRootCount: Int get() = rows.sumOf { it.rootCount }
+
+    /**
+     * 坏掉的根（确认过但当前写不进去）。
+     *
+     * 主页要显式提示：一个都不提示的话，用户看到的只是"N 个存档"变成 0，
+     * 而"0"在同步工具里是最吓人的数字。
+     */
+    val brokenRows: List<EmulatorRow> get() = rows.filter { it.needsReconfirm }
+
+    /** 还有可写的根吗——决定 `[同步存档]` 是否只剩一个错误提示。 */
+    val hasWritableRoot: Boolean get() = rows.any { !it.needsReconfirm && it.rootCount > 0 }
+
+    val ready: Boolean get() = cloudConfigured && hasWritableRoot
+
+    fun rhythm(now: Long): String = RhythmText.of(
+        RhythmText.Input(
+            now = now,
+            autoSyncEnabled = autoSyncEnabled,
+            periodMinutes = periodMinutes,
+            lastFullSuccessAt = lastFullSuccessAt,
+            lastLocalCheckAt = lastLocalCheckAt,
+            lastSingleName = lastSingleName,
+            lastSingleAt = lastSingleAt,
+            lastResult = lastResult,
+            errorMessage = lastErrorMessage,
+        )
+    )
+}
+
+/**
+ * 主页数据装配：把四张事实表 + 适配器枚举拼成一行行 UI 数据。
+ *
+ * 放在 commonMain 是为了能用内存假实现单测——"待传数从 sync_state 读、不是现算"
+ * 这条如果错了，界面会一直显示 0 个待传，用户根本不知道有东西没传。
+ */
+class HomeRepository(
+    private val bindings: RootBindingStore,
+    private val stateStore: SyncStateStore,
+    private val settings: SettingsStore,
+    private val adapters: AdapterRegistry,
+    private val cloud: suspend () -> CloudConfig?,
+    private val clock: Clock,
+    /** 允许测试注入固定的显示名映射。 */
+    private val nameOf: (String) -> String = ::defaultName,
+) {
+
+    suspend fun load(): HomeData {
+        val config = cloud()
+        val auto = settings.autoSyncEnabled()
+        val period = settings.periodMinutes()
+        val global = stateStore.get(SYNC_ALL)
+        val active = runCatching { bindings.activeAll() }.getOrDefault(emptyList())
+
+        val rows = active.groupBy { it.emulatorId }.map { (emulatorId, group) ->
+            val adapter = adapters.byEmulatorId(emulatorId)
+            val writable = group.filter { it.capability == RootCapability.READ_WRITE }
+            var saves = 0
+            var latest: Long? = null
+            for (b in writable) {
+                val slots = runCatching { adapter?.identify(b) }.getOrNull().orEmpty()
+                saves += slots.size
+                slots.maxOfOrNull { it.modifiedAt }?.let { m ->
+                    if (latest == null || m > latest!!) latest = m
+                }
+            }
+            val st = stateStore.get(emulatorId)
+            // 全量成功会同时写 per-emulator 行；但若那行是旧版本写的（只有 '*' 有值），
+            // 回落到全局成功时间，避免"刚同步完却显示灰点"
+            val effectiveSuccess = st.lastSuccessAt ?: global.lastSuccessAt
+            EmulatorRow(
+                emulatorId = emulatorId,
+                displayName = nameOf(emulatorId),
+                path = group.first().displayPath.ifBlank { group.first().path },
+                rootCount = group.size,
+                saveCount = saves,
+                pendingCount = st.pendingCount,
+                latestModifiedAt = latest,
+                state = rowState(writable.isEmpty(), st.lastResult, st.pendingCount, effectiveSuccess),
+                note = group.firstOrNull { it.note != null }?.note,
+                // 有 ACTIVE 行却一个都写不进去 = 确认过、现在坏了（从没确认过的行根本不在 rows 里）
+                needsReconfirm = writable.isEmpty(),
+            )
+        }.sortedBy { it.displayName }
+
+        // 单模拟器同步不改写"上次全量"（§4.2.1 规则 4）：找出比全量更晚的单模拟器成功
+        val single = rows.mapNotNull { r ->
+            stateStore.get(r.emulatorId).lastSuccessAt?.let { r.emulatorId to it }
+        }.maxByOrNull { it.second }
+        val singleIsNewer = single != null && (global.lastSuccessAt == null || single.second > global.lastSuccessAt!!)
+
+        return HomeData(
+            cloudConfigured = config != null,
+            remoteCount = config?.remoteCount ?: -1,
+            autoSyncEnabled = auto,
+            periodMinutes = period,
+            rows = rows,
+            lastFullSuccessAt = global.lastSuccessAt,
+            lastLocalCheckAt = global.lastLocalCheckAt,
+            lastSingleName = if (singleIsNewer) rows.firstOrNull { it.emulatorId == single!!.first }?.displayName else null,
+            lastSingleAt = if (singleIsNewer) single?.second else null,
+            lastResult = global.lastResult,
+            lastErrorMessage = global.lastErrorMessage,
+            pendingTotal = rows.sumOf { it.pendingCount },
+        )
+    }
+
+    private fun rowState(
+        noneWritable: Boolean,
+        lastResult: String,
+        pendingCount: Int,
+        lastSuccessAt: Long?,
+    ): RowState = when {
+        noneWritable -> RowState.UNKNOWN
+        lastResult == "FAILED" -> RowState.ERROR
+        pendingCount > 0 -> RowState.PENDING
+        lastSuccessAt != null -> RowState.SYNCED
+        else -> RowState.UNKNOWN
+    }
+
+    private companion object {
+        const val SYNC_ALL = "*"
+
+        fun defaultName(emulatorId: String): String = when (emulatorId) {
+            "ppsspp" -> "PPSSPP"
+            "retroarch" -> "RetroArch"
+            else -> emulatorId.replaceFirstChar { it.uppercase() }
+        }
+    }
+}

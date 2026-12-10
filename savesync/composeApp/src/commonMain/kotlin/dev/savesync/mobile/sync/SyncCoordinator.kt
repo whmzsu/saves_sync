@@ -1,0 +1,269 @@
+package dev.savesync.mobile.sync
+
+import dev.savesync.mobile.domain.SyncConfig
+import dev.savesync.mobile.domain.SyncScope
+import dev.savesync.mobile.domain.TriggerSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * 同步引擎（架构 §5.1 / §5.1.6）。**全系统唯一的同步入口是 [run]**。
+ *
+ * 职责：调度（五源仲裁 + 单飞 + 抢占）、两段成本模型、状态落库。
+ * 真正的合并/传输交给 [RemoteReconciler]；协调器**不实现**合并，也不为单个 scope
+ * 写简化路径——`run(scope)` 只收窄"扫哪些 root"，从巡检之后完全一致（§16.2 第 10 条）。
+ *
+ * 并发模型：一把 [Mutex] 只保护"入队/出队/busy 标志"这几个**临界区**，
+ * 绝不在锁内 `await` 或跑同步——否则等待手动请求完成时会把当前持有者挡在锁外（死锁）。
+ * 第一个入队者成为 drainer，在锁外串行消费队列；其余入队者各自等自己的 deferred。
+ */
+class SyncCoordinator(
+    private val trigger: SyncTrigger,
+    private val stateStore: SyncStateStore,
+    private val resolver: RootResolver,
+    private val localScanner: LocalScanner,
+    private val reconciler: RemoteReconciler,
+    private val clock: Clock,
+    private val reboot: RebootDetector,
+    private val configProvider: () -> SyncConfig,
+    /** T3 双条件的平台侧判定（Activity STOP + checksum 稳定），默认未就绪。 */
+    private val sessionEndReady: () -> Boolean = { false },
+) {
+
+    data class RunResult(
+        val source: TriggerSource,
+        val scope: SyncScope,
+        val decision: SyncTrigger.Decision,
+        val scannedRoots: Int = 0,
+        val changedRoots: Int = 0,
+        val remoteChecked: Boolean = false,
+        val reconcile: ReconcileResult? = null,
+        /** 自动被手动抢占 / AUTO_OFF 下检出变化——UI 据此画横幅。 */
+        val note: String? = null,
+    )
+
+    private data class Queued(
+        val source: TriggerSource,
+        val scope: SyncScope,
+        val deferred: CompletableDeferred<RunResult>,
+    )
+
+    private val mutex = Mutex()
+    private var busy = false
+    private val queue = ArrayDeque<Queued>()
+    /** 正在执行的项——判断 T4b 是否已被进行中的全量覆盖时要看它。 */
+    private var active: Queued? = null
+
+    suspend fun run(source: TriggerSource, scope: SyncScope): RunResult {
+        val request = Queued(source, scope, CompletableDeferred())
+        val becomeDrainer = mutex.withLock {
+            enqueue(request)
+            if (!busy && !request.deferred.isCompleted) {
+                busy = true
+                true
+            } else {
+                false
+            }
+        }
+        if (becomeDrainer) {
+            try {
+                drainLoop()
+            } finally {
+                // 极端情况下（端口抛异常）也要放开单飞，否则整个同步永久卡死
+                mutex.withLock { busy = false; active = null }
+            }
+        }
+        return request.deferred.await()
+    }
+
+    /** 入队合并规则（§5.1.1）。被并入的项必须 immediate complete，否则其调用方永远等。 */
+    private fun enqueue(request: Queued) {
+        when (request.source) {
+            TriggerSource.T4A_MANUAL_ALL -> {
+                // T4a 覆盖所有尚未开始的 T4b（"已包含在全量同步中"）
+                val absorbed = queue.filter { it.source == TriggerSource.T4B_MANUAL_SINGLE }
+                queue.removeAll { it.source == TriggerSource.T4B_MANUAL_SINGLE }
+                absorbed.forEach {
+                    it.deferred.complete(
+                        RunResult(
+                            it.source, it.scope,
+                            SyncTrigger.Decision(SyncTrigger.Outcome.SKIP, "included-in-full-sync"),
+                        )
+                    )
+                }
+                queue.addLast(request)
+            }
+            TriggerSource.T4B_MANUAL_SINGLE -> {
+                val fullCovers = active?.source == TriggerSource.T4A_MANUAL_ALL ||
+                    queue.any { it.source == TriggerSource.T4A_MANUAL_ALL }
+                if (fullCovers) {
+                    request.deferred.complete(
+                        RunResult(
+                            request.source, request.scope,
+                            SyncTrigger.Decision(SyncTrigger.Outcome.SKIP, "included-in-full-sync"),
+                        )
+                    )
+                } else {
+                    queue.addLast(request)
+                }
+            }
+            else -> queue.addLast(request)
+        }
+    }
+
+    /**
+     * drainer 串行消费队列。取空与 [busy] 复位放在同一临界区，杜绝
+     * "取空后、复位前新请求入队却没人驱动"的竞态窗口。
+     */
+    private suspend fun drainLoop() {
+        while (true) {
+            val next = mutex.withLock {
+                if (queue.isEmpty()) {
+                    busy = false
+                    active = null
+                    null
+                } else {
+                    val item = queue.removeFirst()
+                    active = item
+                    item
+                }
+            } ?: return
+
+            if (next.deferred.isCompleted) continue // 入队时已被并入全量
+            val result = try {
+                execute(next.source, next.scope)
+            } catch (t: Throwable) {
+                val at = clock.nowMillis()
+                stateStore.markFailure(SYNC_ALL, at, "COORDINATOR_ERROR", t.message ?: "", at)
+                RunResult(
+                    next.source, next.scope,
+                    SyncTrigger.Decision(SyncTrigger.Outcome.SKIP, "coordinator-error"),
+                    note = t.message,
+                )
+            }
+            next.deferred.complete(result)
+        }
+    }
+
+    private suspend fun execute(source: TriggerSource, scope: SyncScope): RunResult {
+        val config = configProvider()
+        val now = clock.nowMillis()
+        val state = stateStore.get(SYNC_ALL)
+        val decision = trigger.shouldCheck(
+            SyncTrigger.Input(
+                source = source,
+                now = now,
+                state = state,
+                config = config,
+                rebooted = reboot.wasReboot(clock.uptimeMillis()),
+                sessionEndReady = sessionEndReady(),
+            )
+        )
+
+        if (!decision.shouldRun) return RunResult(source, scope, decision, note = decision.reason)
+        if (decision.clockSkew) stateStore.markClockSkew(now, "CLOCK_SKEW")
+
+        val roots = resolver.resolve(scope).filter { it.emulatorId !in config.disabledEmulatorIds }
+        var scanned = 0
+        var changed = 0
+        var remoteChecked = false
+        var aggregate = ReconcileResult()
+
+        for (binding in roots) {
+            // 手动请求在队列里 → 自动源在 root 边界让位（不打断单次写盘）
+            val manualPending = mutex.withLock { queue.any { it.source.isManual && !it.deferred.isCompleted } }
+            if (!source.isManual && manualPending && scanned > 0) {
+                stateStore.markSkipped(clock.nowMillis())
+                return RunResult(source, scope, decision, scanned, changed, remoteChecked, note = "preempted-by-manual")
+            }
+
+            val scan = localScanner.scan(binding)
+            scanned++
+            if (scan.changed) changed++
+            // 本地巡检无论 AUTO_OFF 与否都记——"关的是自动传输，不是自动知情"
+            stateStore.markLocalCheck(binding.emulatorId, clock.nowMillis())
+            stateStore.markLocalCheck(SYNC_ALL, clock.nowMillis())
+
+            val transferAllowed = trigger.transferAllowed(source, config, binding.emulatorId)
+            val needReconcile = trigger.needRemoteReconcile(
+                localChanged = scan.changed,
+                now = clock.nowMillis(),
+                lastRemoteCheckAt = state.lastRemoteCheckAt,
+                config = config,
+            )
+
+            if (!transferAllowed) continue // AUTO_OFF / 单模拟器禁用：只巡检
+            if (!needReconcile) continue    // 无变化且未到 30 分钟兜底 → 不联网
+            if (!scan.stable) {
+                aggregate = aggregate.copy(deferred = aggregate.deferred + 1)
+                continue
+            }
+
+            val r = reconciler.reconcile(binding)
+            aggregate = aggregate.copy(
+                uploaded = aggregate.uploaded + r.uploaded,
+                downloaded = aggregate.downloaded + r.downloaded,
+                keptBoth = aggregate.keptBoth + r.keptBoth,
+                deferred = aggregate.deferred + r.deferred,
+                pendingDelete = aggregate.pendingDelete + r.pendingDelete,
+                failed = aggregate.failed + r.failed,
+                errorMessage = r.errorMessage ?: aggregate.errorMessage,
+                blocked = aggregate.blocked + r.blocked,
+                blockedReason = r.blockedReason ?: aggregate.blockedReason,
+            )
+            remoteChecked = true
+        }
+
+        if (remoteChecked) stateStore.markRemoteCheck(clock.nowMillis())
+
+        val attemptAt = now
+        val finishedAt = clock.nowMillis()
+        // §9.1.1 写入规则：'*' 行只代表全量。单模拟器成功绝不能写它，
+        // 否则"单模拟器同步后全局显示已同步"——节奏带会谎报全机已同步。
+        val fullScope = scope == SyncScope.All
+        when {
+            aggregate.failed > 0 -> {
+                // 失败两种 scope 一样：'*' 行 + 失败项都写
+                stateStore.markFailure(SYNC_ALL, attemptAt, "RECONCILE_FAILED", aggregate.errorMessage ?: "", finishedAt)
+                for (b in roots) {
+                    stateStore.markFailure(b.emulatorId, attemptAt, "RECONCILE_FAILED", aggregate.errorMessage ?: "", finishedAt)
+                }
+            }
+            aggregate.pendingDelete > 0 -> {
+                if (fullScope) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
+                for (b in roots) {
+                    stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
+                    stateStore.setPending(b.emulatorId, aggregate.pendingDelete, finishedAt)
+                }
+            }
+            // 保护性中止：不是失败，但必须留在状态里——否则下次打开一切正常，
+            // 用户永远不知道"有 300 个文件没传，因为目录选宽了"
+            aggregate.blocked > 0 -> {
+                val reason = aggregate.blockedReason ?: "存档目录可能选得太宽，已暂停上传"
+                stateStore.markFailure(SYNC_ALL, attemptAt, "ROOT_TOO_BROAD", reason, finishedAt)
+                for (b in roots) {
+                    stateStore.markFailure(b.emulatorId, attemptAt, "ROOT_TOO_BROAD", reason, finishedAt)
+                }
+            }
+            remoteChecked -> {
+                if (fullScope) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
+                for (b in roots) stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
+            }
+            // 只巡检没传输：不写 success，避免节奏带撒谎（§9.1.1）
+        }
+
+        val note = when {
+            aggregate.blocked > 0 -> aggregate.blockedReason
+            !config.autoSyncEnabled && !source.isManual && changed > 0 ->
+                "AUTO_OFF：检测到 $changed 个存档有变化（未传输）"
+            aggregate.deferred > 0 -> "${aggregate.deferred} 个存档写入中，已延后"
+            else -> null
+        }
+        return RunResult(source, scope, decision, scanned, changed, remoteChecked, aggregate, note)
+    }
+
+    private companion object {
+        const val SYNC_ALL = "*"
+    }
+}
