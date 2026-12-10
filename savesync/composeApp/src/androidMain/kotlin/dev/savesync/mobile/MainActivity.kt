@@ -2,7 +2,10 @@ package dev.savesync.mobile
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,6 +37,7 @@ import dev.savesync.mobile.debug.SyncTestScreen
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.domain.TriggerSource
 import dev.savesync.mobile.fs.AndroidPathPolicy
+import dev.savesync.mobile.fs.TreeDocumentId
 import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.DavPreflight
 import dev.savesync.mobile.spi.CredentialStore
@@ -49,6 +53,7 @@ import dev.savesync.mobile.sync.PullOutcome
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -71,6 +76,43 @@ class MainActivity : ComponentActivity() {
             Log.i("SaveSync", "storage permission result=$granted")
             storageReady.value = true
         }
+
+    /**
+     * 系统目录选择器（v1.27）。SAF 只当"目录浏览器"用：拿到 tree URI 后解出绝对路径回传，
+     * 真正的读写仍走 legacy 绝对路径（见 [TreeDocumentId]）。
+     *
+     * 廉价 ROM 上 DocumentsUI 被裁掉时 `launch` 会抛 ActivityNotFoundException / 直接无回调，
+     * 两条降级都覆盖：前者 catch 后 complete(null)，后者用户可返回手填框自己输。
+     */
+    private var pendingDirPick: CompletableDeferred<String?>? = null
+
+    private val dirPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val pending = pendingDirPick
+            pendingDirPick = null
+            if (pending == null) return@registerForActivityResult
+            val path = if (uri == null) {
+                null // 用户按返回取消
+            } else {
+                runCatching {
+                    val docId = DocumentsContract.getTreeDocumentId(uri)
+                    TreeDocumentId.toPath(docId, Environment.getExternalStorageDirectory().absolutePath)
+                }.onFailure { Log.w("SaveSync", "tree uri -> path failed", it) }.getOrNull()
+            }
+            pending.complete(path)
+        }
+
+    /** 注入 [ScanController] 的端口：拉起选择器并挂起等待路径；不支持时返回 null。 */
+    private suspend fun pickDirectory(): String? {
+        val deferred = CompletableDeferred<String?>()
+        pendingDirPick = deferred
+        val launched = runCatching { dirPickerLauncher.launch(null) }.isSuccess
+        if (!launched) {
+            pendingDirPick = null
+            return null
+        }
+        return deferred.await()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -189,6 +231,7 @@ class MainActivity : ComponentActivity() {
                     confirmer = { scanService.confirm(it) },
                     customTypes = { base.adapterRegistry().customRootTypes() },
                     customProber = { id, path -> scanService.probeCustomRoot(id, path) },
+                    pickDirectory = { pickDirectory() },
                 )
             },
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },

@@ -7,8 +7,10 @@ import android.os.Environment
  * 第 3、4 步的平台判据（§6.4.2）。
  *
  * 第 4 步（持久性）是硬规则，判错会直接害用户丢档：`Android/data/<包>/` 会随卸载被系统删除。
- * 第 3 步（被同步方可写）只能是启发式——我们没有能力以 PPSSPP 的身份写一次试试，
- * 所以按 MediaProvider 的公开白名单判：**判不了就返回 UNKNOWN 并让用户看到提示，不假装确定**。
+ * 第 3 步（被同步方可写）只能是启发式——我们没有能力以模拟器的身份写一次试试，
+ * 而且不同 ROM 对同一路径的结论相反（盒子 116 拒顶层、X40 的 moto ROM 放行）。
+ * 所以除了"少数确定持有全盘访问的模拟器"和"确定受白名单约束的公共子树"，一律返回
+ * UNKNOWN 并让用户看到提示：**不替模拟器下"写不进"的判断，也不假装确定**。
  */
 class AndroidPathPolicy(
     private val sdkInt: Int = Build.VERSION.SDK_INT,
@@ -39,9 +41,13 @@ class AndroidPathPolicy(
                 PeerVerdict.UNKNOWN
             // Android/data、Android/obb、Android/media 由各自包名拥有
             "Android" -> PeerVerdict.UNKNOWN
-            // M0 实测 `Primary directory PSP not allowed`：顶层新目录对普通应用一律拒绝。
-            // 只对**走普通写**的模拟器下这个结论；不确定的模拟器返回 UNKNOWN，不替它下判断
-            else -> if (emulatorId in MEDIAPROVIDER_WRITERS) PeerVerdict.DENIED else PeerVerdict.UNKNOWN
+            // 其余主存储子目录（含 PPSSPP 常用的顶层 `PSP` / `ppsspp`）一律 UNKNOWN：
+            // 早先按盒子 116（Android 13，MediaProvider 拒顶层新目录）把它硬判 DENIED，
+            // 但 X40（moto ROM，FUSE 放宽）真机证明 PPSSPP 能在 `/sdcard/ppsspp/PSP`
+            // 写出完整存档。同一路径在不同 ROM 结论相反 → 我们没有资格替模拟器下"写不进"的判断。
+            // 返回 UNKNOWN：不拦用户，界面如实提示"无法确认，先让它自己存一次档"。
+            // 真正的硬护栏不在这里，而在 persistenceOf（Android/data、/cache、私有目录仍拒绝）。
+            else -> PeerVerdict.UNKNOWN
         }
     }
 
@@ -92,11 +98,5 @@ class AndroidPathPolicy(
          * RetroArch 因为在主存储根目录写 `RetroArch/`，必然持有该权限，否则它自己就存不了档。
          */
         val FULL_ACCESS_EMULATORS = setOf("retroarch")
-
-        /**
-         * 走普通写（受 MediaProvider 白名单）的模拟器。PPSSPP 是 M0 实测对象：
-         * `/sdcard/PSP` 建目录成功、写文件被拒（`Primary directory PSP not allowed`）。
-         */
-        val MEDIAPROVIDER_WRITERS = setOf("ppsspp")
     }
 }

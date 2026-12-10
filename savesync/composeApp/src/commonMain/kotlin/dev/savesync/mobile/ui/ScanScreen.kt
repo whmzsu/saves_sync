@@ -157,6 +157,7 @@ fun ScanScreen(
             state = state.custom,
             onType = controller::selectCustomType,
             onPath = controller::setCustomPath,
+            onPick = { scope.launch { controller.pickCustomPath() } },
             onCheck = { scope.launch { controller.checkCustom() } },
             onConfirm = { scope.launch { controller.confirmCustom() } },
             onDismiss = controller::dismissCustom,
@@ -177,6 +178,7 @@ private fun CustomRootDialog(
     state: CustomRootUiState,
     onType: (String) -> Unit,
     onPath: (String) -> Unit,
+    onPick: () -> Unit,
     onCheck: () -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -209,11 +211,17 @@ private fun CustomRootDialog(
                     placeholder = { Text(state.type?.pathHint ?: "/storage/emulated/0/…") },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedButton(onClick = onPick, modifier = Modifier.fillMaxWidth()) {
+                    Text("从文件管理器选择目录")
+                }
                 Text(
-                    "目录要先在文件管理器里建好——应用不会替你创建。",
+                    "也可以手动填完整路径。目录要先在文件管理器里建好——应用不会替你创建。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                state.pickerNote?.let {
+                    Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                }
 
                 when {
                     state.checking -> Row(verticalAlignment = Alignment.CenterVertically) {

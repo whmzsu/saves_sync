@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** 扫描确认页逻辑：默认选择、自动确认、只提交可用项三条。 */
@@ -265,5 +266,49 @@ class ScanControllerTest {
         assertEquals("/storage/emulated/0/MyPSP 不存在", c.state.value.custom.refused)
         assertFalse(c.state.value.custom.canConfirm)
         assertFalse(c.confirmCustom())
+    }
+
+    // ── 系统目录选择器（v1.27）───────────────────────────────────────────────────
+
+    @Test
+    fun `选中目录填入路径且清掉旧探针结论`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customProber = { _, _ -> CustomProbeResult.Probed(candidate("/old"), types.first()) },
+            pickDirectory = { "/storage/emulated/0/ppsspp/PSP" },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomPath("/old")
+        c.checkCustom()
+        assertNotNull(c.state.value.custom.checked, "先跑过探针，确认下面的测试真的清掉了它")
+
+        c.pickCustomPath()
+
+        assertEquals("/storage/emulated/0/ppsspp/PSP", c.state.value.custom.path)
+        assertEquals(null, c.state.value.custom.checked, "换了路径，旧探针结论不能继续亮绿灯")
+        assertNull(c.state.value.custom.pickerNote)
+        assertFalse(c.state.value.custom.canConfirm, "选中后仍要手动点检查，不自动落库")
+    }
+
+    @Test
+    fun `选择器取消或不支持时保留手填路径并给说明`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            pickDirectory = { null },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomPath("/storage/emulated/0/Documents/PSP")
+
+        c.pickCustomPath()
+
+        assertEquals("/storage/emulated/0/Documents/PSP", c.state.value.custom.path, "不能把用户已填的路清掉")
+        assertNotNull(c.state.value.custom.pickerNote)
+        assertTrue(c.state.value.custom.pickerNote!!.contains("手动输入"))
     }
 }

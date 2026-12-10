@@ -24,6 +24,8 @@ data class CustomRootUiState(
     /** 探针结果；null = 还没检查过。 */
     val checked: RootCandidate? = null,
     val refused: String? = null,
+    /** 目录选择器的说明：不支持 / 取消 / 拿不到绝对路径时给用户看，不假装选成功。 */
+    val pickerNote: String? = null,
     val saving: Boolean = false,
 ) {
     val type: CustomRootType? get() = types.firstOrNull { it.adapterId == typeId }
@@ -69,6 +71,14 @@ class ScanController(
     private val customProber: suspend (String, String) -> CustomProbeResult = { _, _ ->
         CustomProbeResult.Refused("这个版本还不支持手动指定目录")
     },
+    /**
+     * 系统调用目录选择器，返回用户选中的**绝对路径**；null = 取消 / 不支持 / 拿不到绝对路径。
+     * 默认 null 端口：老装配处与单测不受影响（按钮会显示"不支持"而不是崩）。
+     *
+     * 用端口而不是直接在 SPI 加方法：`PlatformRuntime` 的签名在 §16.2 冻结，
+     * 而目录选择是 ActivityResult 行为，属于 androidMain 的装配，不该渗进 commonMain。
+     */
+    private val pickDirectory: suspend () -> String? = { null },
 ) {
 
     private val _state = MutableStateFlow(ScanUiState())
@@ -211,7 +221,32 @@ class ScanController(
 
     fun setCustomPath(path: String) {
         val c = _state.value.custom
-        _state.value = _state.value.copy(custom = c.copy(path = path, checked = null, refused = null))
+        _state.value = _state.value.copy(
+            custom = c.copy(path = path, checked = null, refused = null, pickerNote = null),
+        )
+    }
+
+    /**
+     * 调系统目录选择器，把选中的绝对路径填进输入框。
+     *
+     * 选中路径后**清掉旧的探针结论**（和手填路径一样，新路径必须重新检查）；
+     * 返回 null 时保留用户已填的路，只写一句说明——绝不假装选成功了。
+     * 选中后不自动跑探针：SAF 返回的路径可能是 SD 卡 / 云端 provider，仍需用户点「检查」验证。
+     */
+    suspend fun pickCustomPath() {
+        val path = runCatching { pickDirectory() }.getOrNull()
+        val c = _state.value.custom
+        if (path.isNullOrBlank()) {
+            _state.value = _state.value.copy(
+                custom = c.copy(
+                    pickerNote = "没拿到目录（已取消，或这台设备没有可用的目录选择器）——请手动输入完整路径",
+                ),
+            )
+            return
+        }
+        _state.value = _state.value.copy(
+            custom = c.copy(path = path, checked = null, refused = null, pickerNote = null),
+        )
     }
 
     /** 跑探针。**只有跑过探针才允许确认**——手输路径不经检查直接落库，等于把猜疑当事实。 */
