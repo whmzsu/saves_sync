@@ -59,4 +59,20 @@ class SyncOutcomeTest {
         assertFalse(o.isClean)
         assertFalse(o.noRoots, "ran=false 属于'还不能同步'，与'没有目录'不是一回事")
     }
+
+    @Test
+    fun `出错且没扫到任何根时 不能被当成没有目录`() {
+        // 协调器抛异常：ran=true、failed=1、scannedRoots=0。若判成 noRoots，
+        // 结果页会显示"还没有可同步的目录"，把真实错误盖掉。
+        val o = SyncOutcome(ran = true, failed = 1, errorMessage = "boom", scannedRoots = 0)
+        assertFalse(o.noRoots)
+        assertFalse(o.nothingChecked)
+        assertFalse(o.isClean)
+    }
+
+    @Test
+    fun `被保护性拦下且没有根时 也不显示成没有目录`() {
+        val o = SyncOutcome(scannedRoots = 0, blocked = 1, blockedReason = "目录选得太宽")
+        assertFalse(o.noRoots, "两条提示不能抢同一个位置")
+    }
 }

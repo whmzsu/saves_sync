@@ -39,8 +39,15 @@ data class SyncOutcome(
         get() = ran && failed == 0 && blocked == 0 &&
             scannedRoots > 0 && uncheckedRoots >= scannedRoots
 
-    /** 没有已确认的目录，本次什么也做不了。 */
-    val noRoots: Boolean get() = ran && scannedRoots == 0
+    /**
+     * 没有已确认的目录，本次什么也做不了。
+     *
+     * 必须排除"已经出错"的情况：协调器抛异常时也是 `scannedRoots = 0`，
+     * 若不加 `failed`，真实错误会被"还没有可同步的目录"盖住——用户会去重新扫描，
+     * 而不是看错误信息。
+     */
+    val noRoots: Boolean
+        get() = ran && failed == 0 && blocked == 0 && scannedRoots == 0
 
     val isClean: Boolean
         get() = ran && changed == 0 && keptBoth == 0 && pendingDelete == 0 &&
