@@ -13,6 +13,10 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# Python 辅助脚本（g.py）的字节码缓存
+__pycache__/
+*.pyc
+
 # M0 探针用到的第三方二进制（APK 与解包结果），源码与截图保留
 m0-probe/*.apk
 m0-probe/apkx/
