@@ -36,6 +36,10 @@ def main() -> int:
     # Linux / 纯 ASCII 路径：直接调 gradlew，不需要绕
     try:
         root.encode("ascii")
+        if os.name == "nt":
+            # Windows 的 CreateProcess 无法执行无扩展名的 gradlew（那是 bash 脚本），
+            # 会报 [WinError 193] %1 不是有效的 Win32 应用程序；必须走 .bat。
+            return subprocess.call(["cmd", "/c", "gradlew.bat"] + args, cwd=root)
         return subprocess.call([os.path.join(root, "gradlew")] + args, cwd=root)
     except UnicodeEncodeError:
         pass
