@@ -16,10 +16,12 @@ import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
+import dev.savesync.mobile.ui.PeriodicSchedule
 import dev.savesync.mobile.ui.RestoreScreen
 import dev.savesync.mobile.ui.ResultScreen
 import dev.savesync.mobile.ui.ScanScreen
 import dev.savesync.mobile.ui.SyncOutcome
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -37,6 +39,19 @@ fun App(container: AppContainer) {
     var outcome by remember { mutableStateOf<SyncOutcome?>(null) }
     val scope = rememberCoroutineScope()
 
+    // 主页的"现在几点"（v1.23）。
+    //
+    // 节奏带写的是"每 10 分钟检查 · 下次 9 分 59 秒后"——这个"现在"以前只在其它状态变化时
+    // 才重算一次，于是那句话会一直停在"9 分 59 秒后"不动：真机两张相隔 12 分钟的截图逐像素相同。
+    // 倒计时不走，和根本没有倒计时是一回事，所以这里每秒推一次。
+    var now by remember { mutableStateOf(container.nowMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            now = container.nowMillis()
+        }
+    }
+
     suspend fun refresh() {
         home = runCatching { container.loadHome() }
             .getOrElse { HomeData(error = it.message ?: "读取本地状态失败") }
@@ -49,6 +64,37 @@ fun App(container: AppContainer) {
         refresh()
         runCatching { container.revalidateBindings() }
         refresh()
+    }
+
+    // T2 周期检查（v1.23）。
+    //
+    // 之前这里什么都没有：节奏带照着 `periodMinutes` 写着"每 10 分钟检查 · 下次 X 后"，
+    // 而 `coordinator.run(T2_PERIODIC)` 在生产代码里一次都没被调用过——那句文案是假的。
+    // 现在按 `PeriodicSchedule` 算出的时刻 `delay` 到点再跑，节奏带说的第一次是真的。
+    //
+    // 循环用**本地游标** `lastAttempt` 记"上次实际跑的时刻"，不用 `home.lastLocalCheckAt`：
+    // 这一轮若被判定 SKIP（比如刚好被手动同步顶掉），库里那个时间不会变，用它会原地重算成
+    // 5 秒后再跑，变成每 5 秒空转一次。游标只管"别太频繁"，到不到期仍由 `SyncTrigger` 判。
+    LaunchedEffect(home.periodMinutes, home.cloudConfigured, home.autoSyncEnabled) {
+        if (!home.cloudConfigured || !home.autoSyncEnabled) return@LaunchedEffect
+        var lastAttempt = home.lastLocalCheckAt
+        while (true) {
+            val wait = PeriodicSchedule.delayUntilNextCheck(
+                now = container.nowMillis(),
+                lastLocalCheckAt = lastAttempt,
+                periodMinutes = home.periodMinutes,
+            ) ?: return@LaunchedEffect
+            // 周期任务出问题只会表现为"什么也没发生"——一行日志是唯一的现场
+            println("SAVESYNC_T2 wait=${wait}ms last=$lastAttempt period=${home.periodMinutes}")
+            delay(wait)
+            lastAttempt = container.nowMillis()
+            println("SAVESYNC_T2 fire at $lastAttempt")
+            container.runPeriodicCheck()
+            refresh()
+            // 库里记的是"这一轮真正跑完"的时刻，比上面的 firedAt 晚；不跟上它，
+            // 下一轮又会早同样的零点几秒，配合 `elapsed >= period` 就永远判"还没到"
+            home.lastLocalCheckAt?.let { if (it > lastAttempt) lastAttempt = it }
+        }
     }
 
     fun startSync(target: SyncScope, label: String) {
@@ -72,7 +118,7 @@ fun App(container: AppContainer) {
             when (val s = screen) {
                 Screen.Home -> HomeScreen(
                     state = home,
-                    now = container.nowMillis(),
+                    now = now,
                     formatClock = container.formatClock,
                     syncing = syncing,
                     syncingLabel = syncingLabel,

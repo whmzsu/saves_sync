@@ -87,6 +87,12 @@ class SyncCoordinatorTest {
         val rootIds: List<String> = listOf("ppsspp", "retroarch"),
         /** 这些 root 这一轮读不到内容（模拟 SD 卡拔出 / 目录被删）。 */
         val uncheckedIds: Set<String> = emptySet(),
+        /** `uncheckedIds` 的原因；默认按"目录不见了"（会触发降级）。 */
+        val uncheckedCause: UncheckedCause = UncheckedCause.UNREACHABLE,
+        /** 这些 root 库里已降级（模拟上一轮巡检降过 / 用户目录坏掉还没修）。 */
+        val degradedIds: Set<String> = emptySet(),
+        /** 这些 root 目录回来了、恢复探针通过（模拟用户把目录修好了）。 */
+        val recoverableIds: Set<String> = emptySet(),
         val now: Long = 1_700_000_000_000L,
         val lastRemoteCheck: Long? = null,
         val lastLocalCheck: Long? = null,
@@ -100,19 +106,48 @@ class SyncCoordinatorTest {
                 SyncScope.All -> rootIds.map { binding(it) }
                 is SyncScope.Emulator -> rootIds.filter { it == scope.emulatorId }.map { binding(it) }
                 is SyncScope.Game -> emptyList()
+            }.map {
+                if (it.emulatorId in degradedIds) {
+                    it.copy(capability = RootCapability.INVALID, note = "目录不存在或无法访问")
+                } else {
+                    it
+                }
             }
         }
         val scanner = object : LocalScanner {
             override suspend fun scan(binding: RootBinding): LocalScan {
-                val reason = if (binding.emulatorId in uncheckedIds) "目录不存在或无法访问" else null
+                val (reason, cause) = when {
+                    binding.emulatorId in uncheckedIds -> "目录不存在或无法访问" to uncheckedCause
+                    // 已降级且这轮没救回来：FileLocalScanner 也是拿 note 当原因
+                    binding.capability != RootCapability.READ_WRITE ->
+                        (binding.note ?: "目录不可写") to UncheckedCause.NOT_WRITABLE
+                    else -> null to null
+                }
                 return LocalScan(
                     rootKey = binding.rootKey,
                     changed = reason == null && changed,
                     stable = stable,
                     slotCount = if (reason == null) 1 else 0,
                     uncheckedReason = reason,
+                    cause = cause,
                 )
             }
+        }
+        /** 记录协调器让健康端口做了什么——降级/恢复都是"看不见的状态迁移"，只能这样验。 */
+        val degraded = mutableListOf<String>()
+        val recovered = mutableListOf<String>()
+        val rootHealth = object : RootHealthKeeper {
+            override suspend fun markUnreachable(binding: RootBinding, reason: String) {
+                degraded += binding.emulatorId
+            }
+
+            override suspend fun tryRecover(binding: RootBinding): RootBinding? =
+                if (binding.emulatorId in recoverableIds) {
+                    recovered += binding.emulatorId
+                    binding.copy(capability = RootCapability.READ_WRITE, note = null)
+                } else {
+                    null
+                }
         }
         var reconcileCalls = 0
         val reconciler = object : RemoteReconciler {
@@ -133,6 +168,7 @@ class SyncCoordinatorTest {
             clock = clock,
             reboot = FakeReboot(),
             configProvider = { config },
+            rootHealth = rootHealth,
         )
 
         init {
@@ -333,6 +369,62 @@ class SyncCoordinatorTest {
         assertTrue(r.checkedNothing)
         assertEquals(0, f.reconcileCalls)
         assertNull(f.state.rows["ppsspp"]?.lastSuccessAt)
+    }
+
+    // ── v1.23：巡检顺带修目录健康 ────────────────────────────────────────────────
+
+    @Test
+    fun `目录读不到时把库里那行降级`() = runBlocking {
+        val f = Fixture(changed = true, uncheckedIds = setOf("retroarch"))
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(listOf("retroarch"), f.degraded, "读不到的根要就地降级，否则主页会一直给它绿点")
+        assertEquals(emptyList(), f.recovered, "好好的根不该被送进恢复探针")
+    }
+
+    @Test
+    fun `不可写与无适配器不触发降级`() = runBlocking {
+        // 不可写：库里早就是这样，再写一遍是空转
+        val readOnly = Fixture(uncheckedIds = setOf("retroarch"), uncheckedCause = UncheckedCause.NOT_WRITABLE)
+        readOnly.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+        assertEquals(emptyList(), readOnly.degraded, "已降级的根不该被反复写库")
+
+        // 无适配器：配置问题，跟用户的目录没关系
+        val noAdapter = Fixture(uncheckedIds = setOf("retroarch"), uncheckedCause = UncheckedCause.NO_ADAPTER)
+        noAdapter.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+        assertEquals(
+            emptyList(),
+            noAdapter.degraded,
+            "适配器没注册就把用户的存档目录标成坏的——这是最不该犯的错误",
+        )
+    }
+
+    @Test
+    fun `已降级的根目录回来了 本轮直接参与同步`() = runBlocking {
+        val f = Fixture(changed = true, degradedIds = setOf("ppsspp"), recoverableIds = setOf("ppsspp"))
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(listOf("ppsspp"), f.recovered, "目录回来了就该重探，不能等下次重启")
+        assertEquals(0, r.uncheckedRoots, "救回来的根这一轮就是可读的")
+        assertEquals(2, f.reconcileCalls, "恢复的根与本来正常的根都要对账")
+        assertEquals(emptyList(), f.degraded)
+        assertTrue(f.state.rows["ppsspp"]!!.lastSuccessAt != null, "恢复后照常记成功")
+    }
+
+    @Test
+    fun `已降级的根目录还没回来 保持降级且不记成功`() = runBlocking {
+        val f = Fixture(changed = true, degradedIds = setOf("ppsspp"))
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(emptyList(), f.recovered, "恢复探针没通过就保持原样")
+        assertEquals(1, r.uncheckedRoots)
+        assertFalse(r.checkedNothing, "另一个根是好的，这次同步确实跑了")
+        assertNull(f.state.rows["ppsspp"]!!.lastSuccessAt, "没读到的根不许记成功")
+        assertEquals(
+            emptyList(),
+            f.degraded,
+            "已经是降级态，不该每轮都重写一遍库",
+        )
     }
 }
 

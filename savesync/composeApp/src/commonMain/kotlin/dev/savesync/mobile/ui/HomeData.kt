@@ -41,7 +41,15 @@ enum class RowState { SYNCED, PENDING, ERROR, UNKNOWN }
  */
 data class HomeData(
     val cloudConfigured: Boolean = false,
+    /** 上次"测试连接"数到的云端存档数；-1 = 从未数过。 */
     val remoteCount: Int = -1,
+    /**
+     * [remoteCount] 那次测量的时刻（`CloudConfig.connectedAt`）。
+     *
+     * 单看 [remoteCount] 不知道新旧，只有和 `lastFullSuccessAt` 比较才能判断它是否已经过期
+     * （见 [CloudLineText]）。默认 0 = 不知道，按"过期"处理。
+     */
+    val cloudMeasuredAt: Long = 0L,
     val autoSyncEnabled: Boolean = true,
     val periodMinutes: Int = SettingsStore.DEFAULT_PERIOD_MINUTES,
     val rows: List<EmulatorRow> = emptyList(),
@@ -150,6 +158,7 @@ class HomeRepository(
         return HomeData(
             cloudConfigured = config != null,
             remoteCount = config?.remoteCount ?: -1,
+            cloudMeasuredAt = config?.connectedAt ?: 0L,
             autoSyncEnabled = auto,
             periodMinutes = period,
             rows = rows,

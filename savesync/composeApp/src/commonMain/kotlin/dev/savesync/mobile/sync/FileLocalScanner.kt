@@ -39,11 +39,20 @@ class FileLocalScanner(
     override suspend fun scan(binding: RootBinding): LocalScan {
         // 只认可写根：只读根同步进去模拟器也读不到；且 identify 会返回空，
         // 不拦就会被当成"全部删除"
-        if (binding.capability != RootCapability.READ_WRITE) return unchecked(binding, "目录不可写")
-        // 根目录本身不可达（权限被回收 / SD 卡拔出）→ 不做任何判定
-        if (fs.kind(binding.path) != EntryKind.DIRECTORY) return unchecked(binding, "目录不存在或无法访问")
+        if (binding.capability != RootCapability.READ_WRITE) {
+            // 用库里存的原因而不是笼统的"不可写"：降级是我们自己写的
+            // （`RootHealthKeeper.markUnreachable`），note 里是"目录不存在或无法访问"这种
+            // 用户看得懂的原话。换成"不可写"等于把最有用的信息抹掉。
+            return unchecked(binding, binding.note ?: "目录不可写", UncheckedCause.NOT_WRITABLE)
+        }
+        // 根目录本身不可达（权限被回收 / SD 卡拔出 / 被换成同名文件）→ 不做任何判定
+        val kind = fs.kind(binding.path)
+        if (kind != EntryKind.DIRECTORY) {
+            return unchecked(binding, unreachableReason(binding, kind), UncheckedCause.UNREACHABLE)
+        }
 
-        val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return unchecked(binding, "没有对应的模拟器适配器")
+        val adapter = adapters.byEmulatorId(binding.emulatorId)
+            ?: return unchecked(binding, "没有对应的模拟器适配器", UncheckedCause.NO_ADAPTER)
 
         val now = clock.nowMillis()
         val slots = adapter.identify(binding)
@@ -83,12 +92,36 @@ class FileLocalScanner(
     }
 
     /**
+     * "目录打不开"要说清是哪种打不开。
+     *
+     * 这条原因会原样显示在主页横幅与行内红字上——写笼统的"目录不存在或无法访问"，
+     * 用户看到的是"我明明有这个目录啊"，于是去查云盘、查网络，唯独不会想到
+     * 它已经被换成了一个同名文件。`fs.kind` 已经给了答案，没有理由不说。
+     */
+    private fun unreachableReason(binding: RootBinding, kind: EntryKind): String {
+        val path = binding.path
+        return when (kind) {
+            EntryKind.FILE -> "$path 是一个文件，不是目录"
+            EntryKind.MISSING -> "$path 不存在（被删、改名，或存储卡没插）"
+            EntryKind.UNREADABLE -> "$path 存在但读不到（权限被收回）"
+            EntryKind.DIRECTORY -> "目录不存在或无法访问" // 不会走到，保底
+        }
+    }
+
+    /**
      * 没读到内容：`changed = false` 但带原因。
      *
      * 绝不返回"无变化且一切正常"——那会让上层把它当成一次成功的检查。
      */
-    private fun unchecked(binding: RootBinding, reason: String) =
-        LocalScan(binding.rootKey, changed = false, stable = true, slotCount = 0, uncheckedReason = reason)
+    private fun unchecked(binding: RootBinding, reason: String, cause: UncheckedCause) =
+        LocalScan(
+            binding.rootKey,
+            changed = false,
+            stable = true,
+            slotCount = 0,
+            uncheckedReason = reason,
+            cause = cause,
+        )
 
     /** 便宜路径：三项元数据都对得上就复用快照 checksum，否则真读一遍。 */
     private fun checksumOf(slot: SaveSlot, prior: LocalSnapshotRecord?): String? {

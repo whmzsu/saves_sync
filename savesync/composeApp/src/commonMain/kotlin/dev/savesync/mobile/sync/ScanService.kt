@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 
 /** 一个候选根的"证据"：让用户能判断"0 个存档"到底是没玩过还是探错了目录（UI §4.2）。 */
@@ -116,7 +117,7 @@ class ScanService(
     private val writer: RootBindingWriter,
     private val fs: FileOps,
     private val clock: Clock,
-) {
+) : RootHealthKeeper {
 
     suspend fun scan(): ScanReport {
         val activeKeys = runCatching { store.activeAll() }
@@ -175,6 +176,7 @@ class ScanService(
      * 目录恢复可用后，下一次重验会把它拉回 `READ_WRITE`——自愈，不需要用户重扫。
      */
     suspend fun revalidate(binding: RootBinding): RootBinding {
+        val wasUsable = binding.capability == RootCapability.READ_WRITE
         val v = validator.validate(binding.path, binding.emulatorId)
         val probe = binding.copy(
             // 不可用时保留原 path 定位：canonical 解析失败时 v.canonicalPath 未必等于库里那行
@@ -182,7 +184,10 @@ class ScanService(
             capability = v.capability,
             validatedAt = if (v.usable) clock.nowMillis() else null,
             validatedUptime = if (v.usable) clock.uptimeMillis() else null,
-            note = v.message ?: v.warning ?: binding.note,
+            // v1.23：原本就健康的根，note 是适配器给的长期提示（"没有骨架，请确认"），要留着；
+            // 原本降级的根，note 就是失败原因本身——探针通过了它就不成立，必须清掉，
+            // 否则主页会一边显示"已同步"一边挂着"目录不存在或无法访问"。
+            note = v.message ?: v.warning ?: binding.note.takeIf { wasUsable },
         )
         if (v.usable) writer.activate(probe) else writer.updateProbe(probe)
         return probe
@@ -218,6 +223,52 @@ class ScanService(
             }
         }
         return RevalidateReport(checked = checked, degraded = degraded, checkedAt = clock.nowMillis())
+    }
+
+    // ── RootHealthKeeper（v1.23 巡检顺带修目录健康）─────────────────────────────
+
+    /**
+     * 巡检发现目录打不开 → 就地降级。
+     *
+     * **不写探针文件**：调用方给出的依据是 `fs.kind()`（纯 stat），已经足够判定不可达；
+     * 再写探针既无意义（写不进去）又会在每次巡检时动用户存储。
+     * `capability` 一降，`FileLocalScanner` 首行就会放过它，同步真的会跳过；
+     * 主页 `brokenRows` 也立刻能看到——不用等下次重启。
+     */
+    override suspend fun markUnreachable(binding: RootBinding, reason: String) {
+        // 已经是不可写/不可用的行不用再写：每轮巡检都调，避免同一事实反复落库
+        if (binding.capability != RootCapability.READ_WRITE) return
+        writer.updateProbe(
+            binding.copy(
+                capability = RootCapability.INVALID,
+                // 明确清掉"上次验证通过"的时间：它现在不可用，留着会让 UI 误判新鲜度
+                validatedAt = null,
+                validatedUptime = null,
+                note = reason,
+            ),
+        )
+    }
+
+    /**
+     * 已降级的根：目录回来了就重跑完整探针。
+     *
+     * 两道前置判断，都是必需的：
+     * - `capability == READ_WRITE/READ_ONLY` 直接返回 null：这两种说明**上一轮探针刚跑过**，
+     *   结论没变就不可能变，每轮再探一次只是白写文件（周期检查接上后是每 10 分钟一次）。
+     *   权限真的变了会由启动重验或用户重扫覆盖。
+     * - `fs.kind != DIRECTORY` 直接返回 null：**安全底线**。`RootValidator` 第 1 步对
+     *   "父目录存在、自己没有"的路径会 `mkdirs` 替用户创建；恢复探针绝不能顺手造出
+     *   用户删掉的目录——那会让下一轮巡检把空目录当成"存档全没了"。
+     */
+    override suspend fun tryRecover(binding: RootBinding): RootBinding? {
+        if (binding.capability != RootCapability.INVALID &&
+            binding.capability != RootCapability.UNKNOWN
+        ) {
+            return null
+        }
+        if (fs.kind(binding.path) != EntryKind.DIRECTORY) return null
+        val after = revalidate(binding)
+        return after.takeIf { it.capability == RootCapability.READ_WRITE }
     }
 
     // ── 内部 ────────────────────────────────────────────────────────────────────

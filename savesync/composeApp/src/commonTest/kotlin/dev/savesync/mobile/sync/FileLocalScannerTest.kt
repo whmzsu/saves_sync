@@ -76,6 +76,20 @@ class FileLocalScannerTest {
         assertEquals(0, r.slotCount)
         assertTrue(r.unchecked, "只读根等于没检查，不能混进'无变化'")
         assertEquals("目录不可写", r.uncheckedReason)
+        assertEquals(UncheckedCause.NOT_WRITABLE, r.cause, "不可写不是'目录不见了'，不许触发降级")
+    }
+
+    @Test
+    fun `已降级的根 回放库里存的原因而不是笼统写成不可写`() = runBlocking {
+        val f = fixture()
+        val degraded = b.copy(capability = RootCapability.INVALID, note = "目录不存在或无法访问")
+        val r = f.scanner().scan(degraded)
+        assertEquals(
+            "目录不存在或无法访问",
+            r.uncheckedReason,
+            "降级是我们自己写的，note 里有用户看得懂的原话，不能被'不可写'盖掉",
+        )
+        assertEquals(UncheckedCause.NOT_WRITABLE, r.cause)
     }
 
     @Test
@@ -89,7 +103,23 @@ class FileLocalScannerTest {
         val r = f.scanner().scan(gone)
         assertFalse(r.changed, "根不可达绝不能判成删除——这是第一个毁档路径")
         assertTrue(r.unchecked)
-        assertEquals("目录不存在或无法访问", r.uncheckedReason)
+        assertEquals("$root/GONE 不存在（被删、改名，或存储卡没插）", r.uncheckedReason)
+        assertEquals(UncheckedCause.UNREACHABLE, r.cause, "这一类才该把库里那行降级")
+    }
+
+    @Test
+    fun `根被换成同名文件 原因要说出这一点`() = runBlocking {
+        val f = fixture()
+        // 真机上最常见的一种坏法：目录被删掉，同名的空文件被建出来（v1.23 实测现场）
+        f.fs.files[root] = "broken".encodeToByteArray()
+        val r = f.scanner().scan(b)
+        assertTrue(r.unchecked)
+        assertEquals(UncheckedCause.UNREACHABLE, r.cause)
+        assertEquals(
+            "$root 是一个文件，不是目录",
+            r.uncheckedReason,
+            "笼统写'无法访问'，用户看着目录就在那儿，只会去查云盘和网络",
+        )
     }
 
     @Test
@@ -100,6 +130,11 @@ class FileLocalScannerTest {
         assertFalse(r.changed)
         assertTrue(r.unchecked)
         assertEquals("没有对应的模拟器适配器", r.uncheckedReason)
+        assertEquals(
+            UncheckedCause.NO_ADAPTER,
+            r.cause,
+            "适配器没注册是配置问题，绝不能因此把用户的存档目录标记成坏的",
+        )
     }
 
     @Test

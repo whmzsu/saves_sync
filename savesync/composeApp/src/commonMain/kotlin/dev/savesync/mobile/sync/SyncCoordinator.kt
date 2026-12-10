@@ -1,6 +1,7 @@
 package dev.savesync.mobile.sync
 
 import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.SyncConfig
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.domain.TriggerSource
@@ -30,6 +31,13 @@ class SyncCoordinator(
     private val configProvider: () -> SyncConfig,
     /** T3 双条件的平台侧判定（Activity STOP + checksum 稳定），默认未就绪。 */
     private val sessionEndReady: () -> Boolean = { false },
+    /**
+     * 巡检顺带修目录健康（v1.23）。默认 null = 不修（纯引擎，单测与自检不必造这个端口）。
+     *
+     * 不加这个端口的话，运行期目录坏掉要等下次**重启**才会被启动重验发现：
+     * `root_binding` 仍是 `READ_WRITE`，主页给一个读不到的目录显示"已同步"绿点。
+     */
+    private val rootHealth: RootHealthKeeper? = null,
 ) {
 
     data class RunResult(
@@ -188,12 +196,21 @@ class SyncCoordinator(
         /** 真正读到内容的根——落状态时只认这批，没检查过的不许替它记账。 */
         val checked = ArrayList<RootBinding>(roots.size)
 
-        for (binding in roots) {
+        for (original in roots) {
             // 手动请求在队列里 → 自动源在 root 边界让位（不打断单次写盘）
             val manualPending = mutex.withLock { queue.any { it.source.isManual && !it.deferred.isCompleted } }
             if (!source.isManual && manualPending && scanned > 0) {
                 stateStore.markSkipped(clock.nowMillis())
                 return RunResult(source, scope, decision, scanned, changed, remoteChecked, note = "preempted-by-manual")
+            }
+
+            // 已降级的根：目录若回来了，本轮就重跑完整探针把它救回来（v1.23）。
+            // 不这么做只能等下次重启——`FileLocalScanner` 首行按 capability 早退，
+            // 库里的 INVALID 永远不会自己变回 READ_WRITE。
+            val binding = if (original.capability == RootCapability.READ_WRITE) {
+                original
+            } else {
+                rootHealth?.let { runCatching { it.tryRecover(original) }.getOrNull() } ?: original
             }
 
             val scan = localScanner.scan(binding)
@@ -208,6 +225,12 @@ class SyncCoordinator(
             if (scan.unchecked) {
                 uncheckedRoots++
                 if (uncheckedReason == null) uncheckedReason = scan.uncheckedReason
+                // 只有"目录真的不见了"才降级：不可写说明库里早就降过，无适配器是配置问题。
+                // 降级 = 只写 capability 一列（`updateProbe`），不写探针文件，所以每轮都能做。
+                if (scan.cause == UncheckedCause.UNREACHABLE) {
+                    val why = scan.uncheckedReason ?: "目录不存在或无法访问"
+                    runCatching { rootHealth?.markUnreachable(binding, why) }
+                }
                 continue
             }
             checked += binding

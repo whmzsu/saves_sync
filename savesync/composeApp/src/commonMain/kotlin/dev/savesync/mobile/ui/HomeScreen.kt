@@ -211,11 +211,14 @@ private fun CloudLine(state: HomeData, onConnect: () -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = if (state.cloudConfigured) {
-                if (state.remoteCount >= 0) "已连接 · 云端 ${state.remoteCount} 个存档" else "已连接"
-            } else {
-                "尚未连接云盘"
-            },
+            // 云端存档数是"上次测试连接"时的旧测量，同步过之后就不成立了——
+            // 具体口径见 CloudLineText，不要在这里就地拼字符串
+            text = CloudLineText.of(
+                configured = state.cloudConfigured,
+                remoteCount = state.remoteCount,
+                measuredAt = state.cloudMeasuredAt,
+                lastFullSuccessAt = state.lastFullSuccessAt,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),

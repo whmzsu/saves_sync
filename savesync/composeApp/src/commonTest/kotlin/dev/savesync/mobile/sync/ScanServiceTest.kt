@@ -314,6 +314,140 @@ class ScanServiceTest {
             "好根不能被顺手降级",
         )
     }
+
+    // ── v1.23：巡检顺带修目录健康 ────────────────────────────────────────────────
+
+    @Test
+    fun `markUnreachable 就地降级 不改 state`() = runBlocking<Unit> {
+        val fs = fsWith(root)
+        val store = MemoryBindingStore()
+        store.activate(binding("ppsspp", path = root))
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), store = store)
+        val before = store.activeAll().single()
+
+        svc.markUnreachable(before, "目录不存在或无法访问")
+
+        val after = store.activeAll().single()
+        assertEquals(RootCapability.INVALID, after.capability, "降级后引擎才会跳过它")
+        assertEquals("目录不存在或无法访问", after.note, "原因要原样留着给主页显示")
+        assertNull(after.validatedAt, "不可用就不该再有'上次验证通过'的时间")
+        assertEquals(BindingState.ACTIVE, after.state, "降级不删行——用户要能看到它坏了")
+    }
+
+    @Test
+    fun `markUnreachable 对已降级的行不重复写`() = runBlocking<Unit> {
+        val fs = fsWith(root)
+        val store = MemoryBindingStore()
+        store.activate(binding("ppsspp", path = root, capability = RootCapability.INVALID))
+        val (svc, _, clock) = service(fs, FakeScanAdapter("ppsspp", emptyList()), store = store)
+        val before = store.activeAll().single()
+
+        svc.markUnreachable(before, "又调了一次")
+
+        // 早退是按 capability 判的：行早就不是 READ_WRITE，这次调用什么都不该做
+        assertEquals(before, store.activeAll().single(), "已降级的行不该被重写一遍")
+    }
+
+    @Test
+    fun `目录不存在时恢复探针不创建目录`() = runBlocking<Unit> {
+        // RootValidator 第 1 步对"父目录在、自己没有"会 mkdirs——恢复探针绝不能顺手造出来
+        val fs = fsWith("/storage/emulated/0/Documents") // 父在、目标不在
+        val store = MemoryBindingStore()
+        val gone = binding("ppsspp", path = root, capability = RootCapability.INVALID)
+        store.activate(gone)
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), store = store)
+
+        val r = svc.tryRecover(store.activeAll().single())
+
+        assertNull(r, "目录不在就没什么可恢复的")
+        assertEquals(
+            dev.savesync.mobile.fs.EntryKind.MISSING,
+            fs.kind(root),
+            "绝不能替用户把删掉的目录建回来——空目录下一轮会被当成'存档全没了'",
+        )
+        assertEquals(RootCapability.INVALID, store.activeAll().single().capability, "探针没跑，状态不变")
+    }
+
+    @Test
+    fun `目录回来了恢复探针把它升回可写`() = runBlocking<Unit> {
+        val fs = fsWith(root)
+        val store = MemoryBindingStore()
+        store.activate(binding("ppsspp", path = root, capability = RootCapability.INVALID))
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), store = store)
+
+        val r = svc.tryRecover(store.activeAll().single())
+
+        assertNotNull(r, "探针通过就该返回恢复后的绑定")
+        assertEquals(RootCapability.READ_WRITE, r.capability)
+        assertEquals(
+            RootCapability.READ_WRITE,
+            store.activeAll().single().capability,
+            "恢复要落库，否则下一轮巡检还是跳过它",
+        )
+    }
+
+    @Test
+    fun `目录在但仍不可写 恢复探针返回空`() = runBlocking<Unit> {        val backing = fsWith(root)
+        // 只读挂载：看得见、读得到，就是写不进去
+        val readOnly = ReadOnlyFs(backing)
+        val store = MemoryBindingStore()
+        store.activate(binding("ppsspp", path = root, capability = RootCapability.INVALID))
+        val svc = ScanService(
+            adapters = FakeRegistry(listOf(FakeScanAdapter("ppsspp", emptyList()))),
+            validator = RootValidator(readOnly, FakePolicy()),
+            store = store,
+            writer = store,
+            fs = readOnly,
+            clock = FakeClock(),
+        )
+
+        val r = svc.tryRecover(store.activeAll().single())
+
+        assertNull(r, "只是'看得见'不算恢复，写不进去照样不能用")
+        assertEquals(
+            RootCapability.READ_ONLY,
+            store.activeAll().single().capability,
+            "结论要落库——否则下一轮又跑一遍探针，白写",
+        )
+    }
+
+    @Test
+    fun `恢复后清掉旧失败原因 但不误删适配器的长期提示`() = runBlocking<Unit> {
+        val fs = fsWith(root, rootB)
+        val store = MemoryBindingStore()
+        // 降级过的根：note 就是失败原因，恢复了它就不成立
+        store.activate(binding("ppsspp", path = root, capability = RootCapability.INVALID))
+        // 一直健康的根：note 是适配器给的长期提示，不许抹掉
+        store.activate(
+            binding("retroarch", rootKey = "saves", path = rootB).copy(
+                note = "目录存在，但没有骨架可验证它确实是 RetroArch 的存档目录，请确认",
+            ),
+        )
+        val (svc, _, _) = service(fs, FakeScanAdapter("ppsspp", emptyList()), store = store)
+
+        val recovered = svc.tryRecover(store.activeAll().first { it.emulatorId == "ppsspp" })
+        assertNotNull(recovered)
+        assertNull(recovered.note, "探针都通过了，'目录不存在或无法访问'就不能再挂着")
+
+        val healthy = store.activeAll().first { it.emulatorId == "retroarch" }
+        val revalidated = svc.revalidate(healthy)
+        assertEquals(
+            "目录存在，但没有骨架可验证它确实是 RetroArch 的存档目录，请确认",
+            revalidated.note,
+            "适配器的长期提示不是失败原因，重验不该顺手删掉",
+        )
+    }
+}
+
+/** 只读挂载的假文件系统：其余都转发给 [inner]，只把写操作判失败。 */
+private class ReadOnlyFs(private val inner: MemoryFs) : dev.savesync.mobile.fs.FileOps {
+    override fun canonical(path: String) = inner.canonical(path)
+    override fun kind(path: String) = inner.kind(path)
+    override fun list(path: String) = inner.list(path)
+    override fun readBytes(path: String) = inner.readBytes(path)
+    override fun mkdirs(path: String) = inner.mkdirs(path)
+    override fun writeBytes(path: String, bytes: ByteArray) = false
+    override fun delete(path: String) = false
 }
 
 // ── 夹具 ──────────────────────────────────────────────────────────────────────

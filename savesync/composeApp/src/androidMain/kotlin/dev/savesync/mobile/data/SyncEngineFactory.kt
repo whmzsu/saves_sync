@@ -62,7 +62,11 @@ class SyncEngineFactory(
         WebDavBackend(http, it, deviceId, fs) { clock.nowMillis() }
     }
 
-    fun create(configProvider: () -> dev.savesync.mobile.domain.SyncConfig): SyncCoordinator? {
+    fun create(
+        configProvider: () -> dev.savesync.mobile.domain.SyncConfig,
+        /** 巡检顺带修目录健康（v1.23）：由 `ScanService` 提供，不传则不同步期维护。 */
+        rootHealth: dev.savesync.mobile.sync.RootHealthKeeper? = null,
+    ): SyncCoordinator? {
         val b = backend ?: return null
         val reconciler = DavRemoteReconciler(
             adapters = registry,
@@ -84,6 +88,7 @@ class SyncEngineFactory(
             clock = clock,
             reboot = reboot,
             configProvider = configProvider,
+            rootHealth = rootHealth,
         )
     }
 

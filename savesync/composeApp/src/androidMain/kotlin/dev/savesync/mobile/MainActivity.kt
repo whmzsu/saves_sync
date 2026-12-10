@@ -190,7 +190,22 @@ class MainActivity : ComponentActivity() {
                 )
             },
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },
-            runSync = { scope -> runManualSync(database, http, configStore, credentials, settingsStore, scope) },
+            runSync = { scope -> runSyncWith(
+                TriggerSource.T4A_MANUAL_ALL.takeIf { scope == SyncScope.All } ?: TriggerSource.T4B_MANUAL_SINGLE,
+                scope, database, http, configStore, credentials, settingsStore, scanService,
+            ) },
+            // T2 周期检查：与手动同一个引擎，只是源不同（不跳结果页、不打转圈）
+            runPeriodicCheck = {
+                // 失败必须留痕：周期任务静默失败等于"这个功能从来没存在过"，
+                // 而主页还在按 periodMinutes 承诺"每 N 分钟检查一次"
+                runCatching {
+                    runSyncWith(
+                        TriggerSource.T2_PERIODIC, SyncScope.All,
+                        database, http, configStore, credentials, settingsStore, scanService,
+                    )
+                }.onFailure { println("SAVESYNC_T2 failed: $it") }
+                Unit
+            },
             newRestoreController = {
                 RestoreController(
                     planner = {
@@ -224,13 +239,24 @@ class MainActivity : ComponentActivity() {
      * 每次都新建 [SyncEngineFactory]：它要求构造时就拿到 `DavConfig`（含密码），
      * 而密码在 Keystore 里只能 suspend 读。同步是低频操作，不为此把工厂改成可变状态。
      */
-    private suspend fun runManualSync(
+    /**
+     * 跑一次同步（T2 周期 / T4 手动共用）。
+     *
+     * 每次都新建 [SyncEngineFactory]：它要求构造时就拿到 `DavConfig`（含密码），
+     * 而密码在 Keystore 里只能 suspend 读。同步是低频操作，不为此把工厂改成可变状态。
+     *
+     * [source] 由调用方给：调度判定（周期是否到期、AUTO_OFF 是否放行传输）全在
+     * `SyncTrigger` 里按源区分，这里绝不能"猜"一个源。
+     */
+    private suspend fun runSyncWith(
+        source: TriggerSource,
+        scope: SyncScope,
         database: SaveSyncDb,
         http: HttpClient,
         configStore: SqlDelightCloudConfigStore,
         credentials: AndroidCredentialStore,
         settingsStore: SqlDelightSettingsStore,
-        scope: SyncScope,
+        scanService: ScanService,
     ): SyncOutcome {
         val cfg = configStore.load()
         val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)
@@ -239,10 +265,11 @@ class MainActivity : ComponentActivity() {
 
         val factory = SyncEngineFactory(this, database, http, DavConfig(cfg.baseUrl, cfg.username, password))
         val config = settingsStore.syncConfig(factory.deviceId())
-        val coordinator = factory.create { config }
+        // 巡检顺带修目录健康（v1.23）：坏掉的根就地降级、回来的根重探恢复。
+        // 复用同一个 scanService，探针写法（`activate` vs `updateProbe`）只有一处实现。
+        val coordinator = factory.create({ config }, rootHealth = scanService)
             ?: return SyncOutcome(ran = false, note = "请先连接云盘")
 
-        val source = if (scope == SyncScope.All) TriggerSource.T4A_MANUAL_ALL else TriggerSource.T4B_MANUAL_SINGLE
         return toOutcome(coordinator.run(source, scope))
     }
 

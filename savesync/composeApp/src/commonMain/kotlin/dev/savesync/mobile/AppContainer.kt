@@ -42,6 +42,14 @@ class AppContainer(
     val setAutoSync: suspend (Boolean) -> Unit = {},
     /** 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。 */
     val runSync: suspend (SyncScope) -> SyncOutcome = { SyncOutcome(ran = false, note = "尚未连接云盘") },
+    /**
+     * T2 周期检查（v1.23）。
+     *
+     * 与 [runSync] 分开是因为语义不同：周期检查**不跳结果页、不设 `syncing` 转圈**——
+     * 它在用户看主页时悄悄跑，结果只通过节奏带与行状态体现（A 路线"自动知情"）。
+     * 由 [dev.savesync.mobile.ui.PeriodicSchedule] 算出的时刻驱动。
+     */
+    val runPeriodicCheck: suspend () -> Unit = {},
     /** 换机恢复页：每次进入新建（云端清单是一次性的快照）。 */
     val newRestoreController: () -> RestoreController = {
         RestoreController(
