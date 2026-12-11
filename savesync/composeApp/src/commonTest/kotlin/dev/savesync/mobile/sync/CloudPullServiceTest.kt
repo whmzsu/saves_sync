@@ -76,8 +76,12 @@ class CloudPullServiceTest {
         bind: Boolean = true,
         capability: RootCapability = RootCapability.READ_WRITE,
         refs: List<RemoteSlotRef> = emptyList(),
+        /** 需要在建 corpus 之前先往盘上放东西（比如"本地已有多余文件"）时传进来。 */
+        memoryFs: MemoryFs? = null,
     ): Kit {
-        val fs = MemoryFs().mkdir(rootPath).mkdir(tempDir)
+        val fs = memoryFs ?: MemoryFs().mkdir(rootPath).mkdir(tempDir)
+        fs.mkdir(rootPath)
+        fs.mkdir(tempDir)
         val backend = FakeDavBackend(fs)
         val enumerator = FakeEnumerator(refs)
         val bindings = MemoryBindingStore()
@@ -593,5 +597,173 @@ class CloudPullServiceTest {
         assertEquals(1, outcome.failed)
         assertTrue(outcome.errors.single().contains("消失"), outcome.errors.single())
         assertEquals(0, outcome.downloaded)
+    }
+
+    // ── 写回后的核对（v1.54）────────────────────────────────────────────────────
+
+    private fun seedDir(k: Kit, members: Map<String, ByteArray>, uploadedAt: Long = 1_000L) {
+        k.backend.seedDirectory("psp:ULJM05440", "SAVEDATA/ULJM05440", members, uploadedAt = uploadedAt)
+    }
+
+    private val slotDir = "SAVEDATA/ULJM05440"
+    private val members = mapOf("DATA.BIN" to "D".encodeToByteArray(), "PARAM.SFO" to "P".encodeToByteArray())
+
+    @Test
+    fun `pull 本地多出文件时仍算恢复成功 不冤枉云端版本`() = runTest {
+        // 真机上实测到的假失败：本地槽位多一个 JUNK.TXT → 写回后拿"整个目录"的聚合值
+        // 与云端版本比 → 必然不等 → 报"这一版可能在上传时损坏"，而本地其实已经写好了。
+        // writeBack 是 merge 语义（多余文件保留是设计），所以判据只能是"云端那版的文件都在、都对上"
+        val fs = MemoryFs()
+        fs.write("$rootPath/$slotDir/JUNK.TXT", "junk".encodeToByteArray())
+        val k = kit(
+            refs = listOf(RemoteSlotRef("psp:ULJM05440", slotDir, SlotKind.DIRECTORY)),
+            memoryFs = fs,
+        )
+        seedDir(k, members)
+
+        val plan = k.service.plan().getOrThrow()
+        val item = plan.items.single()
+        assertEquals(LocalPresence.DIFFERENT, item.local, "多出文件 = 与云端不同，默认不勾")
+        val outcome = k.service.pull(plan, setOf(item.defaultVersionKey!!))
+
+        assertEquals(0, outcome.failed, outcome.errors.joinToString())
+        assertEquals(1, outcome.downloaded)
+        assertEquals("D", k.fs.readBytes("$rootPath/$slotDir/DATA.BIN")?.decodeToString())
+        assertEquals("P", k.fs.readBytes("$rootPath/$slotDir/PARAM.SFO")?.decodeToString())
+        assertEquals("junk", k.fs.readBytes("$rootPath/$slotDir/JUNK.TXT")?.decodeToString(), "多余文件不能被删")
+    }
+
+    @Test
+    fun `pull 多余文件时 base 记云端那一版的校验值`() = runTest {
+        // base 若记本地聚合值（含多余文件），下一轮三向合并会判成"本地没变、云端变了"
+        // → 同一个版本反复下载。记云端值则判成"本地有额外改动"→ 上传一次即收敛
+        val fs = MemoryFs()
+        fs.write("$rootPath/$slotDir/JUNK.TXT", "junk".encodeToByteArray())
+        val k = kit(
+            refs = listOf(RemoteSlotRef("psp:ULJM05440", slotDir, SlotKind.DIRECTORY)),
+            memoryFs = fs,
+        )
+        seedDir(k, members)
+        val remoteShort = dev.savesync.mobile.fs.SlotHasher
+            .aggregate(members.entries.map { it.key to it.value }).take(8)
+
+        val plan = k.service.plan().getOrThrow()
+        k.service.pull(plan, setOf(plan.items.single().defaultVersionKey!!))
+
+        val base = assertNotNull(k.versions.latest("psp:ULJM05440", slotDir))
+        assertEquals(remoteShort, base.checksum, "base 必须是云端那一版的 checksum，不是本地聚合值")
+        val snap = assertNotNull(k.snapshots.bySlot("psp:ULJM05440", slotDir))
+        assertFalse(
+            snap.checksum.take(8).equals(remoteShort, ignoreCase = true),
+            "本地含多余文件，快照的聚合值本来就不该等于云端版本",
+        )
+    }
+
+    @Test
+    fun `pull 写回后内容被改则失败 且文案指向本地`() = runTest {
+        // 临时区在写回前已经校验过，此刻不符只能是本地写入的问题。
+        // 旧文案"这一版可能在上传时损坏"把用户引向云端，查半天什么也查不到
+        val fs = MemoryFs()
+        val k = kit(
+            refs = listOf(RemoteSlotRef("psp:ULJM05440", slotDir, SlotKind.DIRECTORY)),
+            adapters = listOf(TamperingAdapter(fs)),
+            memoryFs = fs,
+        )
+        seedDir(k, members)
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, setOf(plan.items.single().defaultVersionKey!!))
+
+        assertEquals(1, outcome.failed)
+        assertEquals(0, outcome.downloaded)
+        val msg = outcome.errors.single()
+        assertTrue(msg.contains("写回后内容不符"), msg)
+        assertTrue(msg.contains("写入本地"), msg)
+        assertFalse(msg.contains("上传时损坏"), "不能把本地写入问题说成云端版本坏了：$msg")
+        assertNull(k.versions.latest("psp:ULJM05440", slotDir), "写回失败不能记 base")
+    }
+
+    @Test
+    fun `pull 成功后临时目录不残留`() = runTest {
+        // 改前每次恢复在私有缓存里留一整套副本，成功也留（实测 31 个目录 / 494MB），
+        // 用户既看不见也删不掉
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", slotDir, SlotKind.DIRECTORY)))
+        seedDir(k, members)
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, setOf(plan.items.single().defaultVersionKey!!))
+
+        assertEquals(0, outcome.failed, outcome.errors.joinToString())
+        assertTrue(k.fs.list(tempDir).orEmpty().isEmpty(), "恢复完的临时副本必须删掉")
+    }
+
+    @Test
+    fun `pull 校验失败也不留临时副本`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", slotDir, SlotKind.DIRECTORY)))
+        val aggregate = dev.savesync.mobile.fs.SlotHasher.aggregate(members.entries.map { it.key to it.value })
+        k.backend.remote["psp:ULJM05440\n$slotDir"] = mutableListOf(
+            FakeDavBackend.Stored(
+                versionKey = "v20260101T000000Z-other-abcd1234",
+                // 名字里的 checksum 与内容不符：下载完成后必然校验失败
+                checksumFull = "deadbeef" + aggregate.drop(8),
+                uploadedAt = 1_000L,
+                deviceId = "other",
+                bytes = ByteArray(0),
+                isDir = true,
+                members = members,
+            )
+        )
+        val plan = k.service.plan().getOrThrow()
+
+        val outcome = k.service.pull(plan, plan.defaultSelection)
+
+        assertEquals(1, outcome.failed)
+        assertTrue(k.fs.list(tempDir).orEmpty().isEmpty(), "失败路径同样要清掉临时副本")
+    }
+
+    @Test
+    fun `plan 清掉超龄的临时残留 但不动刚建的`() = runTest {
+        // 进程被杀时 finally 不执行：只剩"下次进恢复页时扫一遍"这一个回收机会
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", slotDir, SlotKind.DIRECTORY)))
+        seedDir(k, members)
+        val now = k.clock.nowMillis()
+        k.fs.mkdirs("$tempDir/pull-${now - 2 * dev.savesync.mobile.fs.TempWorkspace.STALE_AFTER_MS}-0")
+        k.fs.write("$tempDir/pull-${now - 2 * dev.savesync.mobile.fs.TempWorkspace.STALE_AFTER_MS}-0/DATA.BIN", byteArrayOf(1))
+        val fresh = "$tempDir/pull-${now - 1_000}-0"
+        k.fs.mkdirs(fresh)
+
+        k.service.plan().getOrThrow()
+
+        assertTrue(
+            k.fs.kind("$tempDir/pull-${now - 2 * dev.savesync.mobile.fs.TempWorkspace.STALE_AFTER_MS}-0") ==
+                dev.savesync.mobile.fs.EntryKind.MISSING,
+            "上次被杀留下的老目录要清掉",
+        )
+        assertEquals(dev.savesync.mobile.fs.EntryKind.DIRECTORY, k.fs.kind(fresh), "正在用的工作区不能删")
+    }
+
+    /** 写回时"手抖改了内容"的适配器：只用于验证写回后的核对真的会抓。 */
+    private class TamperingAdapter(private val fs: MemoryFs) : EmulatorAdapter {
+        override val id = "ppsspp"
+        override val packageNames = listOf("fake.ppsspp")
+        override suspend fun discover() = emptyList<EmulatorInstance>()
+        override suspend fun locate(instance: EmulatorInstance) = emptyList<RootBinding>()
+        override suspend fun identify(binding: RootBinding) = emptyList<SaveSlot>()
+
+        override suspend fun writeBack(slot: SaveSlot, source: ResourceRef): Result<Unit> {
+            val from = (source as? ResourceRef.FsPath)?.path
+                ?: return Result.failure(IllegalArgumentException("bad source"))
+            val to = (slot.localRef as? ResourceRef.FsPath)?.path
+                ?: return Result.failure(IllegalArgumentException("bad slot"))
+            if (slot.kind != SlotKind.DIRECTORY) return Result.failure(IllegalStateException("只测目录"))
+            val files = dev.savesync.mobile.fs.SlotHasher.collect(fs, from).orEmpty()
+            fs.mkdirs(to)
+            for ((rel, bytes) in files) {
+                // 第一个字节改掉：内容"几乎"对，只有逐字节核对才抓得住
+                val bad = bytes.copyOf().also { if (it.isNotEmpty()) it[0] = (it[0] + 1).toByte() }
+                fs.writeBytes("$to/$rel", bad)
+            }
+            return Result.success(Unit)
+        }
     }
 }

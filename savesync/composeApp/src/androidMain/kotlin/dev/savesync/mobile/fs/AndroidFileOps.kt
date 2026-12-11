@@ -72,6 +72,12 @@ class AndroidFileOps : FileOps {
         false
     }
 
+    override fun removeTree(path: String): Boolean = try {
+        File(path).deleteRecursively()
+    } catch (_: Throwable) {
+        false
+    }
+
     /** 流式复制：一次只在内存里放一块缓冲区，与文件大小无关。 */
     override fun copyFile(from: String, to: String): Boolean {
         val src = File(from)

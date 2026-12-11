@@ -20,6 +20,7 @@ import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.fs.TempWorkspace
 import dev.savesync.mobile.net.CorruptRemoteVersionException
 import dev.savesync.mobile.spi.StorageBackend
 
@@ -89,6 +90,9 @@ class DavRemoteReconciler(
         val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return ReconcileResult()
 
         val now = clock.nowMillis()
+        // 上一次同步如果被系统杀掉（低内存 / 用户强杀），下载临时区的 `finally` 不会执行：
+        // 每轮开始先扫掉超龄残骸，否则私有缓存里会攒下整份存档副本（v1.54）
+        TempWorkspace.sweep(fs, tempDir, TEMP_PREFIX, now)
         val current = adapter.identify(binding)
         val byKey = current.associateBy { key(it.game.gameId, it.relativePath) }
         val priorRows = snapshots.byRoot(binding.path)
@@ -282,49 +286,54 @@ class DavRemoteReconciler(
         now: Long,
     ) {
         val tmp = prepareTemp(slot.kind)
-        backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
-        // 校验放在**写回之前**（v1.50）：文件槽位由 backend.download 逐字节校验，
-        // 目录槽位没有等价的单点检查——`downloadTree` 少搬一个文件也算"成功"。
-        // 一旦写回本地才发现不对，覆盖已经发生，只能靠 .bak 挽回
-        verifyDownloaded(slot, tmp, remote)
+        try {
+            backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+            // 校验放在**写回之前**（v1.50）：文件槽位由 backend.download 逐字节校验，
+            // 目录槽位没有等价的单点检查——`downloadTree` 少搬一个文件也算"成功"。
+            // 一旦写回本地才发现不对，覆盖已经发生，只能靠 .bak 挽回
+            verifyDownloaded(slot, tmp, remote)
 
-        // 写回前备份本地（§5.4 第 4 步）。**本地存在但备份失败 → 中止**：
-        // 覆盖是唯一不可逆的动作，宁可这一轮同步不上，也不能把没备份的档盖掉
-        val localPath = (slot.localRef as? ResourceRef.FsPath)?.path
-        val existed = localPath != null && fs.kind(localPath) != EntryKind.MISSING
-        if (existed && !backupLocal(binding, slot, now)) {
-            throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）：${slot.relativePath}")
+            // 写回前备份本地（§5.4 第 4 步）。**本地存在但备份失败 → 中止**：
+            // 覆盖是唯一不可逆的动作，宁可这一轮同步不上，也不能把没备份的档盖掉
+            val localPath = (slot.localRef as? ResourceRef.FsPath)?.path
+            val existed = localPath != null && fs.kind(localPath) != EntryKind.MISSING
+            if (existed && !backupLocal(binding, slot, now)) {
+                throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）：${slot.relativePath}")
+            }
+
+            adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
+
+            // 以写回后的真实内容为准更新快照与 base（不信任远端 8 位）
+            val full = SlotHasher.checksumOf(fs, slot)
+                ?: throw IllegalStateException("写回后读不到槽位：${slot.relativePath}")
+            snapshots.upsert(
+                LocalSnapshotRecord(
+                    gameId = slot.game.gameId,
+                    slotPath = slot.relativePath,
+                    checksum = full,
+                    sizeBytes = slot.sizeBytes,
+                    modifiedAt = slot.modifiedAt,
+                    slotKind = slot.kind,
+                    rootPath = binding.path,
+                    sampledAt = now,
+                )
+            )
+            versions.insert(
+                SaveVersion(
+                    versionKey = remote.versionKey,
+                    gameId = slot.game.gameId,
+                    slotPath = slot.relativePath,
+                    checksum = full,
+                    uploadedAt = remote.modifiedAt,
+                    deviceId = remote.deviceId,
+                    state = VersionState.PRESENT,
+                    slotKind = slot.kind,
+                )
+            )
+        } finally {
+            // 成功失败都不留副本（v1.54）：私有缓存里的整份存档，用户看不见也删不掉
+            TempWorkspace.remove(fs, tmp)
         }
-
-        adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
-
-        // 以写回后的真实内容为准更新快照与 base（不信任远端 8 位）
-        val full = SlotHasher.checksumOf(fs, slot)
-            ?: throw IllegalStateException("写回后读不到槽位：${slot.relativePath}")
-        snapshots.upsert(
-            LocalSnapshotRecord(
-                gameId = slot.game.gameId,
-                slotPath = slot.relativePath,
-                checksum = full,
-                sizeBytes = slot.sizeBytes,
-                modifiedAt = slot.modifiedAt,
-                slotKind = slot.kind,
-                rootPath = binding.path,
-                sampledAt = now,
-            )
-        )
-        versions.insert(
-            SaveVersion(
-                versionKey = remote.versionKey,
-                gameId = slot.game.gameId,
-                slotPath = slot.relativePath,
-                checksum = full,
-                uploadedAt = remote.modifiedAt,
-                deviceId = remote.deviceId,
-                state = VersionState.PRESENT,
-                slotKind = slot.kind,
-            )
-        )
     }
 
     /**
@@ -446,13 +455,8 @@ class DavRemoteReconciler(
 
     // ── 临时区与备份 ────────────────────────────────────────────────────────────
 
-    private fun prepareTemp(kind: SlotKind): String {
-        // 父目录先建好：AndroidFileOps.mkdirs 只建最后一级，父不存在会返回 false
-        fs.mkdirs(tempDir)
-        val t = "$tempDir/dl-${clock.nowMillis()}-${token++}"
-        if (kind == SlotKind.DIRECTORY) fs.mkdirs(t)
-        return t
-    }
+    private fun prepareTemp(kind: SlotKind): String =
+        TempWorkspace.prepare(fs, tempDir, TEMP_PREFIX, kind, clock.nowMillis(), token++)
 
     /**
      * 覆盖前留一手。返回 `false` = 没备份成功，调用方**不许覆盖**。
@@ -493,6 +497,9 @@ class DavRemoteReconciler(
     )
 
     private companion object {
+        /** 临时工作区名前缀：`<tempDir>/dl-<时间戳>-<序号>`。sweep 靠它识别自己的残留。 */
+        const val TEMP_PREFIX = "dl"
+
         const val MAX_DISAPPEAR_BATCH = 10
         const val MAX_DISAPPEAR_RATIO = 0.30
 

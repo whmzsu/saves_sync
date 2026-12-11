@@ -21,6 +21,7 @@ import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.fs.TempWorkspace
 import dev.savesync.mobile.net.CorruptRemoteVersionException
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.PackageInventory
@@ -162,7 +163,9 @@ data class PullOutcome(
  * 三条安全规则：
  * 1. **默认只勾本地缺失的**。已存在的槽位一律默认不勾——覆盖别人的档必须是人主动勾。
  * 2. **路径不许逃出根目录**。清单是远端文件，可能被改坏或被伪造；`..` / 绝对路径直接判不可用。
- * 3. **写回后重算 checksum 再记 base**。远端只给 8 位，不重算就无法保证"落盘的就是云端那份"。
+ * 3. **写回后逐文件核对再记 base**（v1.54）。判据是"云端那版的文件都在、都对上"，不是"整个本地目录
+ *    与云端一致"——写回是 merge 语义，本地多出来的文件不算失败。base 记云端那一版的 checksum
+ *    而不是本地聚合值，否则下一轮会判成"云端变了"，同一个版本反复下载。
  */
 class CloudPullService(
     private val backend: StorageBackend,
@@ -197,6 +200,9 @@ class CloudPullService(
     // ── 计划 ────────────────────────────────────────────────────────────────────
 
     suspend fun plan(): Result<PullPlan> = runCatching {
+        // 上一次恢复如果被系统杀掉，`finally` 不会执行（v1.54）：进恢复页时先扫掉超龄残留，
+        // 否则每杀一次就在私有缓存里多留一整份存档副本，用户既看不见也删不掉
+        TempWorkspace.sweep(fs, tempDir, TEMP_PREFIX, clock.nowMillis())
         val refs = enumerator.enumerateSlots().getOrThrow()
         val now = clock.nowMillis()
         // 上传侧有"暴增熔断"（DavRemoteReconciler），下载侧原来一条都没有。
@@ -407,77 +413,88 @@ class CloudPullService(
             ?: throw IllegalStateException("选中的云端版本已消失，请重新扫描")
 
         val tmp = prepareTemp(ref.slotKind)
-        backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
-        // 目录型版本没有逐字节校验（文件型由 backend.download 做），必须在**覆盖本地之前**补上：
-        // 恢复一次坏版本会把本地好档换成垃圾，之后只能靠 .bak 回退
-        verifyDownloadedTemp(ref.slotKind, tmp, remote)
+        try {
+            backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+            // 目录型版本没有逐字节校验（文件型由 backend.download 做），必须在**覆盖本地之前**补上：
+            // 恢复一次坏版本会把本地好档换成垃圾，之后只能靠 .bak 回退。
+            // 返回的是这一版自带的内容清单，写回后还要拿它逐文件核对（见 verifyWrittenBack）
+            val expected = verifyDownloadedTemp(ref.slotKind, tmp, remote)
 
-        // 目标父目录可能还不存在（新设备上第一次恢复 `saves/snes9x/`）。
-        // 不能靠适配器建：`mkdirs` 在安卓上只建最后一级，父缺了会静默失败。
-        ensureParents(item.rootPath, item.localPath)
+            // 目标父目录可能还不存在（新设备上第一次恢复 `saves/snes9x/`）。
+            // 不能靠适配器建：`mkdirs` 在安卓上只建最后一级，父缺了会静默失败。
+            ensureParents(item.rootPath, item.localPath)
 
-        // 覆盖前留一手（v1.38）。恢复页文案承诺"会留 .bak"，而这里此前**根本没有备份**——
-        // 用户以为能退回，其实退不回。备份失败就不覆盖：这是唯一不可逆的动作
-        if (fs.kind(item.localPath) != EntryKind.MISSING) {
-            val custom = adapter.id == WholeDirAdapter.ID
-            val root = if (custom) backupRoot else item.rootPath
-            val rel = if (custom) {
-                "${SaveBackup.segment(ref.gameId)}/${WholeDirAdapter.ROOT_SLOT}"
-            } else {
-                ref.slotPath
+            // 覆盖前留一手（v1.38）。恢复页文案承诺"会留 .bak"，而这里此前**根本没有备份**——
+            // 用户以为能退回，其实退不回。备份失败就不覆盖：这是唯一不可逆的动作
+            if (fs.kind(item.localPath) != EntryKind.MISSING) {
+                val custom = adapter.id == WholeDirAdapter.ID
+                val root = if (custom) backupRoot else item.rootPath
+                val rel = if (custom) {
+                    "${SaveBackup.segment(ref.gameId)}/${WholeDirAdapter.ROOT_SLOT}"
+                } else {
+                    ref.slotPath
+                }
+                SaveBackup.of(fs, item.localPath, root, rel, clock.nowMillis(), backupKeep)
+                    ?: throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）")
             }
-            SaveBackup.of(fs, item.localPath, root, rel, clock.nowMillis(), backupKeep)
-                ?: throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）")
-        }
 
-        val slot = SaveSlot(
-            game = GameIdentity(
-                platform = ref.gameId.substringBefore(':', ""),
-                gameId = ref.gameId,
-                displayName = item.displayName,
-                sourceEmulator = adapter.id,
-            ),
-            kind = ref.slotKind,
-            relativePath = ref.slotPath,
-            checksum = "",
-            sizeBytes = remote.sizeBytes,
-            modifiedAt = remote.modifiedAt,
-            localRef = ResourceRef.FsPath(item.localPath),
-        )
-        adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
-
-        // 落盘后再算一次：远端只有 8 位，不重算就不知道写进去的是不是那一份
-        val full = SlotHasher.checksumOf(fs, slot)
-            ?: throw IllegalStateException("写回后读不到：${item.localPath}")
-        if (SlotHasher.short(full) != SlotHasher.short(remote.checksum)) {
-            // 写回这一步自己改了内容（极少见，但写回逻辑最复杂）：按"这一版不能用"处理
-            throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, SlotHasher.short(full))
-        }
-
-        snapshots.upsert(
-            LocalSnapshotRecord(
-                gameId = ref.gameId,
-                slotPath = ref.slotPath,
-                checksum = full,
-                sizeBytes = sizeOf(slot),
-                modifiedAt = slot.modifiedAt,
-                slotKind = ref.slotKind,
-                rootPath = item.rootPath,
-                sampledAt = clock.nowMillis(),
+            val slot = SaveSlot(
+                game = GameIdentity(
+                    platform = ref.gameId.substringBefore(':', ""),
+                    gameId = ref.gameId,
+                    displayName = item.displayName,
+                    sourceEmulator = adapter.id,
+                ),
+                kind = ref.slotKind,
+                relativePath = ref.slotPath,
+                checksum = "",
+                sizeBytes = remote.sizeBytes,
+                modifiedAt = remote.modifiedAt,
+                localRef = ResourceRef.FsPath(item.localPath),
             )
-        )
-        versions.insert(
-            SaveVersion(
-                versionKey = remote.versionKey,
-                gameId = ref.gameId,
-                slotPath = ref.slotPath,
-                checksum = full,
-                uploadedAt = remote.modifiedAt,
-                deviceId = remote.deviceId,
-                state = VersionState.PRESENT,
-                slotKind = ref.slotKind,
+            adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
+
+            // 落盘后核对（v1.54）：**只核对云端版本里的那些文件**，本地多出来的不算失败。
+            // 改前这里比的是"整个本地目录"的聚合值，而 `writeBack` 是 merge 语义（多余文件保留，
+            // 这是设计），于是本地只要比云端版本多一个文件就必然不等 → 明明写回成功，
+            // 却报"这一版可能在上传时损坏"，而**本地已经被覆盖了**。既说假话，又指错方向。
+            verifyWrittenBack(ref.slotKind, tmp, item.localPath, expected, remote)
+
+            // 快照记本地真实状态（含多余文件）：它回答的是"本地是什么"
+            val full = SlotHasher.checksumOf(fs, slot)
+                ?: throw IllegalStateException("写回后读不到：${item.localPath}")
+            snapshots.upsert(
+                LocalSnapshotRecord(
+                    gameId = ref.gameId,
+                    slotPath = ref.slotPath,
+                    checksum = full,
+                    sizeBytes = sizeOf(slot),
+                    modifiedAt = slot.modifiedAt,
+                    slotKind = ref.slotKind,
+                    rootPath = item.rootPath,
+                    sampledAt = clock.nowMillis(),
+                )
             )
-        )
+            // base 记**云端那一版自己的** checksum，不是本地聚合值（v1.54）。
+            // 记本地值会让下一轮判成"本地没变、云端变了"→ 同一个版本反复下载；
+            // 记云端值则判成"本地有额外改动"→ 上传一次就收敛，这才是真话。
+            versions.insert(
+                SaveVersion(
+                    versionKey = remote.versionKey,
+                    gameId = ref.gameId,
+                    slotPath = ref.slotPath,
+                    checksum = remote.checksum,
+                    uploadedAt = remote.modifiedAt,
+                    deviceId = remote.deviceId,
+                    state = VersionState.PRESENT,
+                    slotKind = ref.slotKind,
+                )
+            )
+        } finally {
+            // 无论成功、失败还是被取消都删掉这一份副本（v1.54）：它落在应用私有缓存，
+            // 用户既看不见也删不掉。进程被杀时这里不会执行，由 plan() 的 sweep 兜底
+            TempWorkspace.remove(fs, tmp)
+        }
     }
 
     // ── 工具 ────────────────────────────────────────────────────────────────────
@@ -485,22 +502,82 @@ class CloudPullService(
     /**
      * 目录型版本的下载校验（v1.50）：与上传时同一个聚合公式。
      * 文件型不重算——`WebDavBackend.download` 已经 hash 过整串字节。
+     *
+     * 返回**这一版自带的内容清单**（文件型为空），供写回后逐文件核对复用：
+     * 清单里的哈希就是刚刚校验过的那些，不需要再读一遍临时区。
      */
-    private suspend fun verifyDownloadedTemp(kind: SlotKind, tmp: String, remote: RemoteSlot) {
-        if (kind != SlotKind.DIRECTORY) return
-        val actual = SlotHasher.directory(fs, tmp)
+    private suspend fun verifyDownloadedTemp(
+        kind: SlotKind,
+        tmp: String,
+        remote: RemoteSlot,
+    ): List<SlotHasher.Leaf> {
+        if (kind != SlotKind.DIRECTORY) return emptyList()
+        val leaves = SlotHasher.collectLeaves(fs, tmp)
             ?: throw IllegalStateException("下载下来的目录读不出来（云端版本可能损坏）")
+        if (leaves.isEmpty()) throw IllegalStateException("下载下来的目录是空的（云端版本可能损坏）")
+        val actual = SlotHasher.aggregateHashes(leaves.map { it.rel to it.sha256 })
         if (SlotHasher.short(actual) != SlotHasher.short(remote.checksum)) {
             throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, SlotHasher.short(actual))
         }
+        return leaves
     }
 
-    private fun prepareTemp(kind: SlotKind): String {
-        fs.mkdirs(tempDir)
-        val t = "$tempDir/pull-${clock.nowMillis()}-${token++}"
-        if (kind == SlotKind.DIRECTORY) fs.mkdirs(t)
-        return t
+    /**
+     * 写回后逐文件核对（v1.54）。
+     *
+     * 判据只有一条：**云端版本里的每个文件，在本地都要按字节对上**（`rel` → 内容哈希）。
+     * 本地多出来的文件不算失败——`writeBack` 是 merge 语义，那是"本地还有别的东西"，
+     * 下一轮同步会把它当成本地改动传上去，这才是真话。
+     *
+     * 失败文案必须指对方向：临时区在写回前已经校验过，所以此刻不符只可能是**本地写入**的问题，
+     * 不是"云端版本在上传时损坏"——原来那句话把用户引向云端，查半天什么也查不到。
+     */
+    private suspend fun verifyWrittenBack(
+        kind: SlotKind,
+        src: String,
+        target: String,
+        expected: List<SlotHasher.Leaf>,
+        remote: RemoteSlot,
+    ) {
+        when (kind) {
+            SlotKind.FILE -> {
+                val want = SlotHasher.facts(fs, src)
+                    ?: throw IllegalStateException("下载的临时文件读不出来：$src")
+                val got = SlotHasher.facts(fs, target)
+                if (got == null || got.size != want.size || got.sha256 != want.sha256) {
+                    throw IllegalStateException(mismatchText(target.substringAfterLast('/'), want, got))
+                }
+                // 单文件没有 merge 语义：写回来的这一份必须就是版本名声称的那一份。
+                // 真机上 `backend.download` 已经校验过一遍，这里是第二道——
+                // 写回自身出错（转换、截断）时也能抓住，而不是留下一个"看起来恢复了"的错档
+                if (!got.sha256.startsWith(remote.checksum)) {
+                    throw CorruptRemoteVersionException(
+                        remote.versionKey,
+                        remote.checksum,
+                        SlotHasher.short(got.sha256),
+                    )
+                }
+            }
+
+            SlotKind.DIRECTORY -> for (leaf in expected) {
+                val dest = "$target/${leaf.rel}"
+                val got = SlotHasher.facts(fs, dest)
+                val want = SlotHasher.Facts(leaf.sha256, leaf.size)
+                if (got == null || got.size != want.size || got.sha256 != want.sha256) {
+                    throw IllegalStateException(mismatchText(leaf.rel, want, got))
+                }
+            }
+        }
     }
+
+    private fun mismatchText(rel: String, want: SlotHasher.Facts, got: SlotHasher.Facts?): String {
+        val actual = got?.let { "${SlotHasher.short(it.sha256)}…（${it.size} 字节）" } ?: "读不到"
+        return "写回后内容不符：$rel（应为 ${SlotHasher.short(want.sha256)}…/${want.size} 字节，实际 $actual）。" +
+            "下载内容已校验通过，问题出在写入本地"
+    }
+
+    private fun prepareTemp(kind: SlotKind): String =
+        TempWorkspace.prepare(fs, tempDir, TEMP_PREFIX, kind, clock.nowMillis(), token++)
 
     private suspend fun sizeOf(slot: SaveSlot): Long = when (slot.kind) {
         // 列父目录取 size：不必为了一个数字把内容读一遍
@@ -557,6 +634,9 @@ class CloudPullService(
          * 超过它基本不是"用户游戏特别多"，而是云端布局本身错了。
          */
         const val MAX_REMOTE_SLOTS = 500
+
+        /** 临时工作区名前缀：`<tempDir>/pull-<时间戳>-<序号>`。sweep 靠它识别自己的残留。 */
+        const val TEMP_PREFIX = "pull"
 
         /**
          * 清单是远端文件，不能假定可信：带 `..` 或绝对路径的记录会让写回落根目录之外。

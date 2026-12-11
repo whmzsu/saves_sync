@@ -150,6 +150,8 @@ class DavRemoteReconcilerTest {
         )
         // base 更新为下载版本
         assertEquals(f.ck("cloud-new").take(8), f.versions.latest("psp:A", "SAVEDATA/A/DATA.BIN")!!.checksum.take(8))
+        // v1.54：下载完的临时副本不能留在私有缓存里（用户看不见也删不掉）
+        assertTrue(f.fs.list(temp).orEmpty().isEmpty(), "下载完的临时副本必须删掉")
     }
 
     @Test

@@ -28,6 +28,27 @@ interface FileOps {
     fun delete(path: String): Boolean
 
     /**
+     * 递归删除（文件或整棵目录）。`true` = 目标已不存在。
+     *
+     * 和 [delete] 分开是因为后者在安卓上**删不掉非空目录**（`File.delete()` 不是 `rm -rf`）。
+     * 下载临时区、坏版本清理要的正是"整棵删掉"，各调用方自己写递归既容易漏（
+     * 漏一层就把残留留下），也没法在真机上走一次系统级删除。
+     */
+    fun removeTree(path: String): Boolean = when (kind(path)) {
+        EntryKind.MISSING -> true
+        EntryKind.FILE, EntryKind.UNREADABLE -> delete(path)
+        EntryKind.DIRECTORY -> {
+            val entries = list(path) ?: return false
+            var ok = true
+            for (e in entries) {
+                // 不能用 `&&` 短路：一个子项删不掉不代表后面的不用删
+                if (!removeTree(e.path)) ok = false
+            }
+            ok && delete(path)
+        }
+    }
+
+    /**
      * 单文件复制（保留源）。父目录由调用方负责建。
      *
      * 放在这里而不是各处 `readBytes` + `writeBytes`，是因为"备份/写回"要做的是
