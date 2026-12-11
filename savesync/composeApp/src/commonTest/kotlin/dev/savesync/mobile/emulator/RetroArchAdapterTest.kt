@@ -249,6 +249,18 @@ class RetroArchAdapterTest {
         assertEquals("mgba/Pokemon Emerald.state", state.single().relativePath)
     }
 
+    @Test
+    fun `按扩展名报槽位种类`() {
+        // 恢复页拿它把同一台模拟器拆成两张卡；判据必须与 identify() 一致，
+        // 否则会出现"扫描时是即时存档、恢复页当成游戏存档"的错位
+        val a = adapter(MemoryFs())
+
+        assertEquals(SaveKind.STATE, a.saveKindOfSlot("mgba/Pokemon.state"))
+        assertEquals(SaveKind.STATE, a.saveKindOfSlot("mgba/Pokemon.state.auto"))
+        assertEquals(SaveKind.BATTERY, a.saveKindOfSlot("mgba/Pokemon.srm"))
+        assertEquals(SaveKind.BATTERY, a.saveKindOfSlot("snes9x/Super Mario World.sav"))
+    }
+
     // ------------------------------------------------------------------ writeBack
 
     @Test

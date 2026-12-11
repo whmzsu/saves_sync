@@ -3,6 +3,7 @@ package dev.savesync.mobile.spi
 import dev.savesync.mobile.domain.GameIdentity
 import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
 
 /**
@@ -74,4 +75,15 @@ interface EmulatorAdapter {
      * 默认 `null` = 由调用方决定（单根 / 这个适配器不区分）。同样是加可选方法，不改老适配器。
      */
     fun rootKeyOfSlot(slotPath: String): String? = null
+
+    /**
+     * 可选（v1.47）：这个槽位是电池存档还是即时存档（[SaveKind]）。
+     *
+     * 恢复页要把两类分开列：即时存档是内存快照，换机后只有同架构/同系统的版本才读得出，
+     * 混在一张卡里时，那条"能不能用不保证"的提醒会被几十个电池存档稀释掉。
+     * 云端槽位不带种类字段（协议没变），只能按路径回来问适配器。
+     *
+     * 默认 [SaveKind.BATTERY]：只有一种存档的适配器（如自定义目录）不用实现。
+     */
+    fun saveKindOfSlot(slotPath: String): SaveKind = SaveKind.BATTERY
 }

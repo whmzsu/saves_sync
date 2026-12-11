@@ -83,6 +83,27 @@ class PpssppAdapterTest {
     }
 
     @Test
+    fun `ppsspp 子目录下的记忆棒也能认出来`() = runBlocking<Unit> {
+        // 真机实测：Android 10+ 上 PPSSPP 把记忆棒放在 /storage/emulated/0/ppsspp/PSP，
+        // 而 Documents/PSP 那些一个都不存在——漏了这个 hint，重新扫描就会说"没有找到存档目录"
+        val mine = "$home/ppsspp/PSP"
+        val fs = MemoryFs().mkdir("$mine/SAVEDATA").mkdir("$mine/PPSSPP_STATE")
+
+        val roots = adapter(fs).discover().single().roots
+
+        assertEquals(1, roots.size)
+        assertEquals(mine, roots[0].path)
+    }
+
+    @Test
+    fun `即时存档与游戏存档分开报种类`() {
+        val a = adapter(MemoryFs())
+
+        assertEquals(SaveKind.STATE, a.saveKindOfSlot("PPSSPP_STATE/ULJM05440.ppst"))
+        assertEquals(SaveKind.BATTERY, a.saveKindOfSlot("SAVEDATA/ULJM05440"))
+    }
+
+    @Test
     fun `没装 PPSSPP 时返回空`() = runBlocking<Unit> {
         val fs = MemoryFs().mkdir("$psP/SAVEDATA").mkdir("$psP/PPSSPP_STATE")
 

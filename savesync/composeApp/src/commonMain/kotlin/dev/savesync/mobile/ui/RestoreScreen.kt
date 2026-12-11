@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.sync.LocalPresence
 import dev.savesync.mobile.sync.PullItem
 import kotlinx.coroutines.launch
@@ -176,6 +177,17 @@ private fun LocalIdBanner(deviceId: String) {
     }
 }
 
+/**
+ * 恢复页的一格：一个模拟器 + 一种存档。
+ *
+ * 为什么要拆到种类这一层：RetroArch 的 `saves/` 与 `states/`、PPSSPP 的 `SAVEDATA` 与
+ * `PPSSPP_STATE` 都是两种完全不同的东西。混在一张卡里时，"即时存档换机后可能读不出"
+ * 这条提醒会被几十个电池存档稀释掉，用户勾一整组就把 86 MB 内存快照也一起拉下来了。
+ */
+private data class RestoreGroup(val emulatorName: String, val saveKind: SaveKind) {
+    val id: String get() = "$emulatorName|${saveKind.code}"
+}
+
 @Composable
 private fun RestoreList(
     items: List<PullItem>,
@@ -184,23 +196,38 @@ private fun RestoreList(
     formatClock: (Long) -> String,
     deviceId: String,
 ) {
-    val groups = items.groupBy { it.emulatorName }
+    // 组顺序：模拟器名 → 电池存档在前、即时存档在后（即时存档是要多看一眼的那一半，
+    // 排后面而不是藏起来）
+    val groups = items.groupBy { RestoreGroup(it.emulatorName, it.saveKind) }
+        .entries
+        .sortedWith(compareBy({ it.key.emulatorName }, { if (it.key.saveKind == SaveKind.STATE) 1 else 0 }))
+    // 只有一个种类的模拟器不挂后缀，免得凭空多出"自定义目录 · 游戏存档"这种废话
+    val kindsPerEmulator = items.groupBy { it.emulatorName }
+        .mapValues { (_, v) -> v.map { it.saveKind }.distinct().size }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(groups.keys.toList(), key = { it }) { name ->
-            val group = groups.getValue(name)
-            GroupCard(name, group, controller, selected, formatClock, deviceId)
+        items(groups, key = { it.key.id }) { entry ->
+            GroupCard(
+                group = entry.key,
+                items = entry.value,
+                showKind = kindsPerEmulator[entry.key.emulatorName]!! > 1,
+                controller = controller,
+                selected = selected,
+                formatClock = formatClock,
+                deviceId = deviceId,
+            )
         }
     }
 }
 
 @Composable
 private fun GroupCard(
-    emulatorName: String,
+    group: RestoreGroup,
     items: List<PullItem>,
+    showKind: Boolean,
     controller: RestoreController,
     selected: Set<String>,
     formatClock: (Long) -> String,
@@ -222,18 +249,34 @@ private fun GroupCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(emulatorName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    val title = if (showKind) {
+                        "${group.emulatorName} · ${kindLabel(group.saveKind)}"
+                    } else {
+                        group.emulatorName
+                    }
+                    Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        "${items.size} 个存档 · 最近 ${items.mapNotNull { it.remote }.map { formatClock(it.modifiedAt) }.maxOrNull() ?: "—"}",
+                        "${items.size} 个${kindLabel(group.saveKind)} · " +
+                            "最近 ${items.mapNotNull { it.remote }.map { formatClock(it.modifiedAt) }.maxOrNull() ?: "—"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (selectable.size > 1) {
-                    TextButton(onClick = { controller.toggleGroup(emulatorName, !allSelected) }) {
+                    TextButton(onClick = { controller.toggleGroup(group.emulatorName, group.saveKind, !allSelected) }) {
                         Text(if (allSelected) "全不选" else "全选")
                     }
                 }
+            }
+            // 即时存档的"能不能用不保证"必须写在卡片上，不能只藏在展开的版本列表里：
+            // 用户勾的是整行，看到的就是这张卡
+            if (group.saveKind == SaveKind.STATE) {
+                Text(
+                    "内存快照。只有同架构、同系统的版本才读得出；与本机不同的折叠在条目里的「其它平台」。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
             }
             items.forEach { item ->
                 ItemRow(
@@ -248,6 +291,8 @@ private fun GroupCard(
         }
     }
 }
+
+private fun kindLabel(kind: SaveKind): String = if (kind == SaveKind.STATE) "即时存档" else "游戏存档"
 
 @Composable
 private fun ItemRow(

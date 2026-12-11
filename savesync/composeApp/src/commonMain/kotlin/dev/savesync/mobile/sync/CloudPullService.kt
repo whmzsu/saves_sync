@@ -11,6 +11,7 @@ import dev.savesync.mobile.domain.RemoteSlot
 import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SaveVariant
 import dev.savesync.mobile.domain.SaveVersion
@@ -71,6 +72,11 @@ data class PullItem(
     val localPlatform: PlatformTag? = null,
     /** 云端版本里是否出现了平台段。false = 老客户端传的 / 电池存档，界面不分组。 */
     val tagged: Boolean = false,
+    /**
+     * 电池存档 / 即时存档（v1.47）。恢复页按它把同一个模拟器拆成两张卡：
+     * 即时存档是内存快照，"能不能用不保证"这条提醒必须独立成块，不能被电池存档淹没。
+     */
+    val saveKind: SaveKind = SaveKind.BATTERY,
 ) {
     val key: String get() = ref.key
 
@@ -259,6 +265,11 @@ class CloudPullService(
         binding: RootBinding?,
     ): PullItem {
         val label = displayNameOfSlot(ref)
+        // 种类先问适配器（v1.47）：后面所有分支（含 blocked）都要带出去，
+        // 否则"还没确认目录"的即时存档会掉进游戏存档卡里，分类本身就是假的
+        val saveKind = adapter?.let { a ->
+            runCatching { a.saveKindOfSlot(ref.slotPath) }.getOrDefault(SaveKind.BATTERY)
+        } ?: SaveKind.BATTERY
         fun blocked(reason: String, local: LocalPresence = LocalPresence.MISSING) = PullItem(
             ref = ref,
             emulatorId = adapter?.id,
@@ -269,6 +280,7 @@ class CloudPullService(
             localPath = "",
             local = local,
             problem = reason,
+            saveKind = saveKind,
         )
 
         if (!isSafeRelativePath(ref.slotPath)) return blocked("云端记录的路径不安全，已跳过：${ref.slotPath}")
@@ -296,6 +308,7 @@ class CloudPullService(
             local = local,
             localPlatform = profile.tag(variantOf(adapter, ref)),
             tagged = allVersions.any { it.platform != null },
+            saveKind = saveKind,
         )
     }
 

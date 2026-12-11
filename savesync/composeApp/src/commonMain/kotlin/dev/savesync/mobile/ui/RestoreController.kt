@@ -2,6 +2,7 @@ package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.sync.LocalPresence
 import dev.savesync.mobile.domain.GameIds
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.sync.PullItem
 import dev.savesync.mobile.sync.PullOutcome
 import dev.savesync.mobile.sync.PullPlan
@@ -105,17 +106,23 @@ class RestoreController(
     fun chosenVersionOf(item: PullItem): String? =
         item.versions.firstOrNull { it.versionKey in _state.value.selected }?.versionKey
 
-    /** 按模拟器整组勾选（列表里一个模拟器可能十几个游戏，逐个点太累）。 */
-    fun toggleGroup(emulatorName: String, select: Boolean) {
+    /**
+     * 按「模拟器 + 存档种类」整组勾选。
+     *
+     * 必须带种类：一个模拟器在恢复页可能拆成两张卡（RetroArch 的 saves/ 与 states/、
+     * PPSSPP 的 SAVEDATA 与 PPSSPP_STATE），只按名字勾会把另一张卡也一起选中——
+     * 用户想"只恢复游戏存档"，结果连 86 MB 的即时存档一起拉了下来。
+     */
+    fun toggleGroup(emulatorName: String, saveKind: SaveKind, select: Boolean) {
         val current = _state.value
         val plan = current.plan ?: return
-        val keys = plan.items
-            .filter { it.emulatorName == emulatorName && it.selectable }
+        val inGroup = plan.items.filter { it.emulatorName == emulatorName && it.saveKind == saveKind }
+        val keys = inGroup
+            .filter { it.selectable }
             .mapNotNull { it.defaultVersionKey }
             .toSet()
         if (keys.isEmpty()) return
-        val allKeys = plan.items
-            .filter { it.emulatorName == emulatorName }
+        val allKeys = inGroup
             .flatMap { it.versions.map { v -> v.versionKey } }
             .toSet()
         val next = if (select) current.selected + keys else current.selected - allKeys

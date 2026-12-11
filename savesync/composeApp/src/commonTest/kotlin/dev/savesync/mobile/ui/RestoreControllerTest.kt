@@ -1,6 +1,7 @@
 package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.domain.RemoteSlot
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.sync.LocalPresence
@@ -93,10 +94,35 @@ class RestoreControllerTest {
         val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
         c.start()
 
-        c.toggleGroup("PPSSPP", true)
+        c.toggleGroup("PPSSPP", SaveKind.BATTERY, true)
         assertEquals(2, c.state.value.selectedCount, "已一致的不该被整组勾上")
 
-        c.toggleGroup("PPSSPP", false)
+        c.toggleGroup("PPSSPP", SaveKind.BATTERY, false)
+        assertEquals(0, c.state.value.selectedCount)
+    }
+
+    @Test
+    fun `整组全选只影响同一种存档`() = runTest {
+        // 恢复页上 RetroArch 会拆成两张卡（游戏存档 / 即时存档），点其中一张的"全选"
+        // 不能把另一张也勾上——那等于把 86 MB 内存快照悄悄带下来
+        val p = plan(
+            item("psp:A", name = "电池档", local = LocalPresence.DIFFERENT),
+            item("psp:B", name = "即时档", local = LocalPresence.DIFFERENT)
+                .copy(saveKind = SaveKind.STATE),
+        )
+        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        c.start()
+        assertEquals(0, c.state.value.selectedCount, "本地都有差异时默认一个都不勾")
+
+        c.toggleGroup("PPSSPP", SaveKind.STATE, true)
+
+        assertEquals(
+            setOf(item("psp:B").defaultVersionKey!!),
+            c.state.value.selected,
+            "只勾即时存档那一张卡",
+        )
+
+        c.toggleGroup("PPSSPP", SaveKind.STATE, false)
         assertEquals(0, c.state.value.selectedCount)
     }
 

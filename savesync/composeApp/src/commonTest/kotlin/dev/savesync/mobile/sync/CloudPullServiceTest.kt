@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
@@ -281,6 +282,26 @@ class CloudPullServiceTest {
         assertEquals("/ra/states/mgba/Pokemon.state", state.localPath)
         assertEquals("/ra/saves", battery.rootPath)
         assertEquals("/ra/saves/mgba/Pokemon.srm", battery.localPath)
+        // 恢复页靠这个把同一个模拟器拆成两张卡（v1.47）
+        assertEquals(SaveKind.STATE, state.saveKind)
+        assertEquals(SaveKind.BATTERY, battery.saveKind)
+    }
+
+    @Test
+    fun `目录没确认时 即时存档也不掉进游戏存档卡`() = runTest {
+        // blocked 分支也算 PullItem，种类必须带出去，否则这条会出现在"游戏存档"卡里，
+        // 用户看到的是"这个即时存档坏了"写在电池存档下面
+        val k = kit(
+            adapters = listOf(TwoRootAdapter()),
+            bind = false,
+            refs = listOf(RemoteSlotRef("retroarch:mgba/Pokemon", "mgba/Pokemon.state", SlotKind.FILE)),
+        )
+        k.backend.seed("retroarch:mgba/Pokemon", "mgba/Pokemon.state", "S".encodeToByteArray(), 1_000L)
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertNotNull(item.problem)
+        assertEquals(SaveKind.STATE, item.saveKind)
     }
 
     private fun multiRootBinding(rootKey: String, path: String) = RootBinding(
@@ -302,6 +323,9 @@ class CloudPullServiceTest {
         override suspend fun writeBack(slot: SaveSlot, source: ResourceRef) = Result.success(Unit)
         override fun rootKeyOfSlot(slotPath: String): String? =
             if (slotPath.endsWith(".state")) "states" else "saves"
+
+        override fun saveKindOfSlot(slotPath: String) =
+            if (slotPath.endsWith(".state")) SaveKind.STATE else SaveKind.BATTERY
     }
 
     // ── pull ────────────────────────────────────────────────────────────────────

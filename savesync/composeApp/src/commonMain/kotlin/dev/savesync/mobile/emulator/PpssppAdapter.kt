@@ -26,7 +26,7 @@ import dev.savesync.mobile.spi.PackageInventory
  *
  * 目录结构（实测）：
  * ```
- * Documents/PSP/            ← 根（记忆棒）
+ * ppsspp/PSP/ 或 Documents/PSP/   ← 根（记忆棒），两种落点都要认
  *   SAVEDATA/<gameId>/      ← 一个游戏一个目录，整目录是原子组
  *     PARAM.SFO  ICON0.PNG  DATA.BIN ...
  *   PPSSPP_STATE/<gameId>.ppst
@@ -54,7 +54,11 @@ class PpssppAdapter(
             state = listOf(STATE_DIR),
             marker = listOf("GAME", "SYSTEM", "Cheats", "TEXTURES"),
         ),
+        // 顺序即扫描页顺序。`ppsspp/PSP` 放第一：Android 10+ 上 PPSSPP 拿不到存储根写权限时
+        // 会落到这里（真机实测 `/storage/emulated/0/ppsspp/PSP`，SAVEDATA 与 PPSSPP_STATE
+        // 都在里面），而老版本/手动改过路径的机器才是 Documents/PSP 那几个
         hintDirs = listOf(
+            "$home/ppsspp/PSP",
             "$home/Documents/PSP",
             "$home/Download/PSP",
             "$home/PSP",
@@ -98,6 +102,11 @@ class PpssppAdapter(
         val pkg = instance.packageName ?: return null
         return readMemstickDir(pkg)
     }
+
+    /** 槽位种类（v1.47）：`PPSSPP_STATE` 下的 `.ppst` 是即时存档，`SAVEDATA/<id>/` 是电池存档。 */
+    override fun saveKindOfSlot(slotPath: String): SaveKind =
+        if (slotPath.substringAfterLast('/').endsWith(STATE_EXT, ignoreCase = true)) SaveKind.STATE
+        else SaveKind.BATTERY
 
     // ------------------------------------------------------------------ 枚举槽位
 

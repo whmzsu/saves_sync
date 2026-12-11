@@ -210,6 +210,15 @@ class RetroArchAdapter(
         return if (STATE_RE.containsMatchIn(name)) ROOT_KEY_STATES else ROOT_KEY
     }
 
+    /**
+     * 槽位种类（v1.47）：判据与 [slotOf] 完全一致，只看扩展名。
+     *
+     * 必须同口径：`saves/` 配成"即时存档也放这里"的机器上，`.state` 照样是即时存档；
+     * 反过来 `states/` 里混进的 `.srm` 仍然算电池存档（那种文件本来就不会进槽位）。
+     */
+    override fun saveKindOfSlot(slotPath: String): SaveKind =
+        if (STATE_RE.containsMatchIn(slotPath.substringAfterLast('/'))) SaveKind.STATE else SaveKind.BATTERY
+
     override suspend fun writeBack(slot: SaveSlot, source: ResourceRef): Result<Unit> {
         val target = (slot.localRef as? ResourceRef.FsPath)?.path
             ?: return Result.failure(IllegalArgumentException("RetroArch 槽位必须是文件系统路径"))
