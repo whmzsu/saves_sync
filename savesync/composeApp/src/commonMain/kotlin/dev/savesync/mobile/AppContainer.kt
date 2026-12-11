@@ -9,6 +9,9 @@ import dev.savesync.mobile.spi.CredentialStore
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.ui.CloudConfigController
+import dev.savesync.mobile.ui.FolderApp
+import dev.savesync.mobile.ui.FolderApps
+import dev.savesync.mobile.ui.FolderBlock
 import dev.savesync.mobile.ui.OpenFolderResult
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.RestoreController
@@ -57,10 +60,18 @@ class AppContainer(
      */
     val loadBackupUsage: suspend () -> BackupUsage = { BackupUsage() },
     /**
-     * 用系统文件管理器打开备份目录。结果按 [OpenFolderResult] 分类，
-     * 因为"打不开"有好几种原因，混成一句"失败"用户没法排查。
+     * 列出"能打开这个备份目录"的应用（v1.43）。
+     *
+     * 不再由应用替用户挑一个：安卓没有"打开目录"的标准 Intent，各文件管理器
+     * 的响应千奇百怪，谁真的停到目录上只有点开才知道。把候选摆出来让人自己选，
+     * 比应用猜一个然后说"已打开"诚实。
      */
-    val openBackupFolder: suspend (BackupRow) -> OpenFolderResult = { OpenFolderResult.NO_APP },
+    val listFolderApps: suspend (BackupRow) -> FolderApps = { FolderApps(blocked = FolderBlock.NONE) },
+    /**
+     * 用用户选中的那个应用打开备份目录。结果按 [OpenFolderResult] 分类，
+     * 因为"没打开"有好几种原因，混成一句"失败"用户没法排查。
+     */
+    val openFolderWith: suspend (BackupRow, FolderApp) -> OpenFolderResult = { _, _ -> OpenFolderResult.NO_APP },
     /**
      * 主页「移除」（v1.37）：撤掉这个模拟器在本机的全部绑定。
      *

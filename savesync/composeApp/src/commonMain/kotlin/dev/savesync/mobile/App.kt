@@ -13,11 +13,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.SyncScope
+import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
 import dev.savesync.mobile.ui.EditRootScreen
+import dev.savesync.mobile.ui.FolderApp
+import dev.savesync.mobile.ui.FolderBlock
 import dev.savesync.mobile.ui.FolderNotice
+import dev.savesync.mobile.ui.FolderPicker
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
 import dev.savesync.mobile.ui.OpenFolderResult
@@ -250,9 +254,44 @@ fun App(container: AppContainer, startAt: String? = null) {
                     // 备份占用要真走盘（v1.40）。null = 还没量出来，界面写"统计中…"而不是 0
                     var backup by remember(s) { mutableStateOf<BackupUsage?>(null) }
                     var folderNotice by remember(s) { mutableStateOf<FolderNotice?>(null) }
+                    // v1.43：点备份目录先问"这台手机上有谁能打开它"，多于一个就摆出来让人选
+                    var folderPicker by remember(s) { mutableStateOf<FolderPicker?>(null) }
                     val measureBackup: suspend () -> Unit = {
                         backup = runCatching { container.loadBackupUsage() }
                             .getOrElse { BackupUsage(error = it.message ?: "统计备份占用失败") }
+                    }
+                    /**
+                     * 交给用户选中的那个应用，并把结果翻成人话。
+                     *
+                     * 成功返回 null（安静开走）；失败必须说清是哪种失败——"没能打开"这一个词
+                     * 会让人反复重试同一个选项，而真正的原因（应用被禁用 / 系统拒了这个 Intent）
+                     * 各不相同，只有分开说才有下一步。
+                     */
+                    val openFolderWith: suspend (BackupRow, FolderApp) -> FolderNotice? = { row, app ->
+                        when (container.openFolderWith(row, app)) {
+                            OpenFolderResult.OPENED -> null
+                            OpenFolderResult.FAILED -> FolderNotice(
+                                title = "${app.label} 没能打开这个目录",
+                                text = "系统拒绝了这个请求：它可能没有处理文件夹的能力，或者被系统限制了。" +
+                                    "换一个应用试试，或者复制路径自己进去。",
+                                path = row.path,
+                            )
+                            OpenFolderResult.NO_APP -> FolderNotice(
+                                title = "没有能打开这个目录的应用",
+                                text = "可以复制路径，从自己的文件管理器里进去。",
+                                path = row.path,
+                            )
+                            OpenFolderResult.PRIVATE -> FolderNotice(
+                                title = "这份备份在应用私有目录",
+                                text = "系统文件管理器看不到（${row.path}），卸载应用时会一起删掉。",
+                                path = null,
+                            )
+                            OpenFolderResult.MISSING -> FolderNotice(
+                                title = "这个备份目录还不存在",
+                                text = "${row.path}。第一次覆盖这个存档时才会生成。",
+                                path = row.path,
+                            )
+                        }
                     }
                     LaunchedEffect(s) {
                         cloud = runCatching { container.loadConfig() }.getOrNull()
@@ -297,35 +336,38 @@ fun App(container: AppContainer, startAt: String? = null) {
                         },
                         onOpenBackupFolder = { row ->
                             scope.launch {
-                                val notice = when (container.openBackupFolder(row)) {
-                                    OpenFolderResult.OPENED -> null
-                                    // 只剩安卓 7.x 会走到这里：那边系统浏览器不认起始位置，
-                                    // 会开到自己的默认目录。不说清的话用户会以为备份没生成
-                                    OpenFolderResult.OPENED_AT_PARENT -> FolderNotice(
-                                        title = "已打开文件浏览器，但停在了默认位置",
-                                        text = "这台手机的安卓版本（7.x）不支持让文件浏览器直接打开指定目录。" +
-                                            "备份目录是下面这个，可以复制路径过去找。",
-                                        path = row.path,
-                                    )
-                                    OpenFolderResult.NO_APP -> FolderNotice(
-                                        title = "没有能打开目录的文件浏览器",
-                                        text = "可以复制路径，从自己的文件管理器里进去。",
-                                        path = row.path,
-                                    )
-                                    OpenFolderResult.PRIVATE -> FolderNotice(
+                                // v1.43：先问系统"这台手机上有谁能打开这个目录"，
+                                // 让用户自己挑——应用替他选一个再说"已打开"就是假话
+                                val found = container.listFolderApps(row)
+                                when {
+                                    found.blocked == FolderBlock.PRIVATE -> folderNotice = FolderNotice(
                                         title = "这份备份在应用私有目录",
                                         text = "系统文件管理器看不到（${row.path}），卸载应用时会一起删掉。",
                                         path = null,
                                     )
-                                    OpenFolderResult.MISSING -> FolderNotice(
+                                    found.blocked == FolderBlock.MISSING -> folderNotice = FolderNotice(
                                         title = "这个备份目录还不存在",
                                         text = "${row.path}。第一次覆盖这个存档时才会生成。",
                                         path = row.path,
                                     )
+                                    found.apps.isEmpty() -> folderNotice = FolderNotice(
+                                        title = "没有能打开这个目录的应用",
+                                        text = "这台手机上没有应用声明能打开文件夹。可以复制路径，从浏览器或网盘里进去。",
+                                        path = row.path,
+                                    )
+                                    // 只有一个候选时直接开：没有可选项的清单只会多一次点击
+                                    found.apps.size == 1 -> folderNotice = openFolderWith(row, found.apps.first())
+                                    else -> folderPicker = FolderPicker(row, found.apps)
                                 }
-                                folderNotice = notice
                             }
                         },
+                        folderPicker = folderPicker,
+                        onPickFolderApp = { app ->
+                            val picker = folderPicker ?: return@SettingsScreen
+                            folderPicker = null
+                            scope.launch { folderNotice = openFolderWith(picker.row, app) }
+                        },
+                        onDismissFolderPicker = { folderPicker = null },
                         folderNotice = folderNotice,
                         onDismissFolderNotice = { folderNotice = null },
                     )

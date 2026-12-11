@@ -1,5 +1,6 @@
 package dev.savesync.mobile.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +33,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +75,10 @@ fun SettingsScreen(
     /** 打开目录失败时的说明（成功时为 null）。 */
     folderNotice: FolderNotice? = null,
     onDismissFolderNotice: () -> Unit = {},
+    /** 点备份目录后的候选应用清单（v1.43）；null = 不弹。只有一个候选时不会走到这里。 */
+    folderPicker: FolderPicker? = null,
+    onPickFolderApp: (FolderApp) -> Unit = {},
+    onDismissFolderPicker: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -110,7 +118,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = onDismissFolderNotice,
             // 标题必须按结果变：这里曾经写死成"没能用文件管理器打开"，
-            // 而"已打开上一级目录"也是从这个弹窗出的——同一句话和正文互相打脸
+            // 而成功的那一支也是从这个弹窗出的——同一句话和正文互相打脸
             title = { Text(folderNotice.title) },
             text = { Text(folderNotice.text) },
             // 打不开时最有用的一步：把路径交给剪贴板，用户能粘到自己的文件管理器/搜索框里
@@ -125,10 +133,98 @@ fun SettingsScreen(
             confirmButton = { TextButton(onClick = onDismissFolderNotice) { Text("知道了") } },
         )
     }
+
+    if (folderPicker != null) {
+        FolderAppPickerDialog(
+            picker = folderPicker,
+            onPick = onPickFolderApp,
+            onDismiss = onDismissFolderPicker,
+        )
+    }
+}
+
+/**
+ * 「用哪个应用打开」——把系统里所有声明能打开文件夹的应用摆出来（v1.43）。
+ *
+ * 这一屏存在的理由：安卓没有"打开目录"的标准 Intent，同一个目录交给不同应用结果完全不同
+ * （有的定点到位、有的进浏览模式、有的纯粹是收下就完了）。
+ * 应用替用户选一个再说"已打开"，就是把不确定性藏起来——所以让人自己点。
+ *
+ * 清单**就是 PackageManager 的查询结果**（v1.44）：不分组、不排序说明、不写"这个能删"。
+ * 谁真能定点到位由那个应用决定，界面只负责把"选了之后由它决定"这件事说清楚。
+ */
+@Composable
+private fun FolderAppPickerDialog(
+    picker: FolderPicker,
+    onPick: (FolderApp) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("用哪个应用打开") },
+        text = {
+            Column {
+                Text(
+                    picker.row.path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    picker.apps.forEach { app -> FolderAppRow(app) { onPick(app) } }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    // 说实话：这些应用都收了同一个 Intent，但收到之后干什么由它们自己决定
+                    "列表来自系统登记：凡是声明能打开文件夹的应用都在这里。" +
+                        "打开后停在哪、能不能删，由该应用自己决定；选错了可以重来。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun FolderAppRow(app: FolderApp, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 图标拿不到时不画方块占位：一个空框比没有更让人以为是加载失败
+        app.icon?.let { bitmap ->
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+        }
+        Text(app.label, style = MaterialTheme.typography.bodyLarge)
+    }
 }
 
 /** 打开备份目录的结果说明；[path] 非空时对话框多给一个「复制路径」。 */
 data class FolderNotice(val title: String, val text: String, val path: String? = null)
+
+/**
+ * 「用哪个应用打开」的候选清单（v1.43）。
+ *
+ * [row] 带着是为了选完之后知道打开哪个目录——清单本身只是一屏按钮，
+ * 不记住"为谁而弹"，选完就只能拿错目录去开。
+ */
+data class FolderPicker(val row: BackupRow, val apps: List<FolderApp>)
 
 /** 分组卡片：标题在卡片外，卡片里是一行行设置。 */
 @Composable
@@ -393,8 +489,7 @@ private fun BackupDetailDialog(
                         BackupPlace.APP_PRIVATE ->
                             "这些备份在应用私有目录里，文件管理器看不到；卸载应用会一起删掉。"
                         else ->
-                            "备份就在上面这个 savesync-bak/ 目录里，文件管理器里能看到、也能自己删。" +
-                                "打开后看一眼就行，不用点页面下方的「使用此文件夹」。" +
+                            "备份就在上面这个 savesync-bak/ 目录里，能自己打开、选中、删除。" +
                                 "本 App 不会自动删除你的备份，只会在下一次覆盖同一存档时清掉最旧的。"
                     },
                     style = MaterialTheme.typography.labelSmall,

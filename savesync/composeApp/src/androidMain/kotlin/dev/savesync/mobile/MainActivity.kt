@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.StrictMode
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.util.Log
@@ -18,6 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import dev.savesync.mobile.data.AndroidClock
 import dev.savesync.mobile.data.AndroidCredentialStore
 import dev.savesync.mobile.data.DatabaseFactory
@@ -55,7 +59,12 @@ import dev.savesync.mobile.sync.SyncCoordinator
 import dev.savesync.mobile.ui.HomeRepository
 import dev.savesync.mobile.ui.RestoreController
 import dev.savesync.mobile.ui.ScanController
+import dev.savesync.mobile.ui.FolderApp
+import dev.savesync.mobile.ui.FolderApps
+import dev.savesync.mobile.ui.FolderBlock
+import dev.savesync.mobile.ui.FolderUriKind
 import dev.savesync.mobile.ui.OpenFolderResult
+import dev.savesync.mobile.ui.dedupeFolderApps
 import dev.savesync.mobile.ui.SyncOutcome
 import dev.savesync.mobile.sync.PullOutcome
 import io.ktor.client.HttpClient
@@ -110,16 +119,6 @@ class MainActivity : ComponentActivity() {
             }
             pending.complete(path)
         }
-
-    /**
-     * 「打开备份目录」用的文件浏览器（v1.40）。
-     *
-     * 复用了 `OpenDocumentTree` 这个契约并不是要选目录：它的 `createIntent` 会把 `input`
-     * 塞进 `EXTRA_INITIAL_URI`，这是系统文件浏览器唯一受支持的"打开到某处"的方式。
-     * 回传的 tree URI 一律丢弃——我们只借它给人看一眼文件在哪。
-     */
-    private val folderLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { /* 只浏览，不接管结果 */ }
 
     /** 注入 [ScanController] 的端口：拉起选择器并挂起等待路径；不支持时返回 null。 */
     private suspend fun pickDirectory(): String? {
@@ -279,7 +278,10 @@ class MainActivity : ComponentActivity() {
                     ).measure(keep)
                 }
             },
-            openBackupFolder = { row -> openBackupFolder(row) },
+            listFolderApps = { row ->
+                withContext(Dispatchers.IO) { listFolderApps(row) }
+            },
+            openFolderWith = { row, app -> openFolderWith(row, app) },
             // 移除只动绑定与同步状态：本地文件与云端版本都不碰（界面上那句确认文案是这么承诺的）
             removeEmulator = { id ->
                 withContext(Dispatchers.IO) {
@@ -421,31 +423,113 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 打开备份目录（v1.40，v1.41 起能真正停在备份目录上）。
+     * 列出能打开这个备份目录的应用（v1.43，v1.44 起纯通用查询）。
      *
-     * 走过的三条路，前两条在真机上都失败了，记在这里免得下次再试一遍：
-     * ① `ACTION_VIEW` + `file://`：安卓 7 起直接抛 `FileUriExposedException`。
-     * ② `ACTION_VIEW` + `content://com.android.externalstorage.documents/...`：
-     *    HyperOS 上有 **7 个**应用认领（阿里云盘、百度网盘、网易云音乐、夸克…），
-     *    弹出来的是这种选择框；点名 ES 文件浏览器则卡在"本地"一直转圈。
-     * ③ 现在这条：`OPEN_DOCUMENT_TREE` + `EXTRA_INITIAL_URI`，即系统文件浏览器（DocumentsUI）
-     *    并指定起始位置。实测能停在目标目录上，稳定、不依赖第三方 App。
+     * 安卓没有"打开某个目录"的标准 Intent：`ACTION_VIEW` + 目录 MIME 谁都能声明接收，
+     * 但收到之后干什么各家自便——有的定点到位，有的只认 `content://` 目录 URI，
+     * 有的纯粹是"能收文件夹"就顺手注册了。硬替用户挑一个然后声称"已打开"，
+     * 就是这个项目一直在防的那种假话，所以**把系统查出来的候选摆出来让人自己选**。
      *
-     * 目录名从 `.savesync-bak` 改成 `savesync-bak` 之后，DocumentsUI 可以直接进去——
-     * 隐藏目录它是不会显示的，那正是老版本只能打开父目录的原因。
-     * 唯一还回落到父级的情况是安卓 7.x：`EXTRA_INITIAL_URI` 是 API 26 才有的，
-     * 老系统会忽略它、开到自己的默认位置，所以那时不能声称"已打开备份目录"。
+     * 这里**不维护任何包名白名单**：白名单得跟着每台手机、每个应用版本手工改，
+     * 改不动的那天它就成了假话的来源。查询到谁就是谁，打开后停在哪由那个应用决定，
+     * 界面也照实这么说。
      */
-    private fun openBackupFolder(row: BackupRow): OpenFolderResult {
-        if (row.place == BackupPlace.APP_PRIVATE) return OpenFolderResult.PRIVATE
-        if (!File(row.path).isDirectory) return OpenFolderResult.MISSING
-        val initial = documentUriFor(row.path) ?: return OpenFolderResult.MISSING
-        if (!runCatching { folderLauncher.launch(initial) }.isSuccess) return OpenFolderResult.NO_APP
-        // 安卓 8.0 起 DocumentsUI 才认 EXTRA_INITIAL_URI
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            OpenFolderResult.OPENED
-        } else {
-            OpenFolderResult.OPENED_AT_PARENT
+    private fun listFolderApps(row: BackupRow): FolderApps {
+        if (row.place == BackupPlace.APP_PRIVATE) return FolderApps(blocked = FolderBlock.PRIVATE)
+        if (!File(row.path).isDirectory) return FolderApps(blocked = FolderBlock.MISSING)
+
+        // 一个应用只留一条：ES 声明了两个 Activity（文件浏览 / 传输站），
+        // 全列出来会变成同名两条，看着像 bug。先到先得——`file://` 那条排在前面，
+        // 通常才是能定点到位的那条。
+        val collected = ArrayList<FolderApp>()
+        for ((intent, kind) in folderQueryIntents(row.path)) {
+            val resolved = runCatching { packageManager.queryIntentActivities(intent, 0) }
+                .getOrDefault(emptyList())
+            for (info in resolved) {
+                val pkg = info.activityInfo.packageName
+                if (pkg == packageName) continue // 自己
+                collected += FolderApp(
+                    // 用**应用名**而不是 activity 的 label：网盘类应用的 activity label 常写成
+                    // "保存到夸克网盘""使用百度网盘在线查看"这种动作文案，和"文件"摆在一起时，
+                    // 用户会以为清单里混了两类东西
+                    label = appLabel(pkg),
+                    packageName = pkg,
+                    activityName = info.activityInfo.name,
+                    kind = kind,
+                    icon = runCatching {
+                        info.loadIcon(packageManager).toBitmap(96, 96).asImageBitmap()
+                    }.getOrNull(),
+                )
+            }
+        }
+        return FolderApps(apps = dedupeFolderApps(collected).sortedBy { it.label })
+    }
+
+    /**
+     * 两种能"打开目录"的写法，各自带上它的 URI 类型。
+     *
+     * 为什么两种都要查：ES 只认 `file://`（给 `content://` 会停在"本地"根目录，v1.40 实测），
+     * 系统文件浏览器只认 `content://…/document/…` 目录 URI。只查一种就会漏掉另一半。
+     */
+    private fun folderQueryIntents(path: String): List<Pair<Intent, FolderUriKind>> = buildList {
+        add(
+            Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file://$path"), "resource/folder")
+                to FolderUriKind.FILE,
+        )
+        documentUriFor(path)?.let { doc ->
+            add(
+                Intent(Intent.ACTION_VIEW).setDataAndType(doc, "vnd.android.document/directory")
+                    to FolderUriKind.DOCUMENT,
+            )
+        }
+    }
+
+    /**
+     * 用用户选中的那个应用打开目录。
+     *
+     * `file://` 外发在 targetSdk ≥ 24 时会被 `StrictMode` 拦下，见 [startIgnoringFileUriPolicy]；
+     * `content://` 不受这个限制。
+     */
+    private fun openFolderWith(row: BackupRow, app: FolderApp): OpenFolderResult {
+        val uri = when (app.kind) {
+            FolderUriKind.FILE -> Uri.parse("file://${row.path}")
+            FolderUriKind.DOCUMENT -> documentUriFor(row.path) ?: return OpenFolderResult.FAILED
+        }
+        val mime = when (app.kind) {
+            FolderUriKind.FILE -> "resource/folder"
+            FolderUriKind.DOCUMENT -> "vnd.android.document/directory"
+        }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .setClassName(app.packageName, app.activityName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = when (app.kind) {
+            FolderUriKind.FILE -> startIgnoringFileUriPolicy(intent)
+            FolderUriKind.DOCUMENT -> runCatching { startActivity(intent) }.isSuccess
+        }
+        return if (ok) OpenFolderResult.OPENED else OpenFolderResult.FAILED
+    }
+
+    private fun appLabel(pkg: String): String = runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+
+    /**
+     * 发一个带 `file://` 的 Intent，绕过 `FileUriExposedException`。
+     *
+     * targetSdk ≥ 24 时，把 `file://` 交给别的应用会在 `startActivity` 里抛这个异常。
+     * 拦人的是 `StrictMode` 的 `VmPolicy`，而 `VmPolicy.Builder` 没有"只关这一项"的开关，
+     * 只能整体换成空策略。所以这里**只在这一瞬间**换、发完立刻换回去（检查是同步做的，
+     * 换回来不会让已经发出去的 Intent 失效）——本应用其他地方从不外发 `file://`，
+     * 全仓只有这一处，不存在被连带放行的风险。
+     */
+    private fun startIgnoringFileUriPolicy(intent: Intent): Boolean {
+        val saved = StrictMode.getVmPolicy()
+        return try {
+            StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+            runCatching { startActivity(intent) }.isSuccess
+        } finally {
+            StrictMode.setVmPolicy(saved)
         }
     }
 
@@ -459,12 +543,11 @@ class MainActivity : ComponentActivity() {
         )
     }.getOrNull()
 
-    /** 设置页「本机」显示的版本号：从包管理器读，读不到就留空（界面显示 "—"，不编一个）。 */    private fun appVersionName(): String = runCatching {
+    /** 设置页「本机」显示的版本号：从包管理器读，读不到就留空（界面显示 "—"，不编一个）。 */
+    private fun appVersionName(): String = runCatching {
         packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
     }.getOrDefault("")
 
     private fun hasStoragePermission(): Boolean =
         checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-
-
 }
