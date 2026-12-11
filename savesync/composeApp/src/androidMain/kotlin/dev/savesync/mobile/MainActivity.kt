@@ -231,7 +231,7 @@ class MainActivity : ComponentActivity() {
                     scanner = { scanService.scan() },
                     confirmer = { scanService.confirm(it) },
                     customTypes = { base.adapterRegistry().customRootTypes() },
-                    customProber = { id, path -> scanService.probeCustomRoot(id, path) },
+                    customProber = { id, path, name -> scanService.probeCustomRoot(id, path, name) },
                     pickDirectory = { pickDirectory() },
                 )
             },

@@ -195,18 +195,62 @@ class WebDavBackend(
     }
 
     // ------------------------------------------------------------ download
+    /**
+     * 递归把一个云端版本目录下载到本地目录，保留相对结构（v1.35）。
+     *
+     * 用 [DavEntry.path]（保留百分号编码原文）直接拼 URL：远端文件名是我们上传时 `esc()` 过的，
+     * 再编码一次或解码一次都可能与真实路径不符。相对路径只在写本地时用，走 decode。
+     * 深度上限防的是被改坏的清单把下载带进无限的目录里。
+     */
+    private suspend fun downloadTree(
+        dirPath: String,
+        basePath: String,
+        destRoot: String,
+        depth: Int,
+        fetched: MutableList<String>,
+    ) {
+        if (depth > MAX_TREE_DEPTH) {
+            throw DavException(0, "PROPFIND", dirPath, "目录层级超过 $MAX_TREE_DEPTH 层，已停止下载")
+        }
+        val resp = request("PROPFIND", dirPath, PROPFIND_DEPTH1, depth = "1")
+        if (resp.status.value != 207) {
+            throw DavException(resp.status.value, "PROPFIND", dirPath, resp.bodyAsText())
+        }
+        for (e in DavXml.parse(resp.bodyAsText())) {
+            if (samePath(e.path, dirPath)) continue
+            if (e.isCollection) {
+                downloadTree(e.path, basePath, destRoot, depth + 1, fetched)
+            } else {
+                val rel = DavProtocol.percentDecode(e.path)
+                    .removePrefix(DavProtocol.percentDecode(basePath))
+                    .trimStart('/')
+                if (rel.isEmpty()) continue
+                val bytes = getOrThrow(e.path).body<ByteArray>()
+                val dest = "$destRoot/$rel"
+                fs.mkdirs(dest.substringBeforeLast('/'))
+                if (!fs.writeBytes(dest, bytes)) throw DavException(0, "GET", e.path, "写本地失败：$dest")
+                fetched += rel
+            }
+        }
+    }
+
 
     override suspend fun download(remote: RemoteSlot, target: ResourceRef): Result<ResourceRef> = runCatching {
         val (gameId, slotPath) = slotOf[remote.versionKey]
             ?: throw DavException(0, "GET", remote.versionKey, "先 list 再 download：缺少槽位上下文")
 
         if (remote.members.isNotEmpty()) {
-            for (name in remote.members) {
-                val url = DavProtocol.versionUrl(gameId, slotPath, remote.versionKey) + "/" + DavProtocol.esc(name)
-                val bytes = getOrThrow(url).body<ByteArray>()
-                val dest = (target as ResourceRef.FsPath).path.trimEnd('/') + "/" + name
-                if (!fs.writeBytes(dest, bytes)) throw DavException(0, "GET", url, "写本地失败：$dest")
-            }
+            // 目录型版本：**递归**下载。
+            //
+            // 以前这里只按 `members` 逐条 GET，而 members 只是版本目录下的一级名字。
+            // PSP 的存档目录是扁平的（DATA.BIN / PARAM.SFS ...），所以一直没暴露；
+            // 自定义目录（v1.35）整目录上传后，一级成员可能是 `game1/`、`game2/` 这种子目录，
+            // GET 一个目录拿到的是 HTML/403——恢复会整条失败。
+            val destRoot = (target as ResourceRef.FsPath).path.trimEnd('/')
+            val base = DavProtocol.versionUrl(gameId, slotPath, remote.versionKey)
+            val fetched = ArrayList<String>()
+            downloadTree(base, base, destRoot, 0, fetched)
+            if (fetched.isEmpty()) throw DavException(0, "GET", base, "云端版本目录里没有文件")
             return@runCatching target
         }
 
@@ -393,4 +437,9 @@ class WebDavBackend(
     }
 
     private fun randomToken(): String = Random.nextLong().toULong().toString(16)
+
+    private companion object {
+        /** 云端版本目录递归下载的深度上限：挡住被改坏的清单把下载带进无底洞。 */
+        const val MAX_TREE_DEPTH = 8
+    }
 }

@@ -10,6 +10,7 @@ import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.emulator.isCustomRoot
 import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.SyncDecision
@@ -368,6 +369,10 @@ class DavRemoteReconciler(
     private fun backupLocal(binding: RootBinding, slot: SaveSlot, now: Long) {
         val path = (slot.localRef as? ResourceRef.FsPath)?.path ?: return
         if (slot.relativePath.isEmpty()) return
+        // 自定义目录（整目录一份存档）不能备份到目录内部：`.savesync-bak/` 会被当成
+        // 存档内容一起上传，hash 每轮都变 → 无限重传、云端版本爆炸。
+        // 这条目录的备份责任交给用户（恢复页文案已说明"不额外备份"）
+        if (binding.isCustomRoot) return
         val dest = "${binding.path}/$BACKUP_DIR/${slot.relativePath}.bak-$now"
         ensureDirs(dest.substringBeforeLast('/'))
         when (fs.kind(path)) {

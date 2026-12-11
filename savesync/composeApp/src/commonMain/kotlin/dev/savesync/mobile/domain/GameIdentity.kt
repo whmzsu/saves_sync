@@ -1,5 +1,7 @@
 package dev.savesync.mobile.domain
 
+import dev.savesync.mobile.util.sha256Hex
+
 /**
  * 游戏身份（架构 §3.1）。
  *
@@ -26,10 +28,25 @@ object GameIds {
     const val PLATFORM_PSP = "psp"
     const val PLATFORM_RETROARCH = "retroarch"
 
+    /** 自定义目录（v1.35）：不解析任何模拟器规则，整个目录就是一个存档。 */
+    const val PLATFORM_CUSTOM = "custom"
+
     /** 扁平布局（`sort_savefiles_enable = false`）下没有 core 段，用这个占位保持键结构一致。 */
     const val FLAT_CORE = "_flat"
 
     fun psp(saveDirName: String): String = "$PLATFORM_PSP:$saveDirName"
+
+    /**
+     * 自定义目录的 `gameId`：`custom:<名称>`。
+     *
+     * 键必须与**本机路径**无关，否则换机就废了：新机器上同一个存档集多半挂在
+     * 另一个路径下（`/sdcard/GBA` vs `/storage/emulated/0/GBA`），按路径 hash 当键，
+     * 云端旧版本会对不上任何东西。所以身份就是用户起的名字——这也是"自定义模拟器名称"
+     * 真正的语义：名字是身份，路径只是这台机器的落点。
+     *
+     * 代价：**改名等于换一个游戏**，云端旧版本留在旧名字下（界面上要写清楚）。
+     */
+    fun custom(name: String): String = "$PLATFORM_CUSTOM:$name"
 
     fun retroArch(core: String?, romFileNameWithoutExt: String): String {
         val safeCore = core?.takeIf { it.isNotBlank() } ?: FLAT_CORE

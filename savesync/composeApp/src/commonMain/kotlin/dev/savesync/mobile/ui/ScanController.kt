@@ -1,6 +1,7 @@
 package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.sync.CustomProbeResult
 import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.RootCandidate
@@ -28,6 +29,13 @@ data class CustomRootUiState(
     val pickerNote: String? = null,
     val saving: Boolean = false,
     /**
+     * 自定义目录的名字（v1.35）。只对"整个目录"这种类型有效；
+     * 内置模拟器（PPSSPP / RetroArch）的标题由适配器决定，这里永远是空串。
+     */
+    val name: String = "",
+    /** 是否允许改名：只有自定义目录可以。 */
+    val allowRename: Boolean = false,
+    /**
      * 改目录场景：类型由目标模拟器固定，**不显示类型选择**。
      * 首页「修改存档目录」进来时置 true——让用户重选类型既多余、又容易选错（选错=存档识别规则错）。
      */
@@ -37,6 +45,11 @@ data class CustomRootUiState(
 
     /** 可以落库：探针通过、且不是"宽得不像存档目录"。 */
     val canConfirm: Boolean get() = checked?.let { it.usable && !it.broad } == true
+
+    /** 可以跑探针：路径非空；自定义目录还要求有名字（名字就是它的身份）。 */
+    val canCheck: Boolean
+        get() = !checking && path.isNotBlank() && typeId != null &&
+            (!allowRename || name.isNotBlank())
 
     /** 探针通过但一个存档都没认出来——大概率选错目录，确认按钮要换个说法。 */
     val emptyLooking: Boolean get() = checked?.let { it.usable && it.evidence.saveCount == 0 } == true
@@ -73,7 +86,8 @@ class ScanController(
     private val confirmer: suspend (List<RootBinding>) -> Int,
     /** 可手动指定目录的类型；空 = 这个构建不支持（老装配处不用改）。 */
     private val customTypes: () -> List<CustomRootType> = { emptyList() },
-    private val customProber: suspend (String, String) -> CustomProbeResult = { _, _ ->
+    /** 探针：适配器 id、目录路径、用户起的名字（自定义目录靠名字当身份，见 WholeDirAdapter）。 */
+    private val customProber: suspend (String, String, String) -> CustomProbeResult = { _, _, _ ->
         CustomProbeResult.Refused("这个版本还不支持手动指定目录")
     },
     /**
@@ -191,13 +205,17 @@ class ScanController(
      */
     fun openCustom(prefillAdapterId: String? = null, prefillPath: String? = null) {
         val types = runCatching { customTypes() }.getOrDefault(emptyList())
-        val picked = types.firstOrNull { it.adapterId == prefillAdapterId } ?: types.firstOrNull()
+        // v1.35：表单只剩「名字 + 目录」。不再让用户先答"这是哪个模拟器"——
+        // 自定义目录一律按"整个目录一份存档"处理，类型固定是 custom。
+        // 想让 PPSSPP 用非标准路径，走行内「修改存档目录」（那里类型是锁定的，本来就该锁）。
+        val picked = types.firstOrNull { it.adapterId == WholeDirAdapter.ID } ?: types.firstOrNull()
         _state.value = _state.value.copy(
             custom = CustomRootUiState(
                 open = true,
                 types = types,
                 typeId = picked?.adapterId,
-                path = prefillPath?.takeIf { it.isNotBlank() } ?: picked?.pathHint.orEmpty(),
+                path = prefillPath?.takeIf { it.isNotBlank() } ?: "",
+                allowRename = picked?.adapterId == WholeDirAdapter.ID,
                 refused = if (types.isEmpty()) "这个版本还不支持手动指定目录" else null,
             ),
         )
@@ -215,15 +233,24 @@ class ScanController(
      *   让用户重选既多余又容易选错（选错类型 = 存档识别规则错 = "0 个存档"却一切正常）。
      * - 不需要先扫描：直接带着目标 emulatorId + 当前路径就开，页面上只出现这一个模拟器。
      */
-    fun openEditRoot(adapterId: String, currentPath: String) {
+    fun openEditRoot(adapterId: String, currentPath: String, currentName: String? = null) {
         val types = runCatching { customTypes() }.getOrDefault(emptyList())
-        val picked = types.firstOrNull { it.adapterId == adapterId }
+        val custom = WholeDirAdapter.isCustomEmulatorId(adapterId)
+        // 自定义目录的 emulatorId 是 `custom:<hash8>`，类型列表里只有模板项；按类型 id 找不到，
+        // 所以这里按"是不是自定义"来决定用哪一项
+        val picked = if (custom) {
+            types.firstOrNull { it.adapterId == WholeDirAdapter.ID }
+        } else {
+            types.firstOrNull { it.adapterId == adapterId }
+        }
         _state.value = _state.value.copy(
             custom = CustomRootUiState(
                 open = true,
                 types = types,
                 typeId = picked?.adapterId,
                 path = currentPath,
+                name = currentName.orEmpty(),
+                allowRename = custom,
                 lockType = true,
                 refused = if (picked == null) "这个模拟器不支持修改目录" else null,
             ),
@@ -245,6 +272,12 @@ class ScanController(
                 refused = null,
             ),
         )
+    }
+
+    fun setCustomName(name: String) {
+        val c = _state.value.custom
+        // 改名不影响探针结论（探针只看目录能不能读写），所以不清 checked
+        _state.value = _state.value.copy(custom = c.copy(name = name))
     }
 
     fun setCustomPath(path: String) {
@@ -281,8 +314,11 @@ class ScanController(
     suspend fun checkCustom() {
         val c = _state.value.custom
         val adapterId = c.typeId ?: return
+        // 没名字（自定义目录）或没路径时按钮本来就是灰的；真被调用也不许跑——
+        // 探针会给"没有身份"的目录建一条绑定，落库后就是一张没法跨设备对齐的卡片
+        if (!c.canCheck) return
         _state.value = _state.value.copy(custom = c.copy(checking = true, checked = null, refused = null))
-        val result = runCatching { customProber(adapterId, c.path) }.getOrElse {
+        val result = runCatching { customProber(adapterId, c.path, c.name) }.getOrElse {
             CustomProbeResult.Refused(it.message ?: "检查失败")
         }
         val now = _state.value.custom
@@ -297,7 +333,11 @@ class ScanController(
     /** 确认并落库。返回是否写入（false 时原因在 [CustomRootUiState.refused]）。 */
     suspend fun confirmCustom(): Boolean {
         val c = _state.value.custom
-        val binding = c.checked?.binding ?: return false
+        // 名字随绑定一起落库：主页与恢复页的标题都读它。
+        // 留空按"没起名"处理（null），界面会退回目录名——不塞一个空串进去当标题
+        val label = c.name.trim().takeIf { it.isNotEmpty() }
+        val binding = (c.checked?.binding ?: return false)
+            .let { if (c.allowRename) it.copy(customLabel = label) else it }
         if (!c.canConfirm) {
             _state.value = _state.value.copy(
                 custom = c.copy(refused = "这个目录现在还不能用，先看上面的探针结论"),

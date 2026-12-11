@@ -12,6 +12,7 @@ CREATE TABLE root_binding (
     validatedAt      INTEGER,
     validatedUptime  INTEGER,                                -- 校验时的开机时长（判重启）
     note             TEXT,
+    customLabel      TEXT,                                   -- 自定义目录的用户命名（v1.35），内置模拟器为 NULL
     createdAt        INTEGER NOT NULL,
     PRIMARY KEY (emulatorId, rootKey, path)
 );
@@ -34,8 +35,8 @@ SELECT * FROM root_binding WHERE emulatorId = ? AND rootKey = ? AND state = 'ACT
 upsert:
 INSERT INTO root_binding(
     emulatorId, rootKey, path, displayPath, state, source, capability,
-    validatedAt, validatedUptime, note, createdAt
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    validatedAt, validatedUptime, note, customLabel, createdAt
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(emulatorId, rootKey, path) DO UPDATE SET
     -- 重新激活必须把 SUPERSEDED 拉回 ACTIVE：否则"改回原来的目录"会写成功却仍然是死行
     state = 'ACTIVE',
@@ -44,7 +45,9 @@ ON CONFLICT(emulatorId, rootKey, path) DO UPDATE SET
     capability = excluded.capability,
     validatedAt = excluded.validatedAt,
     validatedUptime = excluded.validatedUptime,
-    note = excluded.note;
+    note = excluded.note,
+    customLabel = excluded.customLabel;
+
 
 -- 切换时先把这个 rootKey 下其他 ACTIVE 行降级（同一 rootKey 只允许一条 ACTIVE）
 supersedeOthers:

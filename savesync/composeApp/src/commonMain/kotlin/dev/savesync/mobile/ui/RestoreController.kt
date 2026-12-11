@@ -1,6 +1,7 @@
 package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.sync.LocalPresence
+import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.sync.PullItem
 import dev.savesync.mobile.sync.PullOutcome
 import dev.savesync.mobile.sync.PullPlan
@@ -163,6 +164,12 @@ class RestoreController(
             item.problem != null -> item.problem
             item.local == LocalPresence.MISSING -> "云端有 · 本地没有"
             item.local == LocalPresence.SAME -> "已一致"
+            // 自定义目录（整目录一份存档）要在文案上说实话：写回是按文件覆盖，
+            // 本地多出来的文件保留，而且**不留 .bak**——备份会被写进这个目录本身，
+            // 下一轮就当成存档内容一起上传，hash 每轮都变、云端版本爆炸
+            item.local == LocalPresence.DIFFERENT &&
+                item.ref.gameId.startsWith("${GameIds.PLATFORM_CUSTOM}:") ->
+                "本地已有不同版本（勾选会按文件覆盖，多出来的文件保留，不额外备份）"
             item.local == LocalPresence.DIFFERENT -> "本地已有不同版本（勾选会覆盖，会留 .bak）"
             else -> "本地读不出来"
         }

@@ -1,6 +1,7 @@
 package dev.savesync.mobile.sync
 
 import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.PathPolicy
@@ -93,18 +94,23 @@ class RootValidator(
         val warning = if (cleaned) null else "探针文件无法删除，该目录可能只允许新建不允许删除"
 
         // ---- 第 3 步：被同步方可写 ----
-        when (policy.peerCanWrite(path, emulatorId)) {
-            PeerVerdict.DENIED -> return RootValidation.readOnly(
-                Step.PEER_WRITABLE,
-                "本应用能写，但 $emulatorId 在此目录写档会被系统拒绝（不在可写白名单内）",
-                path,
-            )
-            PeerVerdict.UNKNOWN -> return RootValidation(
-                capability = RootCapability.READ_WRITE,
-                canonicalPath = path,
-                warning = "无法确认 $emulatorId 能否写入该目录，请先让它自己在此存一次档",
-            )
-            PeerVerdict.ALLOWED -> Unit
+        // 自定义目录**没有"被同步方"**：它不属于任何模拟器，用户指到哪就是哪，
+        // 不存在"模拟器写不进去"这回事。照常检查只会得到一句无意义的
+        // "请先让它自己在此存一次档"——那句话在自定义目录上根本无从执行。
+        if (!WholeDirAdapter.isCustomEmulatorId(emulatorId)) {
+            when (policy.peerCanWrite(path, emulatorId)) {
+                PeerVerdict.DENIED -> return RootValidation.readOnly(
+                    Step.PEER_WRITABLE,
+                    "本应用能写，但 $emulatorId 在此目录写档会被系统拒绝（不在可写白名单内）",
+                    path,
+                )
+                PeerVerdict.UNKNOWN -> return RootValidation(
+                    capability = RootCapability.READ_WRITE,
+                    canonicalPath = path,
+                    warning = "无法确认 $emulatorId 能否写入该目录，请先让它自己在此存一次档",
+                )
+                PeerVerdict.ALLOWED -> Unit
+            }
         }
 
         return RootValidation(

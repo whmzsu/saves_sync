@@ -1,6 +1,8 @@
 package dev.savesync.mobile.sync
 
 import dev.savesync.mobile.domain.GameIdentity
+import dev.savesync.mobile.domain.GameIds
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.domain.RemoteSlot
 import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
@@ -151,9 +153,12 @@ class CloudPullService(
         val bindingCache = HashMap<String, RootBinding?>()
         val items = refs.map { ref ->
             val adapter = adapters.byGameId(ref.gameId)
-            val binding = adapter?.let { a ->
-                bindingCache.getOrPut(a.id) {
-                    bindings.activeByEmulator(a.id)
+            // 自定义目录的 emulatorId 就是 gameId（名字即身份），一个名字一个绑定；
+            // 内置模拟器仍按 adapter.id 查（一个模拟器一条可用根）
+            val bindingOwner = if (adapter?.id == WholeDirAdapter.ID) ref.gameId else adapter?.id
+            val binding = adapter?.let {
+                bindingCache.getOrPut(bindingOwner!!) {
+                    bindings.activeByEmulator(bindingOwner!!)
                         .firstOrNull { b -> b.capability == RootCapability.READ_WRITE }
                 }
             }
@@ -192,7 +197,9 @@ class CloudPullService(
         val allVersions = backend.list(ref.gameId, ref.slotPath).getOrNull().orEmpty()
         val remote = allVersions.firstOrNull() ?: return blocked("云端没有可用版本")
 
-        val localPath = join(binding.path, ref.slotPath)
+        // 整目录槽位的"本地路径"就是绑定目录本身，**不能再拼 slotPath**：
+        // 拼上去会得到 `/…/GBA/GBA`（或 `/…/GBA/root`），写回时凭空多一层，等于写错地方
+        val localPath = if (adapter.id == WholeDirAdapter.ID) binding.path else join(binding.path, ref.slotPath)
         val local = localStateOf(localPath, ref.slotKind, remote)
         return PullItem(
             ref = ref,
@@ -358,11 +365,17 @@ class CloudPullService(
     private fun emulatorNameOf(emulatorId: String): String = when (emulatorId) {
         "ppsspp" -> "PPSSPP"
         "retroarch" -> "RetroArch"
+        WholeDirAdapter.ID -> "自定义目录"
         else -> emulatorId
     }
 
     /** 显示名只用于列表标题：存档目录名去掉扩展名，取不到就原样显示。 */
     private fun displayNameOfSlot(ref: RemoteSlotRef): String {
+        // 自定义目录：槽位名恒为 `root`（见 WholeDirAdapter），标题要用 gameId 里的名字，
+        // 否则恢复页上一排都是 "root"
+        if (ref.gameId.startsWith("${GameIds.PLATFORM_CUSTOM}:")) {
+            return ref.gameId.substringAfter(':').ifBlank { "自定义目录" }
+        }
         val tail = ref.slotPath.substringAfterLast('/').ifEmpty { ref.gameId.substringAfterLast('/') }
         val stem = tail.substringBeforeLast('.')
         return stem.ifEmpty { tail }

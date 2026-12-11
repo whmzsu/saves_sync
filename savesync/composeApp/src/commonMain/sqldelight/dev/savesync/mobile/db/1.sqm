@@ -1,0 +1,3 @@
+-- v1 → v2（v1.35）：给自定义目录加用户命名。
+-- 加列而不是建表：root_binding 是事实表，重建等于"路径未确认"，用户得重新扫一遍。
+ALTER TABLE root_binding ADD COLUMN customLabel TEXT;

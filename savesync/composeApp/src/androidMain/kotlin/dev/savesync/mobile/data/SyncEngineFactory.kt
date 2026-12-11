@@ -4,6 +4,7 @@ import android.content.Context
 import dev.savesync.mobile.db.SaveSyncDb
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.AndroidFileOps
 import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.WebDavBackend
@@ -42,14 +43,23 @@ class SyncEngineFactory(
     private val inventory = AndroidPackageInventory(context)
     private val reboot = SharedPrefsRebootDetector(db.appSettingQueries)
 
-    /** M2 只注册已实现的两个适配器；加新模拟器只需 `adapters += XxxAdapter(...)`。 */
+    /** 加新模拟器只需 `adapters += XxxAdapter(...)`。 */
     private val adapters: List<EmulatorAdapter> = listOf(
         PpssppAdapter(fs, inventory),
         RetroArchAdapter(fs, inventory),
+        // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
+        WholeDirAdapter(fs),
     )
 
     private val registry = object : AdapterRegistry {
-        override fun byEmulatorId(id: String): EmulatorAdapter? = adapters.firstOrNull { it.id == id }
+        /**
+         * 自定义目录的 `emulatorId` 带路径 hash（`custom:<hash8>`），不可能逐个注册，
+         * 所以按前缀认领到同一个适配器。其余仍走 id 精确匹配。
+         */
+        override fun byEmulatorId(id: String): EmulatorAdapter? =
+            adapters.firstOrNull { it.id == id }
+                ?: adapters.firstOrNull { it.id == WholeDirAdapter.ID && WholeDirAdapter.isCustomEmulatorId(id) }
+
         override fun all(): List<EmulatorAdapter> = adapters
 
         /**
@@ -68,6 +78,14 @@ class SyncEngineFactory(
                 label = "RetroArch",
                 rootKey = RetroArchAdapter.ROOT_KEY,
                 pathHint = "/storage/emulated/0/RetroArch/saves",
+            )
+            // 整目录（v1.35）：rootKey 由路径派生，这里给的是"模板"，真正的值在
+            // ScanService.probeCustomRoot 里用 WholeDirAdapter.rootKeyOf(path) 覆盖
+            WholeDirAdapter.ID -> CustomRootType(
+                adapterId = WholeDirAdapter.ID,
+                label = "整个目录",
+                rootKey = "dir",
+                pathHint = "/storage/emulated/0/…",
             )
             else -> null
         }

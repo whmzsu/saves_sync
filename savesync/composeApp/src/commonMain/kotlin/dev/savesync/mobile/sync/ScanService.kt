@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 
@@ -177,7 +178,7 @@ class ScanService(
      *    "存档全没了"（M0 那个毁档形态）。创建目录是文件管理器的活，不是我们的。
      * 2. 路径必须先过 `fs.kind` 再进探针，理由同上：不能给探针任何造目录的机会。
      */
-    suspend fun probeCustomRoot(adapterId: String, rawPath: String): CustomProbeResult {
+    suspend fun probeCustomRoot(adapterId: String, rawPath: String, name: String = ""): CustomProbeResult {
         val type = adapters.customRootType(adapterId)
             ?: return CustomProbeResult.Refused("这个模拟器还不支持手动指定目录")
         val adapter = adapters.byEmulatorId(adapterId)
@@ -202,15 +203,24 @@ class ScanService(
             .getOrDefault(emptyList())
             .map { keyOf(it) }
             .toSet()
+        // 自定义目录（v1.35）：身份是**用户起的名字**，不是路径——换机后目录多半换了落点，
+        // 按路径当键会让云端旧版本对新机器完全失联。名字空则拒绝：没名字就没法跨设备对齐
+        val custom = adapterId == WholeDirAdapter.ID
+        val label = name.trim()
+        if (custom && label.isEmpty()) {
+            return CustomProbeResult.Refused("先给它起个名字——换机时靠这个名字对上同一份存档")
+        }
         val candidate = RootBinding(
-            emulatorId = adapterId,
-            // 沿用适配器的 rootKey：confirm 时 supersedeOthers 会把这个 rootKey 的旧行挤掉，
-            // 于是"手动指定的目录"就是"这个模拟器现在用的目录"，不会并存两个 ACTIVE 根
-            rootKey = type.rootKey,
+            emulatorId = if (custom) WholeDirAdapter.emulatorIdOf(label) else adapterId,
+            // 内置模拟器沿用适配器的 rootKey：confirm 时 supersedeOthers 会把这个 rootKey 的旧行挤掉，
+            // 于是"手动指定的目录"就是"这个模拟器现在用的目录"，不会并存两个 ACTIVE 根。
+            // 自定义目录固定一个 rootKey：一个名字只能绑一个目录
+            rootKey = if (custom) WholeDirAdapter.ROOT_KEY else type.rootKey,
             path = path,
             // UI 唯一锚点：用户看到的是他自己输入的原文，不是 canonical 后的 emulated/0
             displayPath = typed,
             source = RootSource.USER_SELECTED,
+            customLabel = if (custom) label else null,
         )
         return CustomProbeResult.Probed(probe(adapter, candidate, activeKeys), type)
     }
@@ -355,12 +365,21 @@ class ScanService(
             emptyList()
         }
         val evidence = evidenceOf(binding.path, slots)
-        val broad = evidence.entryCount > BROAD_ENTRY_LIMIT
-        val broadNote = if (broad) {
-            "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
+        // 自定义目录是「整个目录一份存档」，一级条目数不再是有效判据——
+        // 一个真有 20 个游戏存档的目录看着很正常。这里改用**体量**：
+        // 整目录会被整个传上云，选到 /sdcard 这种根时一级条目也许不多，但文件数/体积会爆
+        val customBulk = if (adapter.id == WholeDirAdapter.ID) bulkOf(fs, binding.path) else null
+        val broad = evidence.entryCount > BROAD_ENTRY_LIMIT ||
+            (customBulk != null && (customBulk.first > MAX_CUSTOM_FILES || customBulk.second > MAX_CUSTOM_BYTES))
+        val broadNote = when {
+            customBulk != null && customBulk.first > MAX_CUSTOM_FILES ->
+                "这个目录下有 ${customBulk.first} 个文件（${mbText(customBulk.second)}），" +
+                    "整个目录会作为一份存档上传；请确认没有选到存储根或公共目录"
+            customBulk != null && customBulk.second > MAX_CUSTOM_BYTES ->
+                "这个目录共 ${mbText(customBulk.second)}，整个目录会作为一份存档上传；请确认路径是否正确"
+            broad -> "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
                 "请确认路径是否选到了存储根或公共目录"
-        } else {
-            null
+            else -> null
         }
         return RootCandidate(
             binding = binding,
@@ -388,6 +407,44 @@ class ScanService(
  * 若干 core 目录。200 已经是极其宽松的上界——超了基本就是选到了存储根/公共目录。
  */
 internal const val BROAD_ENTRY_LIMIT = 200
+
+/**
+ * 自定义目录（整目录一份存档）的体量熔断（v1.35）。
+ *
+ * 一级条目数对"整个目录"没有判别力：一个真有 20 个游戏的存档目录看着很正常，
+ * 而 `/sdcard` 的一级目录也可能只有 10 个却装着几十 GB。所以这里数递归文件数与总字节。
+ * 阈值放宽到 5000 个文件 / 512 MB：真实存档目录（PSP 的 SAVEDATA、RetroArch 的 saves）
+ * 通常几十到几百个文件、几 MB 到几十 MB，离这条线很远。
+ */
+internal const val MAX_CUSTOM_FILES = 5_000
+internal const val MAX_CUSTOM_BYTES = 512L * 1024 * 1024
+
+/**
+ * 递归统计文件数与总字节。**不跟随符号链接**：`fs.list` 给的路径是实路径，
+ * 且这里只用 `isDirectory` 判断，不会因为 loop 无限递归。
+ */
+internal fun bulkOf(fs: FileOps, dir: String): Pair<Int, Long> {
+    var files = 0
+    var bytes = 0L
+    val stack = ArrayDeque<String>().apply { addLast(dir) }
+    while (stack.isNotEmpty()) {
+        val cur = stack.removeLast()
+        for (e in fs.list(cur) ?: emptyList()) {
+            if (e.isDirectory) stack.addLast(e.path) else {
+                files++
+                bytes += e.size
+            }
+        }
+    }
+    return files to bytes
+}
+
+/** 人类可读的体积（一位小数）。commonMain 没有 `String.format`，手算。 */
+internal fun mbText(bytes: Long): String {
+    val tenths = bytes * 10 / (1024 * 1024)
+    return "${tenths / 10}.${tenths % 10} MB"
+}
+
 
 /** 探针结论应用到绑定上的唯一写法，避免 probe/revalidate 两处字段漏改。 */
 private fun RootBinding.withValidation(

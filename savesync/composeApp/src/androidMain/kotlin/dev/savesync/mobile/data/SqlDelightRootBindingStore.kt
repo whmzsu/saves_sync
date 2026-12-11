@@ -44,6 +44,7 @@ class SqlDelightRootBindingStore(
                 validatedAt = binding.validatedAt,
                 validatedUptime = binding.validatedUptime,
                 note = binding.note,
+                customLabel = binding.customLabel,
                 createdAt = now(),
             )
         }
@@ -79,5 +80,6 @@ class SqlDelightRootBindingStore(
         validatedAt = validatedAt,
         validatedUptime = validatedUptime,
         note = note,
+        customLabel = customLabel,
     )
 }

@@ -92,14 +92,15 @@ interface RootBindingWriter {
 }
 
 /**
- * 「手动指定目录」时可选的类型（v1.24）。
+ * 「手动指定目录」时可选的类型（v1.24；v1.35 增加"整个目录"一种）。
  *
- * 关键取舍：**不发明"任意目录"这种新语义**，而是让用户选一个已知的模拟器类型、只换路径。
- * 于是槽位枚举仍由 `adapter.identify()` 决定（PPSSPP 的 `SAVEDATA/<GAMEID>/`、RetroArch 的
- * `saves/` 下那些 .srm），上传/下载/删除/恢复全部走同一条已验证的路径。
+ * v1.24 的取舍：让用户选一个**已知模拟器类型**、只换路径，槽位枚举仍由 `adapter.identify()`
+ * 决定（PPSSPP 的 `SAVEDATA/<GAMEID>/`、RetroArch 的 `saves/` 下那些 .srm），
+ * 上传/下载/删除/恢复全部走同一条已验证的路径。
  *
- * 若另立一个"通用目录适配器"（每个子项算一个槽位），`gameId` 的语义、云端清单的键、
- * 墓碑判定都要重做一遍——那是 v2 的事，不是补一个空按钮该付的代价。
+ * v1.35 追加 `custom`：不再要求用户先答"这是哪个模拟器"，**整个目录当一份存档**。
+ * 当初担心的成本（gameId 语义、云端清单键、墓碑判定）靠"路径 hash 当 gameId、
+ * 单个整目录槽位"绕开了——键结构没变，只是粒度粗了一档，代价是目录内不能单独恢复某个游戏。
  */
 data class CustomRootType(
     val adapterId: String,
@@ -136,9 +137,12 @@ interface AdapterRegistry {
         val platform = gameId.substringBefore(':', "")
         return all().firstOrNull { adapter ->
             when (platform) {
+                // v1.35：自定义目录的 gameId 是 `custom:<hash8>`，从前落到 else 分支，
+                // 会拿到「列表里第一个适配器」（PPSSPP）——恢复时用错的规则写回，必须显式认领
+                "custom" -> adapter.id == "custom"
                 "psp" -> adapter.id == "ppsspp"
                 "retroarch" -> adapter.id == "retroarch"
-                else -> true
+                else -> adapter.id != "custom"
             }
         }
     }

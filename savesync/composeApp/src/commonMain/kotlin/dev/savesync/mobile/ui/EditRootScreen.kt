@@ -49,9 +49,9 @@ fun EditRootScreen(
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    // 进页面即按目标模拟器开好表单（锁定类型、预填当前路径），不需要先扫描
+    // 进页面即按目标模拟器开好表单（锁定类型、预填当前路径/名称），不需要先扫描
     LaunchedEffect(adapterId, currentPath) {
-        if (!state.custom.open) controller.openEditRoot(adapterId, currentPath)
+        if (!state.custom.open) controller.openEditRoot(adapterId, currentPath, emulatorName)
     }
     // 保存成功 → 回首页刷新
     LaunchedEffect(state.saved) { if (state.saved) onDone() }
@@ -76,7 +76,7 @@ fun EditRootScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = { scope.launch { controller.checkCustom() } },
-                        enabled = !custom.checking && custom.path.isNotBlank() && custom.typeId != null,
+                        enabled = custom.canCheck,
                     ) { Text("检查这个目录") }
                     Spacer(Modifier.weight(1f))
                     Button(
@@ -124,6 +124,7 @@ fun EditRootScreen(
                 onType = {},          // 类型锁定，不允许切换；传空实现以防误触
                 onPath = controller::setCustomPath,
                 onPick = { scope.launch { controller.pickCustomPath() } },
+                onName = controller::setCustomName,
             )
             Spacer(Modifier.height(24.dp))
         }

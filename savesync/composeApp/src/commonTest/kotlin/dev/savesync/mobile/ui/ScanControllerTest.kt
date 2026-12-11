@@ -172,6 +172,8 @@ class ScanControllerTest {
     private val types = listOf(
         CustomRootType("ppsspp", "PPSSPP", "memstick", "/storage/emulated/0/PSP"),
         CustomRootType("retroarch", "RetroArch", "saves", "/storage/emulated/0/RetroArch/saves"),
+        // v1.35：添加自定义走"整目录"，它排在列表最后；openCustom 会优先选它
+        CustomRootType("custom", "整个目录", "dir", "/storage/emulated/0/…"),
     )
 
     @Test
@@ -181,7 +183,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { written = it.size; it.size },
             customTypes = { types },
-            customProber = { _, _ -> error("不该被调用：用户还没点检查") },
+            customProber = { _, _, _ -> error("不该被调用：用户还没点检查") },
         )
         c.start()
         c.openCustom()
@@ -198,11 +200,15 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { written += it; it.size },
             customTypes = { types },
-            customProber = { _, _ -> CustomProbeResult.Probed(probed, types.first()) },
+            customProber = { _, _, _ -> CustomProbeResult.Probed(probed, types.first()) },
         )
         c.start()
         c.openCustom()
-        assertEquals("/storage/emulated/0/PSP", c.state.value.custom.path, "预填示例路径，省得用户从零开始打")
+        c.setCustomName("测试目录")
+        // v1.35：自定义目录不再预填示例路径——猜一个路径出来，用户很容易直接点检查，
+        // 结果是在一个不存在的目录上跑探针
+        assertEquals("", c.state.value.custom.path, "路径必须由用户自己指定或从文件管理器选")
+        c.setCustomPath("/storage/emulated/0/MyPSP")
 
         c.checkCustom()
         assertNotNull(c.state.value.custom.checked)
@@ -218,17 +224,20 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _ -> CustomProbeResult.Probed(candidate("/a"), types.first()) },
+            customProber = { _, _, _ -> CustomProbeResult.Probed(candidate("/a"), types.first()) },
         )
         c.start()
         c.openCustom()
+        c.setCustomName("测试目录")
+        c.setCustomPath("/storage/emulated/0/MyPSP")
         c.checkCustom()
         assertNotNull(c.state.value.custom.checked)
 
         c.selectCustomType("retroarch")
 
         assertEquals(null, c.state.value.custom.checked, "换了类型，旧结论不再适用——不能让它继续亮绿灯")
-        assertEquals("/storage/emulated/0/RetroArch/saves", c.state.value.custom.path, "没改过路径就跟着换示例")
+        // 路径是用户自己填的（不是上一个类型的示例），换类型不能把它冲掉
+        assertEquals("/storage/emulated/0/MyPSP", c.state.value.custom.path, "用户填过的路径不跟着换类型走")
         assertFalse(c.state.value.custom.canConfirm)
     }
 
@@ -248,7 +257,8 @@ class ScanControllerTest {
 
         assertTrue(c.state.value.custom.open, "扫描结果不该把用户正看着的弹窗抹掉")
         assertEquals("/storage/emulated/0/Documents/PSP", c.state.value.custom.path, "预填的路径也要留着")
-        assertEquals("ppsspp", c.state.value.custom.typeId)
+        // v1.35：添加自定义不再让用户选类型，固定走"整目录"；prefillAdapterId 已不参与选择
+        assertEquals("custom", c.state.value.custom.typeId)
     }
 
     @Test
@@ -256,16 +266,63 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _ -> CustomProbeResult.Refused("/storage/emulated/0/MyPSP 不存在") },
+            customProber = { _, _, _ -> CustomProbeResult.Refused("/storage/emulated/0/MyPSP 不存在") },
         )
         c.start()
         c.openCustom()
+        c.setCustomName("测试目录")
         c.setCustomPath("/storage/emulated/0/MyPSP")
         c.checkCustom()
 
         assertEquals("/storage/emulated/0/MyPSP 不存在", c.state.value.custom.refused)
         assertFalse(c.state.value.custom.canConfirm)
         assertFalse(c.confirmCustom())
+    }
+
+    @Test
+    fun `自定义目录没起名字不许检查`() = runBlocking<Unit> {
+        var probed = 0
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customProber = { _, _, _ -> probed++; CustomProbeResult.Probed(candidate("/x"), types.last()) },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomPath("/storage/emulated/0/GBA")
+
+        assertFalse(c.state.value.custom.canCheck, "没名字就没法跨设备对齐同一份存档")
+        c.checkCustom()
+        assertEquals(0, probed, "按钮该是灰的，检查只可能被代码绕过；这里确认它连一次都没跑")
+    }
+
+    @Test
+    fun `名字就是身份 落库时用它当 emulatorId`() = runBlocking<Unit> {
+        val written = mutableListOf<RootBinding>()
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { written += it; it.size },
+            customTypes = { types },
+            customProber = { _, _, name ->
+                // 探针按名字派生身份（与 ScanService 一致），这里模拟同样的结果
+                CustomProbeResult.Probed(
+                    candidate("/storage/emulated/0/GBA").let {
+                        it.copy(binding = it.binding.copy(emulatorId = "custom:$name", customLabel = name))
+                    },
+                    types.last(),
+                )
+            },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomName("小霸王")
+        c.setCustomPath("/storage/emulated/0/GBA")
+        c.checkCustom()
+        assertTrue(c.confirmCustom())
+
+        assertEquals("custom:小霸王", written.single().emulatorId, "换机后靠这个名字对上云端，路径不参与")
+        assertEquals("小霸王", written.single().customLabel)
     }
 
     // ── 系统目录选择器（v1.27）───────────────────────────────────────────────────
@@ -276,11 +333,12 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _ -> CustomProbeResult.Probed(candidate("/old"), types.first()) },
+            customProber = { _, _, _ -> CustomProbeResult.Probed(candidate("/old"), types.first()) },
             pickDirectory = { "/storage/emulated/0/ppsspp/PSP" },
         )
         c.start()
         c.openCustom()
+        c.setCustomName("测试目录")
         c.setCustomPath("/old")
         c.checkCustom()
         assertNotNull(c.state.value.custom.checked, "先跑过探针，确认下面的测试真的清掉了它")
@@ -303,6 +361,7 @@ class ScanControllerTest {
         )
         c.start()
         c.openCustom()
+        c.setCustomName("测试目录")
         c.setCustomPath("/storage/emulated/0/Documents/PSP")
 
         c.pickCustomPath()

@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.savesync.mobile.emulator.WholeDirAdapter
 
 /**
  * 指定/修改存档目录的**表单主体**，扫描页对话框与「修改存档目录」独立页共用。
@@ -34,10 +35,37 @@ internal fun CustomRootFormBody(
     onType: (String) -> Unit,
     onPath: (String) -> Unit,
     onPick: () -> Unit,
+    onName: (String) -> Unit = {},
 ) {
     val checked = state.checked
+    // 「整个目录」这种类型（v1.35）：只填名字 + 目录，不再问"这是哪个模拟器"。
+    // 判断只看当前选中的类型，不看 allowRename——从扫描页空态进来时同样要走这一支。
+    val wholeDir = state.type?.adapterId == WholeDirAdapter.ID
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (!state.lockType) {
+        if (wholeDir && state.lockType) {
+            // 改目录场景：名字是身份（云端 `gameId` 就是它），此刻改掉等于换一份存档，
+            // 所以这里只读展示。想换名字应当是"新建一个"，不是"改这一条"
+            Text(
+                "名称：${state.name.ifBlank { "（未命名）" }}　·　名字是它的身份，改名等于换一份存档，这里不能改",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (wholeDir) {
+            OutlinedTextField(
+                value = state.name,
+                onValueChange = onName,
+                singleLine = true,
+                label = { Text("名称") },
+                placeholder = { Text("例如：小霸王、GBA 存档") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "整个目录会作为一份存档同步：上传时整目录一起走，恢复时按文件覆盖回这个目录" +
+                    "（同名覆盖，本地多出来的文件保留）。目录里的每个游戏不能单独选版本。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (!state.lockType) {
             Text(
                 "选这个目录属于哪个模拟器——存档怎么识别跟着它走。",
                 fontSize = 13.sp,

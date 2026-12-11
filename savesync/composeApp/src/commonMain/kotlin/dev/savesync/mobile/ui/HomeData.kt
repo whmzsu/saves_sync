@@ -1,5 +1,6 @@
 package dev.savesync.mobile.ui
 
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.sync.AdapterRegistry
@@ -162,7 +163,15 @@ class HomeRepository(
             val effectiveSuccess = st.lastSuccessAt ?: global.lastSuccessAt
             EmulatorRow(
                 emulatorId = emulatorId,
-                displayName = nameOf(emulatorId),
+                // 自定义目录优先用用户起的名字；没起名退回目录名。
+                // 不能落到 defaultName(emulatorId)——那会显示成 "Custom:ab12cd34" 这种乱码
+                displayName = group.first().customLabel?.takeIf { it.isNotBlank() }
+                    ?: if (WholeDirAdapter.isCustomEmulatorId(emulatorId)) {
+                        val p = group.first().displayPath.ifBlank { group.first().path }
+                        p.trimEnd('/').substringAfterLast('/').ifBlank { "自定义目录" }
+                    } else {
+                        nameOf(emulatorId)
+                    },
                 path = group.first().displayPath.ifBlank { group.first().path },
                 absolutePath = group.first().path,
                 rootCount = group.size,

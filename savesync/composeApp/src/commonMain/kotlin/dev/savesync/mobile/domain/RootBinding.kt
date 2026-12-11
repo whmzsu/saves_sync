@@ -21,6 +21,14 @@ data class RootBinding(
     /** 校验时的开机时长（`elapsedRealtime`）；`nowUptime < validatedUptime` 即判定重启失效。 */
     val validatedUptime: Long? = null,
     val note: String? = null,
+    /**
+     * 用户给自定义目录起的名字（v1.35）。
+     *
+     * 只对「自定义目录」有意义：这类根没有 yaml 定义，`emulatorId` 是 `custom:<hash>`，
+     * 拿它当标题就成了乱码。内置模拟器恒为 null，标题仍由适配器决定。
+     * 空串按 null 处理——界面上不许出现一张空白标题的卡片。
+     */
+    val customLabel: String? = null,
 )
 
 enum class BindingState {
