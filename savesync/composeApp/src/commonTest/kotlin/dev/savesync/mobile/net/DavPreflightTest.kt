@@ -40,6 +40,14 @@ class DavPreflightTest {
         var conditionalHeaderSeen = false
         var moveOverwriteHeaderSeen = false
 
+        /**
+         * 可选的目录树：`路径(不含尾斜杠) → 子项 (路径, 是否目录)`。
+         *
+         * 只给计数相关的测试用——默认空，PROPFIND 仍只回自身一条，
+         * 与真实服务器「空目录返回自己」的行为一致。
+         */
+        var tree: Map<String, List<Pair<String, Boolean>>> = emptyMap()
+
         fun engine() = MockEngine { req ->
             val path = req.url.encodedPath
             when (req.method.value) {
@@ -90,10 +98,17 @@ class DavPreflightTest {
             headersOf(HttpHeaders.ContentType, "application/xml; charset=utf-8")
 
         private fun multistatus(path: String): String {
-            val self = """<D:response><D:href>$path/</D:href><D:propstat><D:prop>""" +
-                """<D:resourcetype><D:collection/></D:resourcetype></D:prop>""" +
+            val self = entry(path, isCollection = true)
+            val children = tree[path.trimEnd('/')].orEmpty()
+                .joinToString("") { (p, isCol) -> entry(p, isCol) }
+            return """<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">$self$children</D:multistatus>"""
+        }
+
+        private fun entry(path: String, isCollection: Boolean): String {
+            val type = if (isCollection) "<D:resourcetype><D:collection/></D:resourcetype>" else "<D:resourcetype/>"
+            val href = if (isCollection) "$path/" else path
+            return """<D:response><D:href>$href</D:href><D:propstat><D:prop>$type</D:prop>""" +
                 """<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"""
-            return """<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">$self</D:multistatus>"""
         }
     }
 
@@ -211,5 +226,55 @@ class DavPreflightTest {
         assertFalse(r.canSave)
         assertEquals(PreflightFatal.UNREACHABLE, r.fatal)
         assertTrue(r.statusText.contains("连不上"))
+    }
+
+    // ---- 云端存档计数（v1.31）----
+    // 回归点：旧实现写死「游戏目录下就是版本」，而 PSP 的真实结构是
+    // games/<游戏>/SAVEDATA/<游戏ID>/v<key>/，钻到 SAVEDATA 就停 → 真机 13 个游戏显示 0 个存档。
+
+    private val root = "/save-sync/v1"
+    private val gamesDir = "$root/games"
+
+    /** 树里塞两个游戏：PSP 目录型（三层）+ RetroArch 文件型（版本名带 .sav）。 */
+    private fun treeWithTwoShapes(): Map<String, List<Pair<String, Boolean>>> {
+        val pspGame = "$gamesDir/psp_ULJM05440-9bb4ac36"
+        val slot = "$pspGame/SAVEDATA/ULJM05440"
+        val raGame = "$gamesDir/retroarch__flat_034-54286525"
+        val raSlot = "$raGame/034.sav"
+        return mapOf(
+            gamesDir to listOf(pspGame to true, raGame to true),
+            pspGame to listOf("$pspGame/SAVEDATA" to true),
+            "$pspGame/SAVEDATA" to listOf(slot to true),
+            // 版本是目录，内部还有文件——内部文件不能重复计数
+            slot to listOf(
+                "$slot/v20261210T090008Z-d34612c0-8fc91f89" to true,
+                "$slot/v20261209T090008Z-d34612c0-11111111" to true,
+            ),
+            "$slot/v20261210T090008Z-d34612c0-8fc91f89" to listOf(
+                "$slot/v20261210T090008Z-d34612c0-8fc91f89/DATA.BIN" to false,
+                "$slot/v20261210T090008Z-d34612c0-8fc91f89/PARAM.SFS" to false,
+            ),
+            raGame to listOf(raSlot to true),
+            // 版本是文件，名字带 .sav 后缀（parseVersionKey 允许）
+            raSlot to listOf("$raSlot/v20261210T124912Z-d34612c0-42ffb80e.sav" to false),
+        )
+    }
+
+    @Test
+    fun `云端计数认得 PSP 的目录型版本与 RetroArch 的文件型版本`() = runTest {
+        val dav = FakeDav().apply { tree = treeWithTwoShapes() }
+        val r = preflight(dav, baseUrl = "https://cloud.example.com").run()
+
+        // 2 个 PSP 版本 + 1 个 RetroArch 版本；版本目录里的 DATA.BIN/PARAM.SFS 不算新存档
+        assertEquals(3, r.remoteCount)
+        assertTrue(r.statusText.contains("已发现 3 个云端存档"), r.statusText)
+    }
+
+    @Test
+    fun `云端没有游戏目录时计数为零 不报连不上`() = runTest {
+        val r = preflight(FakeDav(), baseUrl = "https://cloud.example.com").run()
+
+        assertEquals(0, r.remoteCount)
+        assertTrue(r.canSave, "空云端是新装的正常状态，不是故障")
     }
 }

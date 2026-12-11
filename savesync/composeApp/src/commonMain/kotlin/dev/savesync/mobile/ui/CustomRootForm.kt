@@ -120,5 +120,16 @@ internal fun CustomRootFormBody(
                 }
             }
         }
+
+        // 「确定/保存」在未检查前是灰的——按钮为什么点不动，这里得说，
+        // 否则用户改完路径发现存不了，只会以为应用卡住了。
+        // 文案不说"保存"：扫描页弹窗里同一个按钮叫「确认使用」，说具体名字会有一处对不上。
+        if (checked == null && !state.checking && state.path.isNotBlank()) {
+            Text(
+                "要先用「检查这个目录」验证它能读写——没通过就不允许确定，免得存下一个同步必然失败的目录。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

@@ -196,22 +196,54 @@ class DavPreflight(
         )
     }
 
-    /** 数云端版本文件数：每个游戏目录 `PROPFIND Depth:1`，只认能解析成 versionKey 的条目。 */
+    /**
+     * 数云端存档版本数。
+     *
+     * 云端目录**不是固定层数**——这是上一版的错：按 `games/<游戏>/<槽位>/v*.sav` 写死钻两层，
+     * 而 PSP 的实际结构是 `games/<游戏>/SAVEDATA/<游戏ID>/v<key>/`，钻到 `SAVEDATA` 就停了，
+     * 于是真机上 13 个游戏目录显示成「0 个云端存档」。
+     *
+     * 两种形态并存：
+     * - PSP：版本是**目录** `…/<游戏ID>/v<key>/<DATA.BIN…>`
+     * - RetroArch flat：版本是**文件** `…/<槽位>.sav/v<key>.sav`（槽位目录名里就带 `.sav`）
+     *
+     * 所以判据只有一条：名字能否解析成 versionKey（[DavProtocol.parseVersionKey] 允许 `.sav` 后缀），
+     * 与它是目录还是文件无关。命中即计数且不再往下钻——版本内部的文件属于同一个存档，不是新存档。
+     */
     private suspend fun countRemoteSaves(): Int {
-        val resp = call("PROPFIND", "${DavProtocol.ROOT}/${DavProtocol.GAMES}", depth = "1")
-        if (resp.status.value != 207) return 0
         val gamesRoot = "${DavProtocol.ROOT}/${DavProtocol.GAMES}"
+        val resp = call("PROPFIND", gamesRoot, depth = "1")
+        if (resp.status.value != 207) return 0
         val games = DavXml.parse(resp.bodyAsText())
             .filter { it.isCollection && !samePath(it.path, gamesRoot) }
             .take(MAX_GAMES)
+        // 预算按请求数算：每个槽位层都要一次 PROPFIND，云端大起来不能无限钻
+        val budget = intArrayOf(MAX_PROPFIND)
         var total = 0
         for (game in games) {
-            val r = runCatching { call("PROPFIND", game.path, depth = "1") }.getOrNull() ?: continue
-            if (r.status.value != 207) continue
-            total += DavXml.parse(r.bodyAsText()).count { DavProtocol.parseVersionKey(it.name) != null }
+            if (budget[0] <= 0) break
+            total += countVersionsUnder(game.path, depth = 1, budget = budget)
             if (total >= MAX_COUNT) return MAX_COUNT
         }
         return total
+    }
+
+    /** 递归数 [path] 下的版本条目；[depth] 从 1 起算，防止异常结构（自引用式的深目录）打转。 */
+    private suspend fun countVersionsUnder(path: String, depth: Int, budget: IntArray): Int {
+        if (depth > MAX_SLOT_DEPTH || budget[0] <= 0) return 0
+        budget[0] -= 1
+        val r = runCatching { call("PROPFIND", path, depth = "1") }.getOrNull() ?: return 0
+        if (r.status.value != 207) return 0
+        var n = 0
+        for (e in DavXml.parse(r.bodyAsText())) {
+            if (samePath(e.path, path)) continue
+            n += when {
+                DavProtocol.parseVersionKey(e.name) != null -> 1
+                e.isCollection -> countVersionsUnder(e.path, depth + 1, budget)
+                else -> 0
+            }
+        }
+        return n
     }
 
     private fun samePath(a: String, b: String): Boolean =
@@ -252,6 +284,12 @@ class DavPreflight(
         const val KEY_HTTPS = "https"
         const val MAX_GAMES = 50
         const val MAX_COUNT = 999
+
+        /** 槽位相对路径可以多级（`SAVEDATA/<游戏ID>`），留 5 层余量，同时挡住异常的自引用结构。 */
+        const val MAX_SLOT_DEPTH = 5
+
+        /** 计数的总请求预算：13 个游戏目录实测 34 次；给到 200 足够，又不会让预检卡太久。 */
+        const val MAX_PROPFIND = 200
     }
 }
 
