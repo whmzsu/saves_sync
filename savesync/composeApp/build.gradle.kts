@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -7,6 +8,21 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.sqldelight)
 }
+
+/**
+ * release 签名参数从 `local.properties`（不提交版本库）读，缺一项就当"没有签名配置"：
+ * `assembleRelease` 仍能出包，只是未签名、装不上。绝不把口令写进这个文件。
+ *
+ * keystore 放在仓库之外（`C:/Users/<user>/.savesync/savesync-release.jks`）：
+ * 它一旦丢了，已安装的用户就再也装不上后续版本的升级包，而放在仓库里会被 `git clean -xdf` 带走。
+ */
+val signProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val storeFileProp: String? = signProps.getProperty("savesync.storeFile")?.takeIf { it.isNotBlank() }
+val storePassProp: String? = signProps.getProperty("savesync.storePassword")?.takeIf { it.isNotBlank() }
+val hasSigning = storeFileProp != null && storePassProp != null && file(storeFileProp).exists()
 
 kotlin {
     androidTarget {
@@ -57,6 +73,17 @@ android {
         versionName = "0.2.0"
     }
 
+    signingConfigs {
+        if (hasSigning) {
+            create("release") {
+                storeFile = file(storeFileProp!!)
+                storePassword = storePassProp
+                keyAlias = signProps.getProperty("savesync.keyAlias", "savesync")
+                keyPassword = signProps.getProperty("savesync.keyPassword", storePassProp)
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -64,7 +91,19 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // 没有签名配置时保持未签名（debug 用不着它，release 也不会因为缺 keystore 就构建失败）
+            signingConfig = signingConfigs.findByName("release")
         }
+    }
+
+    lint {
+        /**
+         * `targetSdk = 29` 是架构定稿（§6.1 / §13）：只有它才能靠 `requestLegacyExternalStorage`
+         * 直接按路径读写 `/sdcard`，而整个同步引擎都建立在"给定绝对路径就能读写"之上。
+         * 这条 lint 规则检查的是"能不能上 Google Play"，而本应用是自己装 APK，不打算上架——
+         * 所以只关这一条，其余 lint 仍按默认执行（`lintVitalRelease` 是 fatal 级别的门）。
+         */
+        disable += "ExpiredTargetSdkVersion"
     }
 
     compileOptions {
