@@ -40,6 +40,12 @@ class AppContainer(
         )
     },
     val setAutoSync: suspend (Boolean) -> Unit = {},
+    /** 设置页：检查周期（只有 关/5/10/30/60 合法，store 内部会归一）。 */
+    val setPeriodMinutes: suspend (Int) -> Unit = {},
+    /** 设置页：单个模拟器的自动同步开关（故障隔离用，默认全开）。 */
+    val setEmulatorEnabled: suspend (String, Boolean) -> Unit = { _, _ -> },
+    /** 设置页「本机」里的版本号；空串 = 未注入，界面显示 "—" 而不是编一个。 */
+    val appVersion: String = "",
     /** 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。 */
     val runSync: suspend (SyncScope) -> SyncOutcome = { SyncOutcome(ran = false, note = "尚未连接云盘") },
     /**

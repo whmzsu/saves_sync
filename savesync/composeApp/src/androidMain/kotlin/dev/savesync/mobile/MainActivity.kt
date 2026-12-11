@@ -235,6 +235,9 @@ class MainActivity : ComponentActivity() {
                 )
             },
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },
+            setPeriodMinutes = { settingsStore.setPeriodMinutes(it) },
+            setEmulatorEnabled = { id, enabled -> settingsStore.setEmulatorEnabled(id, enabled) },
+            appVersion = appVersionName(),
             runSync = { scope -> runSyncWith(
                 TriggerSource.T4A_MANUAL_ALL.takeIf { scope == SyncScope.All } ?: TriggerSource.T4B_MANUAL_SINGLE,
                 scope, database, http, configStore, credentials, settingsStore, scanService,
@@ -356,6 +359,11 @@ class MainActivity : ComponentActivity() {
             errorMessage = c?.errorMessage,
         )
     }
+
+    /** 设置页「本机」显示的版本号：从包管理器读，读不到就留空（界面显示 "—"，不编一个）。 */
+    private fun appVersionName(): String = runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+    }.getOrDefault("")
 
     private fun hasStoragePermission(): Boolean =
         checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED

@@ -27,6 +27,11 @@ data class CustomRootUiState(
     /** 目录选择器的说明：不支持 / 取消 / 拿不到绝对路径时给用户看，不假装选成功。 */
     val pickerNote: String? = null,
     val saving: Boolean = false,
+    /**
+     * 改目录场景：类型由目标模拟器固定，**不显示类型选择**。
+     * 首页「修改存档目录」进来时置 true——让用户重选类型既多余、又容易选错（选错=存档识别规则错）。
+     */
+    val lockType: Boolean = false,
 ) {
     val type: CustomRootType? get() = types.firstOrNull { it.adapterId == typeId }
 
@@ -200,6 +205,29 @@ class ScanController(
 
     fun dismissCustom() {
         _state.value = _state.value.copy(custom = CustomRootUiState())
+    }
+
+    /**
+     * 修改某个模拟器的存档目录（首页行内「修改存档目录」专用）。
+     *
+     * 与 [openCustom] 的区别：
+     * - **锁定类型**（[CustomRootUiState.lockType] = true）：这个模拟器的存档识别规则是确定的，
+     *   让用户重选既多余又容易选错（选错类型 = 存档识别规则错 = "0 个存档"却一切正常）。
+     * - 不需要先扫描：直接带着目标 emulatorId + 当前路径就开，页面上只出现这一个模拟器。
+     */
+    fun openEditRoot(adapterId: String, currentPath: String) {
+        val types = runCatching { customTypes() }.getOrDefault(emptyList())
+        val picked = types.firstOrNull { it.adapterId == adapterId }
+        _state.value = _state.value.copy(
+            custom = CustomRootUiState(
+                open = true,
+                types = types,
+                typeId = picked?.adapterId,
+                path = currentPath,
+                lockType = true,
+                refused = if (picked == null) "这个模拟器不支持修改目录" else null,
+            ),
+        )
     }
 
     fun selectCustomType(adapterId: String) {

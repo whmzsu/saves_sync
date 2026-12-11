@@ -50,8 +50,8 @@ fun HomeScreen(
     onConnectCloud: () -> Unit = {},
     onScan: () -> Unit = {},
     onAddCustom: () -> Unit = {},
-    /** 改某个模拟器的目录：带上它的 emulatorId 与当前路径，弹窗里预填好（v1.24）。 */
-    onEditRoot: (String, String) -> Unit = { _, _ -> },
+    /** 改某个模拟器的目录：带上它的 emulatorId、当前绝对路径、显示名，进独立的改目录页（v1.26）。 */
+    onEditRoot: (String, String, String) -> Unit = { _, _, _ -> },
     /** 换机下拉（UI §4.9）：云端有、本机没有的存档。 */
     onRestore: () -> Unit = {},
     onSyncAll: () -> Unit = {},
@@ -143,9 +143,9 @@ fun HomeScreen(
                                 formatClock = formatClock,
                                 syncing = syncing,
                                 onSyncOne = { onSyncOne(row.emulatorId) },
-                                // 「改」= 改这个模拟器的目录（v1.24）。以前这里跳"重新扫描"：
-                                // 按钮写着"改"，做的事却是全机重扫——同一类假话。
-                                onEdit = { onEditRoot(row.emulatorId, row.absolutePath) },
+                                // 「改」= 改这个模拟器的存档目录（v1.26）。现在进独立页，只针对这一个模拟器，
+                                // 不再复用扫描页（那会在背景里列出一堆无关的模拟器）
+                                onEdit = { onEditRoot(row.emulatorId, row.absolutePath, row.displayName) },
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -382,12 +382,17 @@ private fun EmulatorRowCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(row.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.weight(1f))
+                // 标题可压缩：右侧「同步」「修改存档目录」文案较长，窄屏时让标题先让步、按钮不被挤掉
+                Text(
+                    row.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
                 TextButton(onClick = onSyncOne, enabled = !syncing && row.state != RowState.UNKNOWN) {
                     Text("同步")
                 }
-                TextButton(onClick = onEdit) { Text("改") }
+                TextButton(onClick = onEdit) { Text("修改存档目录") }
             }
             // 路径全文：优先折行，不省略（UI §4.2 第二条）
             Text(

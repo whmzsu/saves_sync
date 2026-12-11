@@ -59,6 +59,13 @@ data class HomeData(
     val cloudMeasuredAt: Long = 0L,
     val autoSyncEnabled: Boolean = true,
     val periodMinutes: Int = SettingsStore.DEFAULT_PERIOD_MINUTES,
+    /**
+     * 被单独关掉自动同步的模拟器（设置页"各模拟器"那组开关，v1.28）。
+     *
+     * 与主页行内的 [EmulatorRow.state] 不是一回事：那是"上次同步结果"，这是"用户意愿"。
+     * 主页行**不**因它变色——关掉自动同步的模拟器仍然可以被手动同步，状态点照旧反映事实。
+     */
+    val disabledEmulatorIds: Set<String> = emptySet(),
     val rows: List<EmulatorRow> = emptyList(),
     val lastFullSuccessAt: Long? = null,
     val lastLocalCheckAt: Long? = null,
@@ -122,6 +129,8 @@ class HomeRepository(
         val config = cloud()
         val auto = settings.autoSyncEnabled()
         val period = settings.periodMinutes()
+        // 读失败按"全开"处理：这是故障隔离开关，读不到就退回默认行为，不让整页数据跟着挂
+        val disabled = runCatching { settings.disabledEmulatorIds() }.getOrDefault(emptySet())
         val global = stateStore.get(SYNC_ALL)
         val active = runCatching { bindings.activeAll() }.getOrDefault(emptyList())
 
@@ -169,6 +178,7 @@ class HomeRepository(
             cloudMeasuredAt = config?.connectedAt ?: 0L,
             autoSyncEnabled = auto,
             periodMinutes = period,
+            disabledEmulatorIds = disabled,
             rows = rows,
             lastFullSuccessAt = global.lastSuccessAt,
             lastLocalCheckAt = global.lastLocalCheckAt,

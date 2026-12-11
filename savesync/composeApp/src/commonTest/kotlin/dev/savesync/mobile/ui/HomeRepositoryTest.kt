@@ -235,4 +235,18 @@ class HomeRepositoryTest {
         assertTrue(data.hasWritableRoot)
         assertTrue(data.ready, "还有一个好根，不该拦着不让同步")
     }
+
+    // ── v1.28：设置页"各模拟器"开关 ─────────────────────────────────────────
+
+    @Test
+    fun `关掉某个模拟器的自动同步 只影响意愿集合 不改行的事实状态`() = runBlocking<Unit> {
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val data = repo(b, settings = MemorySettingsStore(disabled = setOf("retroarch")), cloud = cfg()).load()
+
+        assertEquals(setOf("retroarch"), data.disabledEmulatorIds, "设置页开关要能读到库里真实的禁用集合")
+        // 两条底线：关掉自动同步 ≠ 从这个模拟器列表里消失；也 ≠ 状态点变成"出错"
+        assertEquals(1, data.rows.size)
+        assertEquals("ppsspp", data.rows.single().emulatorId)
+        assertEquals(RowState.UNKNOWN, data.rows.single().state, "意愿开关不参与事实状态判定")
+    }
 }

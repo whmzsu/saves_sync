@@ -11,15 +11,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
+import dev.savesync.mobile.ui.EditRootScreen
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
 import dev.savesync.mobile.ui.PeriodicSchedule
 import dev.savesync.mobile.ui.RestoreScreen
 import dev.savesync.mobile.ui.ResultScreen
 import dev.savesync.mobile.ui.ScanScreen
+import dev.savesync.mobile.ui.SettingsScreen
 import dev.savesync.mobile.ui.SyncOutcome
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -44,6 +47,20 @@ fun App(container: AppContainer) {
      * 能预填当前路径——否则用户要从零手打一整条绝对路径。
      */
     var customRequest by remember { mutableStateOf<CustomOpen?>(null) }
+    /**
+     * 「修改存档目录」的目标（v1.26）。
+     *
+     * 与 [customRequest]（从零添加，走扫描页弹窗）分开：改目录要进**只针对这一个模拟器**的独立页，
+     * 不跑全量扫描、不列其它模拟器。null = 没有进行中的改目录请求。
+     */
+    var editTarget by remember { mutableStateOf<EditTarget?>(null) }
+    /**
+     * 云盘配置页的返回目标（v1.28）。
+     *
+     * 这个页现在有两个入口：主页的"连接/改"，和设置页里的"修改"。从设置进去再返回主页，
+     * 用户会以为自己被踢出了设置，所以记住来路，原路返回。
+     */
+    var cloudBackTo by remember { mutableStateOf<Screen>(Screen.Home) }
     val scope = rememberCoroutineScope()
 
     // 主页的"现在几点"（v1.23）。
@@ -130,15 +147,19 @@ fun App(container: AppContainer) {
                     deviceId = container.deviceId,
                     syncing = syncing,
                     syncingLabel = syncingLabel,
-                    onConnectCloud = { screen = Screen.CloudConfig },
+                    onConnectCloud = {
+                        cloudBackTo = Screen.Home
+                        screen = Screen.CloudConfig
+                    },
+                    onSettings = { screen = Screen.Settings },
                     onScan = { screen = Screen.Scan },
                     onAddCustom = {
                         customRequest = CustomOpen()
                         screen = Screen.Scan
                     },
-                    onEditRoot = { adapterId, path ->
-                        customRequest = CustomOpen(adapterId, path)
-                        screen = Screen.Scan
+                    onEditRoot = { adapterId, path, name ->
+                        editTarget = EditTarget(adapterId, path, name)
+                        screen = Screen.EditRoot
                     },
                     onRestore = { screen = Screen.Restore },
                     onSyncAll = { startSync(SyncScope.All, "手动同步") },
@@ -160,8 +181,48 @@ fun App(container: AppContainer) {
                         controller = controller,
                         onBack = {
                             // 保存成功与"取消"都走这里：都刷新一次，避免配好了主页还是灰的
+                            screen = cloudBackTo
+                            cloudBackTo = Screen.Home
+                            scope.launch { refresh() }
+                        },
+                    )
+                }
+
+                Screen.Settings -> {
+                    // 地址/账号不是事实表字段，进页时向配置存储要一次（不进 HomeData：
+                    // 主页不需要，塞进去等于每次刷新都多读一张表）
+                    var cloud by remember(s) { mutableStateOf<CloudConfig?>(null) }
+                    LaunchedEffect(s) { cloud = runCatching { container.loadConfig() }.getOrNull() }
+                    SettingsScreen(
+                        state = home,
+                        cloud = cloud,
+                        deviceId = container.deviceId,
+                        appVersion = container.appVersion,
+                        onBack = {
                             screen = Screen.Home
                             scope.launch { refresh() }
+                        },
+                        onOpenCloud = {
+                            cloudBackTo = Screen.Settings
+                            screen = Screen.CloudConfig
+                        },
+                        onToggleAuto = { enabled ->
+                            scope.launch {
+                                container.setAutoSync(enabled)
+                                refresh()
+                            }
+                        },
+                        onPickPeriod = { minutes ->
+                            scope.launch {
+                                container.setPeriodMinutes(minutes)
+                                refresh()
+                            }
+                        },
+                        onToggleEmulator = { id, enabled ->
+                            scope.launch {
+                                container.setEmulatorEnabled(id, enabled)
+                                refresh()
+                            }
                         },
                     )
                 }
@@ -184,6 +245,28 @@ fun App(container: AppContainer) {
                         },
                         formatClock = container.formatClock,
                     )
+                }
+
+                Screen.EditRoot -> {
+                    val target = editTarget
+                    if (target == null) {
+                        // 没有目标就回首页（防御：正常不会到这）
+                        LaunchedEffect(Unit) { screen = Screen.Home }
+                    } else {
+                        val controller = remember(s) { container.newScanController() }
+                        EditRootScreen(
+                            controller = controller,
+                            emulatorName = target.name,
+                            currentPath = target.path,
+                            adapterId = target.adapterId,
+                            onBack = { screen = Screen.Home },
+                            onDone = {
+                                editTarget = null
+                                screen = Screen.Home
+                                scope.launch { refresh() }
+                            },
+                        )
+                    }
                 }
 
                 Screen.Restore -> {
@@ -226,11 +309,16 @@ fun App(container: AppContainer) {
 private sealed interface Screen {
     data object Home : Screen
     data object CloudConfig : Screen
+    data object Settings : Screen
     data object Scan : Screen
+    data object EditRoot : Screen
     data object Restore : Screen
     data object Result : Screen
 }
 
 /** 「打开手动指定目录弹窗」的一次请求；两个字段都为空 = 从零开始添加。 */
 private data class CustomOpen(val adapterId: String? = null, val path: String? = null)
+
+/** 「修改存档目录」的目标：只针对这一个模拟器，进独立页而不是扫描页。 */
+private data class EditTarget(val adapterId: String, val path: String, val name: String)
 

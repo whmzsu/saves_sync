@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +19,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.savesync.mobile.sync.EmulatorScan
 import dev.savesync.mobile.sync.RootCandidate
 import kotlinx.coroutines.launch
@@ -183,86 +180,11 @@ private fun CustomRootDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val checked = state.checked
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("手动指定存档目录", fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "选这个目录属于哪个模拟器——存档怎么识别跟着它走。",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.types.forEach { t ->
-                        if (t.adapterId == state.typeId) {
-                            Button(onClick = { onType(t.adapterId) }) { Text(t.label) }
-                        } else {
-                            OutlinedButton(onClick = { onType(t.adapterId) }) { Text(t.label) }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = state.path,
-                    onValueChange = onPath,
-                    singleLine = true,
-                    label = { Text("目录完整路径") },
-                    placeholder = { Text(state.type?.pathHint ?: "/storage/emulated/0/…") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedButton(onClick = onPick, modifier = Modifier.fillMaxWidth()) {
-                    Text("从文件管理器选择目录")
-                }
-                Text(
-                    "也可以手动填完整路径。目录要先在文件管理器里建好——应用不会替你创建。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                state.pickerNote?.let {
-                    Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                }
-
-                when {
-                    state.checking -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.height(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在检查（会写一个探针文件）…", fontSize = 13.sp)
-                    }
-
-                    state.refused != null -> Text(
-                        state.refused,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-
-                    checked != null && !checked.usable -> Text(
-                        checked.validationMessage ?: "这个目录现在不能用",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-
-                    checked != null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "探针通过：一级 ${checked.evidence.entryCount} 个条目，" +
-                                "认出 ${checked.evidence.saveCount} 个存档",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        if (checked.evidence.saveCount == 0) {
-                            Text(
-                                "一个存档都没认出来。路径没错的话，可能是这个模拟器还没玩过游戏，" +
-                                    "或者你选错了模拟器类型。",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        checked.warning?.let {
-                            Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
+            CustomRootFormBody(state, onType, onPath, onPick)
         },
         confirmButton = {
             TextButton(onClick = onConfirm, enabled = state.canConfirm && !state.saving) {
