@@ -744,7 +744,7 @@ private fun PeriodChips(current: Int, onPick: (Int) -> Unit) {
 
 @Composable
 private fun EmulatorSection(state: HomeData, onToggleEmulator: (String, Boolean) -> Unit) {
-    SectionCard("各模拟器") {
+    SectionCard("各模拟器同步开关") {
         if (state.rows.isEmpty()) {
             // 没有确认过目录就没有可关的对象——直接说清为什么这里是空的
             Text(

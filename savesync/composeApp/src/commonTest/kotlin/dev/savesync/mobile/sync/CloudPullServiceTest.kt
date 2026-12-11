@@ -206,6 +206,30 @@ class CloudPullServiceTest {
     }
 
     @Test
+    fun `云端没有版本的死条目不再列出`() = runTest {
+        // 清单只是索引：版本被淘汰/手工删光后，条目还留在某台设备的清单里。
+        // 以前会列成"云端没有可用版本"的红字——恢复不了，只会越积越多
+        val k = kit(refs = listOf(RemoteSlotRef("psp:GONE", "SAVEDATA/GONE", SlotKind.DIRECTORY)))
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertTrue(plan.items.isEmpty(), "一个版本都没有的槽位不该占着一行")
+    }
+
+    @Test
+    fun `列版本失败时仍列出并报原因 不当成云端清空`() = runTest {
+        // "不知道"不能当成"都没有"：断网时把条目藏掉，用户会以为档被删了
+        val k = kit(refs = listOf(RemoteSlotRef("psp:X", "SAVEDATA/X", SlotKind.DIRECTORY)))
+        k.backend.seed("psp:X", "SAVEDATA/X", "S".encodeToByteArray(), 1_000L)
+        k.backend.listError = "连接超时"
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertTrue(item.problem!!.contains("读不到云端版本"), item.problem!!)
+        assertTrue(item.problem!!.contains("连接超时"), "原因要原样透出")
+    }
+
+    @Test
     fun `plan 没有适配器时给原因`() = runTest {
         val k = kit(adapters = emptyList(), refs = listOf(RemoteSlotRef("snes9x:foo", "snes9x/foo.srm", SlotKind.FILE)))
         k.backend.seed("snes9x:foo", "snes9x/foo.srm", "X".encodeToByteArray(), 1_000L)
@@ -466,6 +490,9 @@ class CloudPullServiceTest {
         // 边界：500 是允许的，501 才拦。写死这个边界，避免以后调常量时把正常用户挡在外面
         val many = (1..500).map { RemoteSlotRef("psp:GAME$it", "SAVEDATA/GAME$it", SlotKind.FILE) }
         val k = kit(refs = many)
+        // v1.48 起"云端没有版本的条目直接不列"，这里每个槽位都得真有版本，
+        // 否则这条测的就变成"死条目被略过"，跟 500 这个边界无关了
+        many.forEach { k.backend.seed(it.gameId, it.slotPath, byteArrayOf(1), 1_000L) }
 
         val plan = k.service.plan().getOrThrow()
 

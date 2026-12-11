@@ -106,7 +106,7 @@ data class HomeData(
     val autoSyncEnabled: Boolean = true,
     val periodMinutes: Int = SettingsStore.DEFAULT_PERIOD_MINUTES,
     /**
-     * 被单独关掉自动同步的模拟器（设置页"各模拟器"那组开关，v1.28）。
+     * 被单独关掉自动同步的模拟器（设置页"各模拟器同步开关"那组，v1.28）。
      *
      * 与主页行内的 [EmulatorRow.state] 不是一回事：那是"上次同步结果"，这是"用户意愿"。
      * 主页行**不**因它变色——关掉自动同步的模拟器仍然可以被手动同步，状态点照旧反映事实。

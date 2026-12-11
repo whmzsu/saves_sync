@@ -212,7 +212,7 @@ class CloudPullService(
             )
         }
         val bindingCache = HashMap<String, List<RootBinding>>()
-        val items = refs.map { ref ->
+        val items = refs.mapNotNull { ref ->
             val adapter = adapters.byGameId(ref.gameId)
             // 自定义目录的 emulatorId 就是 gameId（名字即身份），一个名字一个绑定；
             // 内置模拟器仍按 adapter.id 查
@@ -259,11 +259,18 @@ class CloudPullService(
         return roots.firstOrNull { it.rootKey == key } ?: roots.first()
     }
 
+    /**
+     * 组装一条恢复项。
+     *
+     * 返回 `null` = 这个槽位在云端**确实没有版本了**（清单里的死条目），整条不再列出。
+     * 只有"列版本成功且为空"才这么判：`list()` 失败是"不知道"，仍然要显示并原样报原因——
+     * 把网络失败当成"云端清空了"，用户会以为自己的档被删了。
+     */
     private suspend fun buildItem(
         ref: RemoteSlotRef,
         adapter: EmulatorAdapter?,
         binding: RootBinding?,
-    ): PullItem {
+    ): PullItem? {
         val label = displayNameOfSlot(ref)
         // 种类先问适配器（v1.47）：后面所有分支（含 blocked）都要带出去，
         // 否则"还没确认目录"的即时存档会掉进游戏存档卡里，分类本身就是假的
@@ -289,8 +296,15 @@ class CloudPullService(
         if (binding == null) return blocked("还没有确认 $name 的存档目录")
         if (binding.capability != RootCapability.READ_WRITE) return blocked("存档目录是只读的，写不进去")
 
-        val allVersions = backend.list(ref.gameId, ref.slotPath).getOrNull().orEmpty()
-        val remote = allVersions.firstOrNull() ?: return blocked("云端没有可用版本")
+        val listing = backend.list(ref.gameId, ref.slotPath)
+        val allVersions = listing.getOrElse {
+            return blocked("读不到云端版本：${it.message ?: "未知原因"}")
+        }
+        // 清单只是索引（设备清单按设备分文件存，一台设备的死条目我们改不掉别人的）。
+        // 版本全被淘汰/手工删掉的槽位只活在清单里：不列成"云端没有可用版本"继续占位——
+        // 它恢复不了，留着只会让恢复页一年后堆满点不动的红字
+        if (allVersions.isEmpty()) return null
+        val remote = allVersions.first()
 
         // 整目录槽位的"本地路径"就是绑定目录本身，**不能再拼 slotPath**：
         // 拼上去会得到 `/…/GBA/GBA`（或 `/…/GBA/root`），写回时凭空多一层，等于写错地方
