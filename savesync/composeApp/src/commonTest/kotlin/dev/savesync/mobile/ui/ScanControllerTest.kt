@@ -29,10 +29,11 @@ class ScanControllerTest {
         alreadyActive: Boolean = false,
         source: RootSource = RootSource.DEFAULT,
         conflict: String? = null,
+        rootKey: String = "memstick",
     ): RootCandidate {
         val b = RootBinding(
             emulatorId = "ppsspp",
-            rootKey = "memstick",
+            rootKey = rootKey,
             path = path,
             displayPath = path,
             source = source,
@@ -118,7 +119,9 @@ class ScanControllerTest {
     @Test
     fun `保存只提交选中的可用根`() = runBlocking<Unit> {
         val a = candidate("/a")
-        val b = candidate("/b")
+        // 换一个 rootKey：同一 rootKey 的两条是"同一个位置的候选"，互斥（见 v1.60 的用例），
+        // 这条测的是"多选后只提交勾上的"，得用两个真正并存的根
+        val b = candidate("/b", rootKey = "alt")
         var submitted: List<RootBinding> = emptyList()
         val c = ScanController(
             scanner = { scanOf(a, b) },
@@ -135,7 +138,7 @@ class ScanControllerTest {
     fun `一个都没选时明确提示且不调用保存`() = runBlocking<Unit> {
         // 两个候选：避免走"单命中自动确认"，否则 confirmer 在 start() 就会被调一次
         val a = candidate("/a")
-        val b = candidate("/b")
+        val b = candidate("/b", rootKey = "alt")
         var calls = 0
         val c = ScanController(scanner = { scanOf(a, b) }, confirmer = { calls++; ConfirmOutcome(it.size) })
         c.start()
@@ -508,5 +511,80 @@ class ScanControllerTest {
         assertEquals("/storage/emulated/0/Documents/PSP", c.state.value.custom.path, "不能把用户已填的路清掉")
         assertNotNull(c.state.value.custom.pickerNote)
         assertTrue(c.state.value.custom.pickerNote!!.contains("手动输入"))
+    }
+
+    /**
+     * 同一 `(emulatorId, rootKey)` 的多个候选是"同一个位置的几种可能"，不是"两个都要同步"。
+     *
+     * 从前默认全勾：界面上两个都打勾，落库时后者把前者标 SUPERSEDED，用户以为两个都在同步，
+     * 实际只剩一个——而且往往留下的是空目录那个（v1.60 真机上 PPSSPP 就这样显示成 0 个存档）。
+     */
+    @Test
+    fun `同一 rootKey 的候选默认只选一条 且优先有存档的`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf(candidate("/storage/emulated/0/ppsspp/PSP", saveCount = 14), candidate("/storage/emulated/0/PSP", saveCount = 0)) },
+            confirmer = { ConfirmOutcome() },
+        )
+        c.start()
+        val s = c.state.value
+        assertEquals(1, s.selectedCount, "两条是同一个逻辑位置，只能留一条")
+        assertTrue(s.selected.single().endsWith("/ppsspp/PSP"), "默认要选有 14 个存档的那个，不是空目录")
+    }
+
+    @Test
+    fun `同组勾另一条会自动取消原条`() = runBlocking<Unit> {
+        val roots = listOf(
+            candidate("/storage/emulated/0/ppsspp/PSP", saveCount = 14, alreadyActive = true),
+            candidate("/storage/emulated/0/PSP", saveCount = 0),
+        )
+        val c = ScanController(scanner = { scanOf(*roots.toTypedArray()) }, confirmer = { ConfirmOutcome() })
+        c.start()
+        assertEquals(1, c.state.value.selectedCount)
+
+        c.toggle(roots[1].binding)
+
+        val s = c.state.value
+        assertEquals(1, s.selectedCount, "勾新的会把同组旧的取消，不能两条都在")
+        assertEquals(ScanController.keyOf(roots[1].binding), s.selected.single())
+    }
+
+    @Test
+    fun `同组已启用但空目录 另一条有存档时选有存档的`() = runBlocking<Unit> {
+        // 上一次错误确认可能把空目录写成了 ACTIVE：默认选择不能被它绑住，
+        // 否则用户每次扫描都看到勾着空目录、主页 0 个存档、真正的档在上一行
+        val emptyActive = candidate("/storage/emulated/0/PSP", saveCount = 0, alreadyActive = true)
+        val withSaves = candidate("/storage/emulated/0/ppsspp/PSP", saveCount = 14)
+        val c = ScanController(
+            scanner = { scanOf(emptyActive, withSaves) },
+            confirmer = { ConfirmOutcome() },
+        )
+        c.start()
+        assertEquals(1, c.state.value.selectedCount)
+        assertTrue(c.state.value.selected.single().endsWith("/ppsspp/PSP"))
+    }
+
+    @Test
+    fun `同组都空时保留已启用的那条`() = runBlocking<Unit> {
+        val active = candidate("/storage/emulated/0/PSP", saveCount = 0, alreadyActive = true)
+        val other = candidate("/storage/emulated/0/ppsspp/PSP", saveCount = 0)
+        val c = ScanController(scanner = { scanOf(other, active) }, confirmer = { ConfirmOutcome() })
+        c.start()
+        assertEquals(ScanController.keyOf(active.binding), c.state.value.selected.single())
+    }
+
+    @Test
+    fun `不同 rootKey 的候选可以并存`() = runBlocking<Unit> {
+        // RetroArch 的 saves/ 与 states/ 是两个真正的根，不该被互斥掉
+        val saves = candidate("/storage/emulated/0/RetroArch/saves")
+        val states = RootCandidate(
+            binding = saves.binding.copy(rootKey = "states", path = "/storage/emulated/0/RetroArch/states"),
+            evidence = RootEvidence(saveCount = 2),
+        )
+        val c = ScanController(
+            scanner = { scanOf(saves, states) },
+            confirmer = { ConfirmOutcome() },
+        )
+        c.start()
+        assertEquals(2, c.state.value.selectedCount)
     }
 }

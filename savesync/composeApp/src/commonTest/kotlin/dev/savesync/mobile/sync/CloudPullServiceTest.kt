@@ -131,6 +131,38 @@ class CloudPullServiceTest {
     // ── plan ────────────────────────────────────────────────────────────────────
 
     @Test
+    fun `nds 槽位归 DraStic 标题是正式名字 本地路径按 DraStic 的根拼`() = runTest {
+        // 真机上这一段曾经全线错位：`nds:` 没有认领规则，落到兜底分支被当成 PPSSPP，
+        // 于是 NDS 档列在「PPSSPP · 游戏存档」下、本地路径拼进 PPSSPP 的根，
+        // 明明有档却写「云端有 · 本地没有」，分组名还是小写的 `draStic`
+        val ndsRef = RemoteSlotRef("nds:NewSuperMarioBros", "backup/NewSuperMarioBros.dsv", SlotKind.FILE)
+        val k = kit(
+            adapters = listOf(FakeAdapter("ppsspp"), FakeAdapter("drastic")),
+            bind = false,
+            refs = listOf(ndsRef),
+        )
+        k.backend.seed("nds:NewSuperMarioBros", "backup/NewSuperMarioBros.dsv", "DSV".encodeToByteArray(), uploadedAt = 1_000L)
+        val ndsRoot = "$rootPath/DraStic"
+        k.fs.mkdir(ndsRoot)
+        k.bindings.activate(
+            RootBinding(
+                emulatorId = "drastic",
+                rootKey = "drastic-data",
+                path = ndsRoot,
+                displayPath = ndsRoot,
+                source = RootSource.USER_SELECTED,
+                capability = RootCapability.READ_WRITE,
+            ),
+        )
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertEquals("drastic", item.emulatorId)
+        assertEquals("DraStic", item.emulatorName)
+        assertTrue(item.localPath.startsWith(ndsRoot), "本地路径必须按 DraStic 的根拼，不能落到 PPSSPP")
+    }
+
+    @Test
     fun `plan 列出云端槽位 本地缺失默认勾选`() = runTest {
         val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
         seedFile(k)

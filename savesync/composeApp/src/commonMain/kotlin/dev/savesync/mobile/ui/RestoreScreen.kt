@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.domain.SaveKind
+import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.sync.LocalPresence
 import dev.savesync.mobile.sync.PullItem
 import kotlinx.coroutines.launch
@@ -184,7 +185,12 @@ private fun LocalIdBanner(deviceId: String) {
  * `PPSSPP_STATE` 都是两种完全不同的东西。混在一张卡里时，"即时存档换机后可能读不出"
  * 这条提醒会被几十个电池存档稀释掉，用户勾一整组就把 86 MB 内存快照也一起拉下来了。
  */
-private data class RestoreGroup(val emulatorName: String, val saveKind: SaveKind) {
+private data class RestoreGroup(
+    val emulatorName: String,
+    val saveKind: SaveKind,
+    /** 认模拟器用（决定要不要挂专属提醒）；名字只是给人看的，可能被改。 */
+    val emulatorId: String? = null,
+) {
     val id: String get() = "$emulatorName|${saveKind.code}"
 }
 
@@ -198,7 +204,7 @@ private fun RestoreList(
 ) {
     // 组顺序：模拟器名 → 电池存档在前、即时存档在后（即时存档是要多看一眼的那一半，
     // 排后面而不是藏起来）
-    val groups = items.groupBy { RestoreGroup(it.emulatorName, it.saveKind) }
+    val groups = items.groupBy { RestoreGroup(it.emulatorName, it.saveKind, it.emulatorId) }
         .entries
         .sortedWith(compareBy({ it.key.emulatorName }, { if (it.key.saveKind == SaveKind.STATE) 1 else 0 }))
     // 只有一个种类的模拟器不挂后缀，免得凭空多出"自定义目录 · 游戏存档"这种废话
@@ -273,6 +279,18 @@ private fun GroupCard(
             if (group.saveKind == SaveKind.STATE) {
                 Text(
                     "内存快照。只有同架构、同系统的版本才读得出；与本机不同的折叠在条目里的「其它平台」。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                )
+            }
+            // DraStic 的即时存档里默认**内嵌了电池存档**（设置 → Advanced →
+            // "Store in-game Saves in Savestates" 默认开）。真机实测：加载一个 .dss 会把
+            // 电池存档一起写回 .dsv，哪怕用户只想回滚即时存档。
+            // 这件事必须写在卡上——用户勾的是整行，结果游戏内存档也退回去了
+            if (group.saveKind == SaveKind.STATE && group.emulatorId == DrasticAdapter.ID) {
+                Text(
+                    "DraStic 默认把电池存档一起存进即时存档：恢复它时，游戏内的存档也会回到那一刻。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),

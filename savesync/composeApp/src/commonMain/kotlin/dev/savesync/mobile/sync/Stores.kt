@@ -3,6 +3,7 @@ package dev.savesync.mobile.sync
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.spi.EmulatorAdapter
 
 /**
@@ -141,18 +142,25 @@ interface AdapterRegistry {
 
     fun customRootTypes(): List<CustomRootType> = all().mapNotNull { customRootType(it.id) }
 
-    /** 对某个 gameId 找能写回它的适配器（按 platform 前缀猜，找不到返回 null）。 */
+    /**
+     * 对某个 gameId 找能写回它的适配器（按 platform 前缀认领，认不出返回 null）。
+     *
+     * **必须是穷举表 + 默认 null，不能有"兜底给第一个适配器"**（v1.59）：
+     * 从前 `else -> adapter.id != "custom"` 会让任何没登记的平台落到 PPSSPP。
+     * 加 NDS 时这个坑当场就踩了——云端 `nds:NewSuperMarioBros` 在恢复页被列进
+     * 「PPSSPP · 游戏存档」，本地路径还按 PPSSPP 的根拼，所以明明有档却标「云端有 · 本地没有」。
+     * 认不出时返回 null，界面会说"没有能写回这个游戏的模拟器"——宁可不动，也不能写错地方。
+     */
     fun byGameId(gameId: String): EmulatorAdapter? {
         val platform = gameId.substringBefore(':', "")
-        return all().firstOrNull { adapter ->
-            when (platform) {
-                // v1.35：自定义目录的 gameId 是 `custom:<名字>`（不是路径 hash），从前落到 else 分支，
-                // 会拿到「列表里第一个适配器」（PPSSPP）——恢复时用错的规则写回，必须显式认领
-                "custom" -> adapter.id == "custom"
-                "psp" -> adapter.id == "ppsspp"
-                "retroarch" -> adapter.id == "retroarch"
-                else -> adapter.id != "custom"
-            }
+        val ownerId = when (platform) {
+            // v1.35：自定义目录的 gameId 是 `custom:<名字>`（不是路径 hash）
+            "custom" -> WholeDirAdapter.ID
+            "psp" -> "ppsspp"
+            "retroarch" -> "retroarch"
+            "nds" -> "drastic"
+            else -> return null
         }
+        return all().firstOrNull { it.id == ownerId }
     }
 }

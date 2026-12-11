@@ -149,11 +149,8 @@ class ScanController(
             )
             return
         }
-        // 默认全选可用根：用户的预期是"扫到的就是要用的"，取消比逐个勾选成本低
-        val selectable = report.emulators
-            .flatMap { it.usableRoots }
-            .map { keyOf(it.binding) }
-            .toSet()
+        // 默认全选可用根：用户的预期是"扫到的就是要用的"，取消比逐个勾选成本低（v1.60 起按组单选）
+        val selectable = defaultSelection(report)
         _state.value = ScanUiState(
             loading = false,
             report = report,
@@ -182,19 +179,34 @@ class ScanController(
             ?.flatMap { it.usableRoots }
             ?.any { keyOf(it.binding) == key } == true
         if (!usable) return
-        val next = if (key in current.selected) current.selected - key else current.selected + key
+        val next = if (key in current.selected) {
+            current.selected - key
+        } else {
+            // 同一 (emulatorId, rootKey) 只能有一条 ACTIVE：勾新的必须同时取消同组的旧候选。
+            // 否则两个都打勾、落库时后一个把前一个标 SUPERSEDED，用户以为两个都在同步（v1.60）
+            val siblings = siblingKeys(current.report, binding)
+            (current.selected - siblings) + key
+        }
         _state.value = current.copy(selected = next, message = null)
     }
 
     fun toggleAll(emulatorId: String, select: Boolean) {
         val current = _state.value
-        val keys = current.report?.emulators
-            ?.firstOrNull { it.adapterId == emulatorId }
+        val report = current.report ?: return
+        val roots = report.emulators
+            .firstOrNull { it.adapterId == emulatorId }
             ?.usableRoots
-            ?.map { keyOf(it.binding) }
-            ?.toSet()
             ?: return
-        val next = if (select) current.selected + keys else current.selected - keys
+        val next = if (select) {
+            // 全选也要守住"一组一条"：同 rootKey 的候选仍只留一条（见 [defaultSelection]）
+            current.selected + roots
+                .groupBy { groupKeyOf(it.binding) }
+                .values
+                .map { pickRepresentative(it) }
+                .map { keyOf(it.binding) }
+        } else {
+            current.selected - roots.map { keyOf(it.binding) }.toSet()
+        }
         _state.value = current.copy(selected = next, message = null)
     }
 
@@ -243,6 +255,50 @@ class ScanController(
 
     /** 供 UI 显示"已启用"：本次扫描里已经 ACTIVE 的根。 */
     fun isAlreadyActive(c: RootCandidate): Boolean = c.alreadyActive
+
+    // ── 同一 rootKey 的候选互斥（v1.60）────────────────────────────────────────
+
+    /**
+     * 一组候选的身份 = `模拟器 + rootKey`。
+     *
+     * 为什么不是路径：`root_binding` 的主键是 `(emulatorId, rootKey, path)`，但**同一组只允许一条 ACTIVE**
+     * （见表上的部分索引），因为一个 rootKey 代表"这个模拟器唯一的那个位置"。
+     * PPSSPP 的 `memstick` 就是一个例子：`ppsspp/PSP` 与 `/PSP` 是同一个逻辑位置的两种可能。
+     */
+    private fun groupKeyOf(b: RootBinding) = "${b.emulatorId}|${b.rootKey}"
+
+    private fun siblingKeys(report: ScanReport?, b: RootBinding): Set<String> =
+        report?.emulators
+            ?.flatMap { it.usableRoots }
+            ?.filter { groupKeyOf(it.binding) == groupKeyOf(b) && it.binding.path != b.path }
+            ?.map { keyOf(it.binding) }
+            ?.toSet()
+            .orEmpty()
+
+    /**
+     * 一组里默认选哪一条：**先看谁真有存档**，其次才看上次选了谁。
+     *
+     * 顺序不能反。真机上就踩过：上一次错误确认把空目录 `/PSP` 写成了 ACTIVE，
+     * 再扫描时"优先已启用"会把这个错误一直延续下去——用户看着扫描页勾了个空目录，
+     * 主页随即显示"0 个存档"，而他 14 个存档的目录就在上一行。
+     *
+     * 只有"已启用 **且** 里面有存档"才算用户的真实选择；都没存档时才退回已启用的
+     * （刚装好模拟器、还没玩过的正常状态）。
+     */
+    private fun pickRepresentative(group: List<RootCandidate>): RootCandidate =
+        group.firstOrNull { it.alreadyActive && it.evidence.saveCount > 0 }
+            ?: group.maxByOrNull { it.evidence.saveCount }?.takeIf { it.evidence.saveCount > 0 }
+            ?: group.firstOrNull { it.alreadyActive }
+            ?: group.first()
+
+    private fun defaultSelection(report: ScanReport): Set<String> =
+        report.emulators
+            .flatMap { it.usableRoots }
+            .groupBy { groupKeyOf(it.binding) }
+            .values
+            .map { pickRepresentative(it) }
+            .map { keyOf(it.binding) }
+            .toSet()
 
     // ── 手动指定目录（v1.24）───────────────────────────────────────────────────
 

@@ -4,6 +4,7 @@ import dev.savesync.mobile.domain.DeviceProfile
 import dev.savesync.mobile.domain.GameIdentity
 import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.domain.PlatformTag
+import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -341,6 +342,14 @@ class CloudPullService(
         // 核心名从 gameId 反解（`retroarch:<core>/<rom>`）：与适配器 identify() 用的是同一个值
         RetroArchAdapter.ID -> SaveVariant.retroArch(GameIds.coreOf(ref.gameId))
         PpssppAdapter.ID -> SaveVariant.ppsspp(installedVersionOf(adapter))
+        // DraStic 只有 `.dss` 带版本段（2.2.1.2 改过实时时钟算法，跨版本读不出）；
+        // `.dsv` 是裸电池存档，与适配器 identify() 一致地不打标签——这里若也返回版本段，
+        // 云端那份没有变体的版本会被判成"模拟器版本不同"，明明同一台设备自己传的
+        DrasticAdapter.ID -> if (adapter.saveKindOfSlot(ref.slotPath) == SaveKind.STATE) {
+            SaveVariant.drastic(installedVersionOf(adapter))
+        } else {
+            null
+        }
         else -> null
     }
 
@@ -610,7 +619,10 @@ class CloudPullService(
     private fun emulatorNameOf(emulatorId: String): String = when (emulatorId) {
         "ppsspp" -> "PPSSPP"
         "retroarch" -> "RetroArch"
+        "drastic" -> "DraStic"
         WholeDirAdapter.ID -> "自定义目录"
+        // 走到这里的都是新加适配器时忘了登记：宁可露出原始 id（一眼能看出漏了），
+        // 也不要拿别的名字顶上——恢复页的分组标题就是用户判断"这是谁的档"的唯一依据
         else -> emulatorId
     }
 
