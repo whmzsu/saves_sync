@@ -269,7 +269,7 @@ class DavPreflight(
             if (blockingFail != null) {
                 blockingFail.detail
             } else {
-                val count = if (remoteCount >= 0) " · 已发现 $remoteCount 个云端存档" else ""
+                val count = if (remoteCount >= 0) " · 已发现 $remoteCount 份云端存档版本" else ""
                 "连接成功$count"
             }
         }

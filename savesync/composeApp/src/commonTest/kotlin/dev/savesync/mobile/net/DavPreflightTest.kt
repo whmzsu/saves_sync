@@ -267,7 +267,7 @@ class DavPreflightTest {
 
         // 2 个 PSP 版本 + 1 个 RetroArch 版本；版本目录里的 DATA.BIN/PARAM.SFS 不算新存档
         assertEquals(3, r.remoteCount)
-        assertTrue(r.statusText.contains("已发现 3 个云端存档"), r.statusText)
+        assertTrue(r.statusText.contains("已发现 3 份云端存档版本"), r.statusText)
     }
 
     @Test

@@ -27,7 +27,10 @@ object CloudLineText {
         if (!configured) return "尚未连接云盘"
         if (remoteCount < 0) return "已连接"
         val stale = lastFullSuccessAt != null && lastFullSuccessAt > measuredAt
-        return if (stale) "已连接 · 上次测到云端 $remoteCount 个存档"
-        else "已连接 · 云端 $remoteCount 个存档"
+        // 口径必须写明「份版本」：这个数数的是**版本快照**（同一个存档上传两次就是两份），
+        // 而下方每行数的是**本地存档单元**。都叫"个存档"时，用户会拿它们相减对不上，
+        // 然后合理地以为同步没生效——真机上 14+6 对 12 就是这么来的。
+        return if (stale) "已连接 · 上次测到云端 $remoteCount 份存档版本"
+        else "已连接 · 云端 $remoteCount 份存档版本"
     }
 }

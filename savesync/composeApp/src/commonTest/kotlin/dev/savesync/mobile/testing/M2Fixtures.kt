@@ -6,6 +6,7 @@ import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
@@ -305,6 +306,7 @@ fun fileSlot(
     mtime: Long,
     kind: SlotKind = SlotKind.FILE,
     platform: String = "psp",
+    saveKind: SaveKind = SaveKind.BATTERY,
 ) = SaveSlot(
     game = GameIdentity(platform = platform, gameId = gameId, displayName = gameId, sourceEmulator = emulatorId),
     kind = kind,
@@ -313,6 +315,7 @@ fun fileSlot(
     sizeBytes = size,
     modifiedAt = mtime,
     localRef = ResourceRef.FsPath(absPath),
+    saveKind = saveKind,
 )
 
 fun version(

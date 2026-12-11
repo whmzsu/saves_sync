@@ -24,6 +24,14 @@ data class EmulatorRow(
     val absolutePath: String = path,
     val rootCount: Int,
     val saveCount: Int,
+    /**
+     * 其中**只留在本机**的存档数（即时存档，`SaveKind.portable == false`）。
+     *
+     * 分开算是为了不再说假话：即时存档默认不上传（跨设备/跨版本大概率读不出），
+     * 但仍被算进 [saveCount]。真机上 PPSSPP 显示「14 个存档」，其中 9 个是 `.ppst`
+     * 即时存档——用户拿 14 去和首页「云端 12 个存档」对，永远对不上，看着就是同步没生效。
+     */
+    val localOnlySaveCount: Int = 0,
     val pendingCount: Int,
     val latestModifiedAt: Long?,
     val state: RowState,
@@ -138,10 +146,12 @@ class HomeRepository(
             val adapter = adapters.byEmulatorId(emulatorId)
             val writable = group.filter { it.capability == RootCapability.READ_WRITE }
             var saves = 0
+            var localOnly = 0
             var latest: Long? = null
             for (b in writable) {
                 val slots = runCatching { adapter?.identify(b) }.getOrNull().orEmpty()
                 saves += slots.size
+                localOnly += slots.count { !it.saveKind.portable }
                 slots.maxOfOrNull { it.modifiedAt }?.let { m ->
                     if (latest == null || m > latest!!) latest = m
                 }
@@ -157,6 +167,7 @@ class HomeRepository(
                 absolutePath = group.first().path,
                 rootCount = group.size,
                 saveCount = saves,
+                localOnlySaveCount = localOnly,
                 pendingCount = st.pendingCount,
                 latestModifiedAt = latest,
                 state = rowState(writable.isEmpty(), st.lastResult, st.pendingCount, effectiveSuccess),

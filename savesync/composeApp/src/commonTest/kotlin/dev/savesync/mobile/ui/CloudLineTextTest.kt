@@ -30,7 +30,7 @@ class CloudLineTextTest {
     @Test
     fun `测完还没同步过 就是现在时`() {
         assertEquals(
-            "已连接 · 云端 3 个存档",
+            "已连接 · 云端 3 份存档版本",
             CloudLineText.of(configured = true, remoteCount = 3, measuredAt = 100L, lastFullSuccessAt = 90L),
         )
     }
@@ -40,7 +40,7 @@ class CloudLineTextTest {
         // 这就是真机上的那一幕：15:37 测到云端 0 个，之后传了 4 个——
         // 还写"云端 0 个存档"会和下行的"已同步"打架
         assertEquals(
-            "已连接 · 上次测到云端 0 个存档",
+            "已连接 · 上次测到云端 0 份存档版本",
             CloudLineText.of(configured = true, remoteCount = 0, measuredAt = 100L, lastFullSuccessAt = 200L),
         )
     }
@@ -48,7 +48,7 @@ class CloudLineTextTest {
     @Test
     fun `测量时刻未知且同步过 按过期处理`() {
         assertEquals(
-            "已连接 · 上次测到云端 5 个存档",
+            "已连接 · 上次测到云端 5 份存档版本",
             CloudLineText.of(configured = true, remoteCount = 5, measuredAt = 0L, lastFullSuccessAt = 1L),
         )
     }

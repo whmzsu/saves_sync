@@ -19,6 +19,7 @@ import dev.savesync.mobile.ui.EditRootScreen
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
 import dev.savesync.mobile.ui.PeriodicSchedule
+import dev.savesync.mobile.ui.PlatformBackHandler
 import dev.savesync.mobile.ui.RestoreScreen
 import dev.savesync.mobile.ui.ResultScreen
 import dev.savesync.mobile.ui.ScanScreen
@@ -85,6 +86,47 @@ fun App(container: AppContainer, startAt: String? = null) {
             .getOrElse { HomeData(error = it.message ?: "读取本地状态失败") }
     }
 
+    /**
+     * 统一的"返回"（v1.32）：左上角返回按钮、系统返回键、结果页的"完成"都走这一条。
+     *
+     * 之前只有按钮有逻辑，返回键落在 Activity 默认行为上——在设置页/云盘页按一下就直接
+     * 退出应用。更糟的是分成两套写法必然漂移：同一个位置，点按钮和按返回键结果不同，
+     * 是最难向用户解释的一类 bug。
+     */
+    fun goBack() {
+        val from = screen
+        when (from) {
+            Screen.Home -> return
+            // 云盘页有两个入口（主页「连接/改」、设置里的「修改」），原路返回
+            Screen.CloudConfig -> {
+                screen = cloudBackTo
+                cloudBackTo = Screen.Home
+                scope.launch { refresh() }
+            }
+            Screen.Settings -> {
+                screen = Screen.Home
+                scope.launch { refresh() }
+            }
+            // 扫描/改目录都可能刚落库，回主页要重读事实表
+            Screen.Scan -> screen = Screen.Home
+            Screen.EditRoot -> {
+                editTarget = null
+                screen = Screen.Home
+                scope.launch { refresh() }
+            }
+            Screen.Restore -> {
+                screen = Screen.Home
+                scope.launch { refresh() }
+            }
+            Screen.Result -> {
+                outcome = null
+                screen = Screen.Home
+                scope.launch { refresh() }
+            }
+        }
+    }
+
+
     // 先读一次主页（秒出），再重验已确认的根，再读一次。
     // 顺序不能反过来：重验要写探针文件，放在首屏前面会让冷启动多等一个 IO 往返；
     // 而"先显示旧事实、重验后自动更正"正是本项目一贯的取值方式（不做乐观显示，但也不空等）。
@@ -141,6 +183,9 @@ fun App(container: AppContainer, startAt: String? = null) {
         }
     }
 
+    // 系统返回键：不在主页时回上一层；在主页不拦，交给系统退出（v1.32）
+    PlatformBackHandler(enabled = screen != Screen.Home) { goBack() }
+
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             when (val s = screen) {
@@ -184,12 +229,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                     LaunchedEffect(Unit) { controller.loadExisting() }
                     CloudConfigScreen(
                         controller = controller,
-                        onBack = {
-                            // 保存成功与"取消"都走这里：都刷新一次，避免配好了主页还是灰的
-                            screen = cloudBackTo
-                            cloudBackTo = Screen.Home
-                            scope.launch { refresh() }
-                        },
+                        onBack = { goBack() },
                     )
                 }
 
@@ -203,10 +243,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                         cloud = cloud,
                         deviceId = container.deviceId,
                         appVersion = container.appVersion,
-                        onBack = {
-                            screen = Screen.Home
-                            scope.launch { refresh() }
-                        },
+                        onBack = { goBack() },
                         onOpenCloud = {
                             cloudBackTo = Screen.Settings
                             screen = Screen.CloudConfig
@@ -243,7 +280,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                     }
                     ScanScreen(
                         controller = controller,
-                        onBack = { screen = Screen.Home },
+                        onBack = { goBack() },
                         onDone = {
                             screen = Screen.Home
                             scope.launch { refresh() }
@@ -265,7 +302,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                             emulatorName = target.name,
                             currentPath = target.path,
                             adapterId = target.adapterId,
-                            onBack = { screen = Screen.Home },
+                            onBack = { goBack() },
                             onDone = {
                                 editTarget = null
                                 screen = Screen.Home
@@ -279,10 +316,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                     val controller = remember(s) { container.newRestoreController() }
                     RestoreScreen(
                         controller = controller,
-                        onBack = {
-                            screen = Screen.Home
-                            scope.launch { refresh() }
-                        },
+                        onBack = { goBack() },
                         formatClock = container.formatClock,
                         deviceId = container.deviceId,
                     )
@@ -295,11 +329,8 @@ fun App(container: AppContainer, startAt: String? = null) {
                     } else {
                         ResultScreen(
                             outcome = o,
-                            onDone = {
-                                outcome = null
-                                screen = Screen.Home
-                                scope.launch { refresh() }
-                            },
+                            // 与系统返回键同一条路径：不这么写，两个入口迟早给出不同结果
+                            onDone = { goBack() },
                             onRetry = {
                                 outcome = null
                                 startSync(SyncScope.All, "重试")

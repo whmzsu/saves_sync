@@ -2,6 +2,7 @@ package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.RootCapability
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.SyncConfig
 import dev.savesync.mobile.spi.BackendCapabilities
@@ -111,6 +112,27 @@ class HomeRepositoryTest {
         assertEquals(1, data.confirmedRootCount)
         assertTrue(data.ready)
         assertNotNull(row.latestModifiedAt)
+    }
+
+    @Test
+    fun `即时存档单独计数 不混进可同步的存档数`() = runBlocking<Unit> {
+        // 真机原型：PPSSPP 显示"14 个存档"，其中 9 个是 .ppst 即时存档——
+        // 即时存档默认不上传，混在一起用户拿去对"云端 N 份版本"永远对不上
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val battery = listOf(
+            fileSlot("ppsspp", "psp:A", "SAVEDATA/A", "/psp/SAVEDATA/A", 8, now, SlotKind.DIRECTORY),
+            fileSlot("ppsspp", "psp:B", "SAVEDATA/B", "/psp/SAVEDATA/B", 8, now, SlotKind.DIRECTORY),
+        )
+        val states = (0..2).map { i ->
+            fileSlot(
+                "ppsspp", "psp:S$i", "PPSSPP_STATE/S$i.ppst", "/psp/PPSSPP_STATE/S$i.ppst",
+                4, now, saveKind = SaveKind.STATE,
+            )
+        }
+        val row = repo(b, cloud = cfg(), slots = battery + states).load().rows.single()
+
+        assertEquals(5, row.saveCount, "总数仍是 5：即时存档也是真实存在的存档，不能从列表里抹掉")
+        assertEquals(3, row.localOnlySaveCount, "其中 3 个只留在本机")
     }
 
     @Test

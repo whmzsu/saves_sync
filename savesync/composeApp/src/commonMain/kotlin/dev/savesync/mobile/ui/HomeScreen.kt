@@ -453,7 +453,17 @@ private fun evidence(
     formatClock: (Long) -> String,
     localDayIndex: (Long) -> Long,
 ): String {
-    val parts = mutableListOf("${row.saveCount} 个存档")
+    val parts = mutableListOf<String>()
+    // 存档数分两种口径：即时存档默认不上传，混在一起用户拿去对云端永远对不上
+    val syncable = row.saveCount - row.localOnlySaveCount
+    when {
+        row.localOnlySaveCount == 0 -> parts += "${row.saveCount} 个存档"
+        syncable > 0 -> {
+            parts += "$syncable 个游戏存档"
+            parts += "${row.localOnlySaveCount} 个即时存档"
+        }
+        else -> parts += "${row.localOnlySaveCount} 个即时存档"
+    }
     if (row.pendingCount > 0) parts += "${row.pendingCount} 个待上传"
     parts += RelativeTime.evidence(now, row.latestModifiedAt, formatClock, localDayIndex)
     return parts.joinToString(" · ")
