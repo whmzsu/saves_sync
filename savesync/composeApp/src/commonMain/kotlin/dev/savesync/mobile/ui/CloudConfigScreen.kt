@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.net.PreflightReport
 import dev.savesync.mobile.net.ServerPresets
@@ -54,6 +55,9 @@ fun CloudConfigScreen(
 ) {
     val form by controller.state
     var expanded by remember { mutableStateOf(false) }
+    // 密码明文开关（v1.30）：服务端的应用密码常常是一串随机字符，打错了只会得到 401，
+    // 用户没法自查。默认仍然遮住；它是页面内状态，离开这一页再回来又会回到遮住。
+    var showPassword by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val preset = ServerPresets.byId(form.presetId)
 
@@ -161,8 +165,18 @@ fun CloudConfigScreen(
                 label = { Text("密码") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                // 明文时换成普通键盘，否则系统仍按密码键盘走（不给联想、看不见已输入内容的预览）
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (showPassword) KeyboardType.Text else KeyboardType.Password,
+                ),
+                trailingIcon = {
+                    // 用文字而不是眼睛图标：material-icons 要多引一个几 MB 的包，
+                    // 而本项目其它处也都是文字按钮
+                    TextButton(onClick = { showPassword = !showPassword }) {
+                        Text(if (showPassword) "隐藏" else "显示")
+                    }
+                },
             )
             if (preset.passwordHint != null) {
                 Text(
