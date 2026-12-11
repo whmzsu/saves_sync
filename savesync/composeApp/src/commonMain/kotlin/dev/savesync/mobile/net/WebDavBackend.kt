@@ -142,6 +142,8 @@ class WebDavBackend(
             else -> throw DavException(resp.status.value, "PROPFIND", dir, resp.bodyAsText())
         }
         val entries = DavXml.parse(resp.bodyAsText())
+        // 反正已经把目录内容取到手里了，顺手把上次留下的上传残骸收掉（见 sweepTemps）
+        sweepTemps(entries)
         entries
             .filter { !samePath(it.path, dir) && !it.name.startsWith(DavProtocol.TMP_PREFIX) }
             .mapNotNull { entry ->
@@ -168,6 +170,40 @@ class WebDavBackend(
         return DavXml.parse(resp.bodyAsText())
             .filter { !samePath(it.path, dirPath) }
             .map { DavProtocol.percentDecode(it.name) }
+    }
+
+    /**
+     * 顺手回收服务端的上传残骸（v1.55）。
+     *
+     * `.tmp-` 是上传时的中转名：传完 `MOVE` 成正式版本，失败时由 `catch` 里的 `DELETE` 收尾。
+     * 但**那次 DELETE 恰恰常常发不出去**——断网、超时、进程被杀，补偿请求本身就是下一个失败。
+     * 于是残骸留在服务端，而 `list()` 又刻意忽略 `.tmp-`（否则半个文件会被当成版本）：
+     * 既不算版本、也不报错，只是一直占空间。实测断一次 100 MB 上传留 1.2 MB。
+     *
+     * 回收点选在 `list()` 里，因为这里**本来就有**整个槽位目录的 `PROPFIND` 结果（含残骸的
+     * `getlastmodified`），零额外请求；而每个槽位每轮同步都会走一次，天然覆盖"谁留下的"。
+     *
+     * 三条保守规则——宁可继续留垃圾，也绝不能删掉另一台设备**正在上传**的那一份：
+     * 1. 只删 mtime 早于 [TMP_TTL_MS] 的（上传耗时以分钟计，6 小时是十几倍余量）；
+     * 2. 服务端没给 mtime 就不猜：不删；
+     * 3. 时钟没接（`nowMillis` 返回 0，自测/调试装配）时整段跳过。
+     *
+     * 删失败（权限、服务端不支持对目录 DELETE）只影响这一条，不影响 `list()` 的结果——
+     * 回收是**尽力而为**，它的失败不能让用户的同步失败。
+     */
+    private suspend fun sweepTemps(entries: List<DavEntry>) {
+        val now = nowMillis()
+        if (now <= 0L) return
+        var removed = 0
+        for (e in entries) {
+            if (removed >= MAX_TMP_SWEEP) return
+            if (!e.name.startsWith(DavProtocol.TMP_PREFIX)) continue
+            val at = e.lastModified ?: continue
+            if (now - at < TMP_TTL_MS) continue
+            val ok = runCatching { request("DELETE", e.path) }
+                .getOrNull()?.let { it.status.value in 200..299 } ?: false
+            if (ok) removed++
+        }
     }
 
     // ------------------------------------------------------------ upload
@@ -564,5 +600,17 @@ class WebDavBackend(
     private companion object {
         /** 云端版本目录递归下载的深度上限：挡住被改坏的清单把下载带进无底洞。 */
         const val MAX_TREE_DEPTH = 8
+
+        /**
+         * `.tmp-` 残骸的保留期：超过它才敢删。
+         *
+         * 一次上传的耗时以分钟计（400 MB 在 40 MB/s 上是 10 秒，在 1 MB/s 上也才 7 分钟），
+         * 6 小时是十几倍余量——留这么久，是为了绝不误删另一台设备**正在传**的那一份；
+         * 又不至于拖到"看着像永久的垃圾"。
+         */
+        const val TMP_TTL_MS = 6L * 60 * 60 * 1000
+
+        /** 单次 `list()` 最多回收几个：一轮同步要列几十个槽位，别让回收把同步拖长。 */
+        const val MAX_TMP_SWEEP = 5
     }
 }

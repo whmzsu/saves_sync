@@ -118,6 +118,113 @@ class WebDavBackendTest {
         assertEquals(1, backend(dav).list(gameId, slotPath).getOrThrow().size)
     }
 
+    // -------------------------------------------------- list 顺手回收上传残骸（v1.55）
+    //
+    // 测试时钟固定 2026-12-11 14:40 UTC；FakeDav 默认 mtime 是 2026-12-10 11:03（≈27 小时前，
+    // 已过期），所以默认场景就是"该被收掉的残骸"。保留期是 6 小时。
+
+    @Test
+    fun `list 顺手删掉过期的上传残骸 且不影响版本清单`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+        dav.putFile("$dir/.tmp-deadbeef", "断网时留下的半个文件".toByteArray())
+
+        val list = backend(dav).list(gameId, slotPath).getOrThrow()
+
+        assertEquals(1, list.size, "残骸不能被当成版本")
+        assertTrue(dav.log.contains("DELETE $dir/.tmp-deadbeef"), "过期的残骸要删：${dav.log}")
+        assertFalse(dav.files.containsKey("$dir/.tmp-deadbeef"), "删掉之后服务端不该再有它")
+        assertTrue(dav.files.containsKey("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav"), "版本一个都不许动")
+    }
+
+    @Test
+    fun `list 收得掉整目录形态的残骸`() = runTest {
+        // 目录型版本上传失败时留的是 `.tmp-xxx/` 整个目录（可能几百 MB）
+        val dav = FakeDav()
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c/x/DATA.BIN", "AAA".toByteArray())
+        dav.putFile("$dir/.tmp-12345678/DATA.BIN", "半截".toByteArray())
+        dav.putFile("$dir/.tmp-12345678/ICON0.PNG", "半截".toByteArray())
+
+        backend(dav).list(gameId, slotPath).getOrThrow()
+
+        assertTrue(dav.dirs.none { it.startsWith("$dir/.tmp-12345678") }, "目录本身要删：${dav.dirs}")
+        assertTrue(dav.files.keys.none { it.contains("/.tmp-12345678/") }, "里面的文件也要一起删")
+        assertTrue(dav.files.containsKey("$dir/v20261210T110301Z-abcdef12-9f8e7d6c/x/DATA.BIN"))
+    }
+
+    @Test
+    fun `list 不动刚创建的残骸 它可能是别的设备正在传`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        // 测试时钟 2026-12-11 14:40 UTC 的 1 分钟前
+        dav.modified = "Fri, 11 Dec 2026 14:39:00 GMT"
+        dav.putFile("$dir/.tmp-freshone", "正在传".toByteArray())
+
+        backend(dav).list(gameId, slotPath).getOrThrow()
+
+        assertTrue(dav.files.containsKey("$dir/.tmp-freshone"), "保留期内的残骸不许删：${dav.log}")
+        assertTrue(dav.log.none { it.startsWith("DELETE ") })
+    }
+
+    @Test
+    fun `服务端不给 getlastmodified 时不动残骸`() = runTest {
+        val dav = FakeDav().apply { modified = null }
+        val dir = dirDecoded
+        dav.putFile("$dir/.tmp-nodate", "不知道多旧".toByteArray())
+
+        backend(dav).list(gameId, slotPath).getOrThrow()
+
+        assertTrue(dav.files.containsKey("$dir/.tmp-nodate"), "没有时间就不猜，宁可留着")
+    }
+
+    @Test
+    fun `时钟没接时不猜时间 也不删残骸`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        dav.putFile("$dir/.tmp-stale", "很旧".toByteArray())
+        // 自测/调试装配里 nowMillis 可能是 0：此时任何 mtime 都"更晚"，判断会全部反过来
+        val b = WebDavBackend(
+            http = HttpClient(dav.engine()),
+            config = DavConfig(base, "admin", "SaveSync2026!"),
+            deviceId = device,
+            fs = FakeFs(),
+            nowMillis = { 0L },
+        )
+
+        b.list(gameId, slotPath).getOrThrow()
+
+        assertTrue(dav.files.containsKey("$dir/.tmp-stale"), "不知道现在是几点就不该删任何东西")
+    }
+
+    @Test
+    fun `回收失败不影响 list 结果`() = runTest {
+        // 只读挂载点 / 不支持对目录 DELETE 的服务端：回收失败只能放弃，不能让同步跟着失败
+        val dav = FakeDav().apply { deleteStatus = HttpStatusCode.Forbidden }
+        val dir = dirDecoded
+        dav.putFile("$dir/v20261210T110301Z-abcdef12-9f8e7d6c.sav", "AAA".toByteArray())
+        dav.putFile("$dir/.tmp-deadbeef", "旧残骸".toByteArray())
+
+        val list = backend(dav).list(gameId, slotPath).getOrThrow()
+
+        assertEquals(1, list.size)
+        assertTrue(dav.files.containsKey("$dir/.tmp-deadbeef"), "删不掉就留着")
+    }
+
+    @Test
+    fun `单次 list 最多回收 5 个残骸 免得把同步拖长`() = runTest {
+        val dav = FakeDav()
+        val dir = dirDecoded
+        repeat(7) { dav.putFile("$dir/.tmp-garbage$it", "x".toByteArray()) }
+
+        backend(dav).list(gameId, slotPath).getOrThrow()
+
+        val deletes = dav.log.count { it.startsWith("DELETE ") }
+        assertEquals(5, deletes, "一轮只收 5 个：${dav.log}")
+        assertEquals(2, dav.files.keys.count { it.contains("/.tmp-") }, "剩下的留给下一轮")
+    }
+
     // ---------------------------------------------------------------- upload
 
     @Test
@@ -393,6 +500,16 @@ class WebDavBackendTest {
         /** 模拟"上传被截断"：PUT 只存一半。 */
         var truncatePut = false
 
+        /**
+         * `getlastmodified` 的默认值（HTTP 日期）。测试时钟固定为 2026-12-11 14:40 UTC
+         * （见 `nowMillis`），所以这个"2026-12-10 11:03"默认是**过期**的残骸。
+         * 按路径单独覆盖用 [modifiedByPath]，设成 null 表示服务端不给这个属性。
+         */
+        var modified: String? = "Thu, 10 Dec 2026 11:03:01 GMT"
+        /** 设了就固定回这个状态（模拟服务端拒绝 DELETE，如只读挂载点）。 */
+        var deleteStatus: HttpStatusCode? = null
+
+
         fun putFile(rawPath: String, bytes: ByteArray) {
             val path = decode(rawPath)
             files[path] = bytes
@@ -431,8 +548,17 @@ class WebDavBackendTest {
                     respond(ByteReadChannel(it), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/octet-stream"))
                 } ?: respondError(HttpStatusCode.NotFound)
 
-                req.method.value == "DELETE" -> if (files.remove(path) != null) respond("", HttpStatusCode.NoContent)
-                else respondError(HttpStatusCode.NotFound)
+                req.method.value == "DELETE" -> when {
+                    deleteStatus != null -> respond("", deleteStatus!!)
+                    files.remove(path) != null -> respond("", HttpStatusCode.NoContent)
+                    // 目录的 DELETE 按 RFC 4918 是递归的；这里照样递归，才能验"整目录残骸"被收掉
+                    dirs.remove(path) -> {
+                        files.keys.filter { it.startsWith("$path/") }.forEach { files.remove(it) }
+                        dirs.filter { it.startsWith("$path/") }.toList().forEach { dirs.remove(it) }
+                        respond("", HttpStatusCode.NoContent)
+                    }
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
 
                 // MOVE 的 Destination 是绝对 URL；这里只取路径。刻意**不实现 Overwrite**，和 Alist 一样
                 req.method.value == "MOVE" -> {
@@ -465,8 +591,11 @@ class WebDavBackendTest {
                 if (isDir) sb.append("<$prefix").append("resourcetype><$prefix").append("collection/></$prefix").append("resourcetype>")
                 else sb.append("<$prefix").append("resourcetype/><$prefix").append("getcontentlength>")
                     .append(size).append("</$prefix").append("getcontentlength>")
-                sb.append("<$prefix").append("getlastmodified>Tue, 10 Dec 2026 11:03:01 GMT</$prefix>")
-                    .append("getlastmodified></$prefix").append("prop><$prefix").append("status>HTTP/1.1 200 OK</$prefix>")
+                modified?.let {
+                    sb.append("<$prefix").append("getlastmodified>").append(it).append("</$prefix")
+                        .append("getlastmodified>")
+                }
+                sb.append("</$prefix").append("prop><$prefix").append("status>HTTP/1.1 200 OK</$prefix>")
                     .append("status></$prefix>").append("propstat></$prefix").append("response>")
             }
             entry(path, dirs.contains(path), files[path]?.size?.toLong() ?: 0L)
