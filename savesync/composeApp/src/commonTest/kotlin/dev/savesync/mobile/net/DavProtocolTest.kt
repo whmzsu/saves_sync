@@ -1,9 +1,12 @@
 package dev.savesync.mobile.net
 
+import dev.savesync.mobile.domain.PlatformTag
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -69,5 +72,50 @@ class DavProtocolTest {
     fun `版本URL末段是版本名`() {
         val url = DavProtocol.versionUrl("psp:ULJM05440", "SAVEDATA/ULJM05440", "v20261210T120000Z-dev00001-abcdef01")
         assertTrue(url.endsWith("/v20261210T120000Z-dev00001-abcdef01"))
+    }
+
+    // ── 平台段（v1.45）：即时存档的版本名要能带架构/系统/核心版本 ──────────────
+
+    @Test
+    fun `带平台段的版本名可解析回三段`() {
+        val tag = PlatformTag(abi = "a64", osSdk = 34, variant = "ra-snes9x")
+        val key = DavProtocol.versionKey(1_767_000_000_000L, "device01", "abcdef0123456789", SlotKindTag.FILE, tag.encoded)
+        val parsed = DavProtocol.parseVersionKey(key)
+        assertNotNull(parsed, "带平台段的名字必须仍能解析：$key")
+        assertEquals("a64", parsed.platform?.abi)
+        assertEquals(34, parsed.platform?.osSdk)
+        assertEquals("ra-snes9x", parsed.platform?.variant)
+        assertEquals("abcdef01", parsed.checksum8)
+    }
+
+    @Test
+    fun `平台段不影响安全字符判定`() {
+        // 版本名会被 esc 后再落盘；esc 只要改动一个字符，parseVersionKey 就再也读不回来
+        val key = DavProtocol.versionKey(
+            1_767_000_000_000L, "device01", "abcdef0123456789", SlotKindTag.FILE,
+            PlatformTag("a64", 34, "pp-1.17.1").encoded,
+        )
+        assertEquals(key, DavProtocol.esc(key))
+        assertNotNull(DavProtocol.parseVersionKey(key))
+    }
+
+    @Test
+    fun `老版本名没有平台段 解析为未知而不是同构`() {
+        val old = "v20261210T120000Z-dev00001-abcdef01.sav"
+        val parsed = DavProtocol.parseVersionKey(old)
+        assertNotNull(parsed, "云端躺着大量 v1.44 之前上传的名字，必须继续认")
+        assertNull(parsed.platform, "没有平台段 = 不知道，不能当成'与本机一致'")
+    }
+
+    @Test
+    fun `平台段缺版本段也合法`() {
+        // 电池存档不带这段；即时存档拿不到核心时也会只写 abi+os
+        val key = DavProtocol.versionKey(
+            1_767_000_000_000L, "device01", "abcdef0123456789", SlotKindTag.DIRECTORY, "x64-o33",
+        )
+        val parsed = DavProtocol.parseVersionKey(key)
+        assertEquals("x64", parsed?.platform?.abi)
+        assertEquals(33, parsed?.platform?.osSdk)
+        assertNull(parsed?.platform?.variant)
     }
 }

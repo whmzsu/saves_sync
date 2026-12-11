@@ -566,15 +566,16 @@ private fun evidence(
     localDayIndex: (Long) -> Long,
 ): String {
     val parts = mutableListOf<String>()
-    // 存档数分两种口径：即时存档默认不上传，混在一起用户拿去对云端永远对不上
-    val syncable = row.saveCount - row.localOnlySaveCount
+    // 存档数分两种口径：即时存档（v1.45 起也上传，但带架构/系统标签、恢复默认只列同构的），
+    // 混在一起用户拿去对云端"可恢复的版本数"永远对不上
+    val battery = row.saveCount - row.stateSaveCount
     when {
-        row.localOnlySaveCount == 0 -> parts += "${row.saveCount} 个存档"
-        syncable > 0 -> {
-            parts += "$syncable 个游戏存档"
-            parts += "${row.localOnlySaveCount} 个即时存档"
+        row.stateSaveCount == 0 -> parts += "${row.saveCount} 个存档"
+        battery > 0 -> {
+            parts += "$battery 个游戏存档"
+            parts += "${row.stateSaveCount} 个即时存档"
         }
-        else -> parts += "${row.localOnlySaveCount} 个即时存档"
+        else -> parts += "${row.stateSaveCount} 个即时存档"
     }
     if (row.pendingCount > 0) parts += "${row.pendingCount} 个待上传"
     parts += RelativeTime.evidence(now, row.latestModifiedAt, formatClock, localDayIndex)

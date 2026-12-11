@@ -1,13 +1,18 @@
 package dev.savesync.mobile.sync
 
+import dev.savesync.mobile.domain.DeviceProfile
 import dev.savesync.mobile.domain.GameIdentity
 import dev.savesync.mobile.domain.GameIds
+import dev.savesync.mobile.domain.PlatformTag
+import dev.savesync.mobile.emulator.PpssppAdapter
+import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.domain.RemoteSlot
 import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVariant
 import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
@@ -16,6 +21,7 @@ import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
 import dev.savesync.mobile.spi.EmulatorAdapter
+import dev.savesync.mobile.spi.PackageInventory
 import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.spi.StorageBackend
 
@@ -56,11 +62,45 @@ data class PullItem(
     val local: LocalPresence,
     /** 不可恢复的原因（原样展示，不翻译成"出错了"）。 */
     val problem: String? = null,
+    /**
+     * 本机在**这个槽位**上的标识（v1.45）：架构 + 系统 + 该槽位依赖的核心/模拟器版本。
+     *
+     * null = 本机也说不清（拿不到 ABI、或这个槽位不依赖版本）。null 时不做任何过滤，
+     * 界面照旧显示全部版本——"不知道"不能当成"都一样"，也不能当成"都不行"。
+     */
+    val localPlatform: PlatformTag? = null,
+    /** 云端版本里是否出现了平台段。false = 老客户端传的 / 电池存档，界面不分组。 */
+    val tagged: Boolean = false,
 ) {
     val key: String get() = ref.key
 
-    /** 默认恢复的版本键（最新一版）；选择集里存的就是它。 */
-    val defaultVersionKey: String? get() = versions.firstOrNull()?.versionKey
+    /**
+     * 默认可见的版本：与本机**同架构 + 同系统**的那些（v1.45）。
+     *
+     * 刻意**不**按模拟器版本过滤——用户要的是"版本不同也能下拉看到、能选"，
+     * 只是默认不给不懂的那几个。云端没有任何平台段时（老数据/电池存档）、
+     * 或本机自己说不清架构/系统时，返回全部：**"不知道"不能当成"都不行"**，
+     * 那会把整页版本凭空藏掉。
+     */
+    val samePlatformVersions: List<RemoteSlot>
+        get() = if (!tagged || localPlatform == null) versions
+        else versions.filter { it.platform?.samePlatformAs(localPlatform) == true }
+
+    /** 需要展开才能看到的：架构或系统与本机不同，或压根没记录（老客户端上传的 state）。 */
+    val otherPlatformVersions: List<RemoteSlot>
+        get() = if (!tagged || localPlatform == null) emptyList() else versions - samePlatformVersions.toSet()
+
+    /**
+     * 默认恢复的版本：先找**完全同构**的（架构 + 系统 + 核心/模拟器版本都一致），
+     * 再退到同架构同系统的最新一版，最后才是最新一版。
+     *
+     * 三级退让的理由：同架构同系统但核心版本不同，读出的概率明显低于完全同构；
+     * 而"只因为都不同就默认不勾"会让换机场景变成"整页都要手动挑"。
+     */
+    val defaultVersionKey: String?
+        get() = versions.firstOrNull { it.platform?.sameVariantAs(localPlatform) == true }?.versionKey
+            ?: versions.firstOrNull { it.platform?.samePlatformAs(localPlatform) == true }?.versionKey
+            ?: versions.firstOrNull()?.versionKey
 
     /** 可选 = 有明确去处且本地不是"已经一致"。 */
     val selectable: Boolean get() = problem == null && local != LocalPresence.SAME && defaultVersionKey != null
@@ -137,6 +177,10 @@ class CloudPullService(
     private val backupDir: String? = null,
     /** 每个槽位保留几份备份（v1.40）；默认 [SaveBackup.KEEP]，由设置页传真实值。 */
     private val backupKeep: Int = SaveBackup.KEEP,
+    /** 本机运行环境（v1.45）：判断云端版本"是不是本机这一套"的默认依据。 */
+    private val profile: DeviceProfile = DeviceProfile(),
+    /** 查模拟器包版本（v1.45，PPSSPP 的 `.ppst` 按版本分组）；null = 不分组。 */
+    private val inventory: PackageInventory? = null,
 ) {
 
     private val backupRoot: String = backupDir ?: tempDir
@@ -222,7 +266,26 @@ class CloudPullService(
             rootPath = binding.path,
             localPath = localPath,
             local = local,
+            localPlatform = profile.tag(variantOf(adapter, ref)),
+            tagged = allVersions.any { it.platform != null },
         )
+    }
+
+    /**
+     * 本机在这个槽位上依赖的"版本段"（v1.45）。**必须与适配器上传时的口径一致**
+     * （见 [SaveVariant]）：不一致的话，自己传上去的版本自己会认不出来。
+     */
+    private suspend fun variantOf(adapter: EmulatorAdapter, ref: RemoteSlotRef): String? = when (adapter.id) {
+        // 核心名从 gameId 反解（`retroarch:<core>/<rom>`）：与适配器 identify() 用的是同一个值
+        RetroArchAdapter.ID -> SaveVariant.retroArch(GameIds.coreOf(ref.gameId))
+        PpssppAdapter.ID -> SaveVariant.ppsspp(installedVersionOf(adapter))
+        else -> null
+    }
+
+    /** 某个模拟器装的是哪个版本；拿不到返回 null（标签会写成 `unknown`，不是"兼容"）。 */
+    private suspend fun installedVersionOf(adapter: EmulatorAdapter): String? {
+        val installed = inventory?.installed() ?: return null
+        return adapter.packageNames.firstNotNullOfOrNull { installed[it] }
     }
 
     private fun localStateOf(localPath: String, kind: SlotKind, remote: RemoteSlot): LocalPresence =

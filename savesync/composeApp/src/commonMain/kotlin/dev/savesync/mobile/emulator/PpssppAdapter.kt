@@ -8,6 +8,7 @@ import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVariant
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
@@ -143,9 +144,11 @@ class PpssppAdapter(
         }
     }
 
-    private fun stateSlots(root: RootBinding): List<SaveSlot> {
+    private suspend fun stateSlots(root: RootBinding): List<SaveSlot> {
         val dir = "${root.path}/$STATE_DIR"
         val entries = fs.list(dir) ?: return emptyList()
+        // 版本段每个槽位都一样，算一次就够（`installed()` 要枚举包，别在循环里调）
+        val variant = entries.firstOrNull()?.let { SaveVariant.ppsspp(packageVersion()) }
         return entries
             .filter { !it.isDirectory && it.name.endsWith(STATE_EXT) && !it.name.startsWith(".") }
             .sortedBy { it.name }
@@ -165,10 +168,20 @@ class PpssppAdapter(
                     sizeBytes = e.size,
                     modifiedAt = e.lastModified,
                     localRef = ResourceRef.FsPath(e.path),
-                    // 即时存档跨版本大概率读不出，默认不跨端（§3.2 / §5.7）
+                    // 即时存档跨版本读不出（1.17 → 1.18 就变格式，v1.45）：版本名进标签
                     saveKind = SaveKind.STATE,
+                    variant = variant,
                 )
             }
+    }
+
+    /**
+     * PPSSPP 自己的包版本名（`1.17.1` 之类）。拿不到返回 null，标签写成 `pp-unknown`——
+     * 不是"兼容"，是"这台机器不知道版本"。
+     */
+    private suspend fun packageVersion(): String? {
+        val installed = inventory.installed()
+        return packageNames.firstNotNullOfOrNull { installed[it] }
     }
 
     // ------------------------------------------------------------- 显示名与图标

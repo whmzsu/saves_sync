@@ -82,6 +82,9 @@ class RetroArchAdapterTest {
         assertEquals(1, slots.count { it.saveKind == SaveKind.BATTERY })
         assertEquals(2, slots.count { it.saveKind == SaveKind.STATE })
         assertTrue(slots.filter { it.saveKind == SaveKind.STATE }.all { !it.saveKind.portable })
+        // v1.45：即时存档带核心版本段（恢复时按它分组），电池存档不带
+        assertTrue(slots.filter { it.saveKind == SaveKind.STATE }.all { it.variant == "ra-mgba" })
+        assertTrue(slots.filter { it.saveKind == SaveKind.BATTERY }.all { it.variant == null })
     }
 
     @Test

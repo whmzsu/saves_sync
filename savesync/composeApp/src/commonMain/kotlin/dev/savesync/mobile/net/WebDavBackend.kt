@@ -1,7 +1,9 @@
 package dev.savesync.mobile.net
 
+import dev.savesync.mobile.domain.DeviceProfile
 import dev.savesync.mobile.domain.RemoteSlot
 import dev.savesync.mobile.domain.ResourceRef
+import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
@@ -54,6 +56,11 @@ class WebDavBackend(
     private val config: DavConfig,
     private val deviceId: String,
     private val fs: FileOps,
+    /**
+     * 本机运行环境（v1.45）：即时存档上传时把架构/系统写进版本名。
+     * 默认空值 = 拿不到，此时**不写**平台段（而不是写个假的 `a64-o0`）。
+     */
+    private val profile: DeviceProfile = DeviceProfile(),
     private val nowMillis: () -> Long = { 0L },
 ) : StorageBackend, RemoteEnumerator {
 
@@ -122,6 +129,7 @@ class WebDavBackend(
                     sizeBytes = entry.size,
                     state = VersionState.PRESENT,
                     members = if (entry.isCollection) membersOf(dir + "/" + DavProtocol.esc(entry.name)) else emptyList(),
+                    platform = key.platform,
                 )
             }
             .sortedByDescending { it.modifiedAt }
@@ -149,18 +157,27 @@ class WebDavBackend(
             // 与巡检共用 SlotHasher.aggregate：两边各写一份公式必然漂移，
             // 漂移的后果是每轮都判"改了"、把整库反复重传（v1.17）
             checksum = SlotHasher.aggregate(files)
-            versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.DIRECTORY)
+            versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.DIRECTORY, platformOf(slot))
             uploadDirectory(dir, versionKey, files)
         } else {
             val bytes = readLocal(data) ?: throw DavException(0, "PUT", dir, "不支持的本地引用：$data")
             checksum = sha256Hex(bytes)
-            versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.FILE)
+            versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.FILE, platformOf(slot))
             uploadFile(dir, versionKey, bytes)
         }
 
         slotOf[versionKey] = slot.game.gameId to slot.relativePath
         checksum
     }
+
+    /**
+     * 版本名里的平台段（v1.45）。
+     *
+     * **只有即时存档带**：电池存档谁都能用，标上只会让恢复页多一层没意义的筛选。
+     * 拿不到架构/系统时返回 null（不写半截标签），恢复页会把这类版本归到"没记录"。
+     */
+    private fun platformOf(slot: SaveSlot): String? =
+        if (slot.saveKind == SaveKind.STATE) profile.tag(slot.variant)?.encoded else null
 
     private suspend fun uploadFile(dir: String, versionKey: String, bytes: ByteArray) {
         val finalPath = "$dir/${DavProtocol.esc(versionKey)}"

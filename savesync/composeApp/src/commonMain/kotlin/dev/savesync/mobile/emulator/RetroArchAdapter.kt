@@ -8,6 +8,7 @@ import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVariant
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
@@ -149,6 +150,10 @@ class RetroArchAdapter(
             modifiedAt = mtime,
             localRef = ResourceRef.FsPath(entry.path),
             saveKind = if (isBattery) SaveKind.BATTERY else SaveKind.STATE,
+            // 即时存档跨核心一定读不出（v1.45）：把 core 写进版本名，恢复时按它分组。
+            // 扁平布局拿不到 core，`SaveVariant.retroArch(null)` 会写 `ra-unknown`——
+            // 明说"不知道"，比装作兼容安全
+            variant = if (isBattery) null else SaveVariant.retroArch(core),
         )
     }
 

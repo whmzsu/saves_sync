@@ -1,5 +1,6 @@
 package dev.savesync.mobile.net
 
+import dev.savesync.mobile.domain.PlatformTag
 import dev.savesync.mobile.util.sha256Hex
 import dev.savesync.mobile.util.utcCompact
 import dev.savesync.mobile.util.utcParseCompact
@@ -82,15 +83,23 @@ object DavProtocol {
         return out.toByteArray().decodeToString()
     }
 
-    /** `v<UTC yyyyMMdd'T'HHmmss'Z'>-<device8>-<checksum8>.sav`（§3.4）。 */
+    /**
+     * `v<UTC yyyyMMdd'T'HHmmss'Z'>-<device8>-<checksum8>[-<平台段>].sav`（§3.4）。
+     *
+     * [platform] 只给即时存档用（`<abi>-o<sdk>-<模拟器/核心版本>`，见 [PlatformTag]）。
+     * 电池存档不带：它谁都能用，标上只会让恢复页多一层没意义的筛选。
+     * 老客户端上传的名字没有这一段，`parseVersionKey` 照样认（平台段为 null）。
+     */
     fun versionKey(
         uploadedAtMillis: Long,
         deviceId: String,
         checksumFull: String,
         slotKind: SlotKindTag,
+        platform: String? = null,
     ): String {
         val device = deviceId.filter { it.isLetterOrDigit() }.take(8).padEnd(1, 'x')
-        val key = "v" + utcCompact(uploadedAtMillis) + "-" + device + "-" + checksumFull.take(8)
+        val key = "v" + utcCompact(uploadedAtMillis) + "-" + device + "-" + checksumFull.take(8) +
+            (platform?.takeIf { it.isNotEmpty() }?.let { "-$it" } ?: "")
         return if (slotKind == SlotKindTag.DIRECTORY) key else key + VERSION_SUFFIX
     }
 
@@ -103,6 +112,8 @@ object DavProtocol {
             uploadedAt = utcParseCompact(ts),
             deviceId = device,
             checksum8 = ck,
+            // 第 4 组可选：没有就是老版本名（或电池存档），"不知道"而不是"一样"
+            platform = m.groupValues.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let(PlatformTag::parse),
         )
     }
 
@@ -128,7 +139,13 @@ object DavProtocol {
 
     fun checksumOf(bytes: ByteArray): String = sha256Hex(bytes)
 
-    private val VERSION_RE = Regex("""^v(\d{8}T\d{6}Z)-([0-9A-Za-z]{1,8})-([0-9a-f]{8})$""")
+    /**
+     * 第 4 组是平台段（v1.45，可选）：`a64-o34` / `a64-o34-ra-snes9x`。
+     * 老版本名没有它，正则的 `?` 让两种名字都能解析——**不能强制**，云端躺着
+     * 一堆 v1.44 之前上传的文件，读不出来就等于把历史版本全废了。
+     */
+    private val VERSION_RE =
+        Regex("""^v(\d{8}T\d{6}Z)-([0-9A-Za-z]{1,8})-([0-9a-f]{8})(?:-([a-z][0-9]{2}-o\d{1,3}(?:-[a-z0-9._-]{1,24})?))?$""")
 
     private fun hexVal(c: Char): Int = when (c) {
         in '0'..'9' -> c - '0'
@@ -146,4 +163,6 @@ data class ParsedVersionKey(
     val uploadedAt: Long,
     val deviceId: String,
     val checksum8: String,
+    /** 平台段（v1.45）；null = 老版本名，或上传它的客户端没报运行环境。 */
+    val platform: PlatformTag? = null,
 )

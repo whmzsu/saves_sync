@@ -92,20 +92,22 @@ class DavRemoteReconciler(
         // ⓪ 上传侧的对称熔断（下载/删除侧早有 §5.2.1 熔断 1、2，上传侧从来没设过）
         // 全新根（无任何快照）+ 一次检出上百个"存档"，只可能是根选宽了：/sdcard 或 Documents
         // 被当成存档根时，适配器会把里面别的 App 的档一并认成存档，静默传上云。
-        val portable = current.filter {
-            it.saveKind.portable && !(it.kind == SlotKind.DIRECTORY && it.relativePath.isEmpty())
-        }
-        if (portable.size > MAX_UPLOAD_BURST && priorRows.isEmpty()) {
+        // v1.45 起即时存档也计入：它同样会占云端空间，同样是"根选宽了"的信号
+        val uploadable = current.filter { !(it.kind == SlotKind.DIRECTORY && it.relativePath.isEmpty()) }
+        if (uploadable.size > MAX_UPLOAD_BURST && priorRows.isEmpty()) {
             return ReconcileResult(
-                blocked = portable.size,
-                blockedReason = "这个目录下有 ${portable.size} 个存档，但没有任何同步记录。" +
+                blocked = uploadable.size,
+                blockedReason = "这个目录下有 ${uploadable.size} 个存档，但没有任何同步记录。" +
                     "为避免把非存档文件传上云，已暂停传输，请先确认存档目录是否选对",
             )
         }
 
         // ① 当前存在的槽位
         for (slot in current) {
-            if (!slot.saveKind.portable) continue // 即时存档默认不跨端（§3.2）
+            // v1.45：即时存档也上传了。它以前在这里被 `!saveKind.portable` 跳过，
+            // 理由是"跨设备/跨版本读不出"——那个判断没错，但结论错了：读不出的存档
+            // 仍然值得备份到云端（用户会在同一台机器上回滚），正确做法是**带上环境标签**
+            // 让恢复时能分辨，而不是干脆不传。
             if (slot.kind == SlotKind.DIRECTORY && slot.relativePath.isEmpty()) continue
             handled += key(slot.game.gameId, slot.relativePath)
             result = runCatching { reconcileOne(adapter, binding, slot, now) }
@@ -198,7 +200,9 @@ class DavRemoteReconciler(
 
             SyncDecision.DEFERRED -> ReconcileResult(deferred = 1)
 
-            SyncDecision.SKIP_STATE -> ReconcileResult() // 即时存档不跨端；前置已过滤，防御性保留
+            // v1.45 起即时存档也走上传，这个分支不再被产生；留着是为了旧三向合并实现
+            // 万一仍返回它时不会误判成"已处理"（静默当成 NOOP，比错误上传安全）
+            SyncDecision.SKIP_STATE -> ReconcileResult()
 
             SyncDecision.PENDING_DELETE_DECISION,
             SyncDecision.LOCAL_MODIFIED_CLOUD_DELETED,

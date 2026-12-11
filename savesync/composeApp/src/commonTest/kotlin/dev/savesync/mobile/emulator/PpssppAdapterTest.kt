@@ -122,7 +122,9 @@ class PpssppAdapterTest {
         assertEquals(2, slots.size)
         assertEquals(setOf("psp:ULJM05440"), slots.map { it.game.gameId }.toSet())
         assertTrue(slots.all { it.saveKind == SaveKind.STATE })
-        assertTrue(slots.all { !it.saveKind.portable }, "即时存档默认不跨端")
+        assertTrue(slots.all { !it.saveKind.portable }, "即时存档不能无条件跨端")
+        // v1.45：版本段来自已安装包（测试里没装 → unknown，写"不知道"而不是装作兼容）
+        assertTrue(slots.all { it.variant?.startsWith("pp-") == true })
     }
 
     @Test

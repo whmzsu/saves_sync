@@ -260,6 +260,8 @@ private fun ItemRow(
 ) {
     // 一个槽位一行；多版本时点"N 个版本"展开，避免在列表里冒出好几行像多个存档。
     var expanded by remember { mutableStateOf(false) }
+    // v1.45：不同架构/系统的版本折叠起来，默认不占据视线（但必须能展开看到）
+    var showOthers by remember { mutableStateOf(false) }
     val onToggle = { controller.toggle(item.key) }
     val clickable = if (item.selectable) Modifier.clickable(onClick = onToggle) else Modifier
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -282,12 +284,16 @@ private fun ItemRow(
                 // 单选摘要：没勾时不预告"将恢复哪一版"，免得界面看着像已经选了
                 if (checked) {
                     item.versions.firstOrNull { it.versionKey == selectedVersion }?.let { r ->
-                        Text(versionLine(r, formatClock, deviceId), style = MaterialTheme.typography.labelSmall,
+                        Text(versionLine(r, item, formatClock, deviceId), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                } else if (item.remote != null && item.versions.size == 1) {
-                    Text(versionLine(item.remote!!, formatClock, deviceId), style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else if (item.versions.size == 1) {
+                    // 只有一版时折不了，直接显示；用**默认那一版**而不是 `remote`——
+                    // 默认版本已经按平台同构挑过，显示最新一版会把"将恢复哪一版"说错
+                    item.versions.firstOrNull { it.versionKey == item.defaultVersionKey }?.let { r ->
+                        Text(versionLine(r, item, formatClock, deviceId), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -302,23 +308,33 @@ private fun ItemRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    item.versions.forEach { v ->
-                        val chosen = v.versionKey == selectedVersion
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                controller.selectVersion(item.key, v.versionKey)
-                            }.padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    // v1.45：默认先给"同架构 + 同系统"的。模拟器版本不同的**仍然留在这里**
+                    // （用户要的是"能看到、能选"，只是逐条标出来），架构/系统不同的才折叠
+                    item.samePlatformVersions.forEach { v ->
+                        VersionPickRow(v, v.versionKey == selectedVersion, item, controller, formatClock, deviceId)
+                    }
+                    val others = item.otherPlatformVersions
+                    if (others.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showOthers = !showOthers },
+                            modifier = Modifier.padding(start = 0.dp),
                         ) {
-                            Checkbox(checked = chosen, onCheckedChange = {
-                                controller.selectVersion(item.key, v.versionKey)
-                            })
                             Text(
-                                versionLine(v, formatClock, deviceId),
+                                if (showOthers) "收起其它平台的版本"
+                                else "另有 ${others.size} 个不同架构/系统的版本（可能读不出）",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (chosen) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                        if (showOthers) {
+                            Text(
+                                "这些版本来自别的架构或系统。即时存档是内存镜像，跨架构/系统大概率读不出，" +
+                                    "能不能用不保证——只有在确认过对方设备信息时才选。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            others.forEach { v ->
+                                VersionPickRow(v, v.versionKey == selectedVersion, item, controller, formatClock, deviceId)
+                            }
                         }
                     }
                 }
@@ -327,16 +343,66 @@ private fun ItemRow(
     }
 }
 
-/** 版本摘要行：时间 · 大小 · 设备短 ID（本机版本追加"（本机）"）。 */
+/** 版本列表里的一行（单选）。展开区与"其它平台"共用，避免两处排版漂移。 */
+@Composable
+private fun VersionPickRow(
+    v: dev.savesync.mobile.domain.RemoteSlot,
+    chosen: Boolean,
+    item: PullItem,
+    controller: RestoreController,
+    formatClock: (Long) -> String,
+    deviceId: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable {
+            controller.selectVersion(item.key, v.versionKey)
+        }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = chosen, onCheckedChange = {
+            controller.selectVersion(item.key, v.versionKey)
+        })
+        Text(
+            versionLine(v, item, formatClock, deviceId),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (chosen) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 版本摘要行：时间 · 大小 · 设备短 ID（本机版本追加"（本机）"）· 平台段。
+ *
+ * 平台段是 v1.45 加的：即时存档要让人一眼看出"这是不是我这台机器/这个核心存的"。
+ * 与本机不同构时把差异**直接写进这一行**，而不是藏在图例里——用户在挑版本，
+ * 挑的那一刻就得知道。
+ */
 @Composable
 private fun versionLine(
     v: dev.savesync.mobile.domain.RemoteSlot,
+    item: PullItem,
     formatClock: (Long) -> String,
     deviceId: String,
 ): String {
     val parts = mutableListOf("云端 ${formatClock(v.modifiedAt)}")
     if (v.sizeBytes > 0) parts += sizeText(v.sizeBytes)
     parts += DeviceLabel.sourceSuffix(v.deviceId, deviceId)
+    val p = v.platform
+    when {
+        p != null -> {
+            parts += p.label()
+            val local = item.localPlatform
+            if (local != null) {
+                when {
+                    !p.samePlatformAs(local) -> parts += "不同架构/系统"
+                    !p.sameVariantAs(local) -> parts += "模拟器版本不同"
+                }
+            }
+        }
+        // 云端这个槽位里有的版本带平台段、这一版没有 = 老客户端传的，得说出来
+        item.tagged -> parts += "没记录架构/系统"
+    }
     return parts.joinToString(" · ")
 }
 

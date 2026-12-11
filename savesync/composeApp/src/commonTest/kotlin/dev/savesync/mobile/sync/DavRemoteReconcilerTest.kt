@@ -208,16 +208,22 @@ class DavRemoteReconcilerTest {
     }
 
     @Test
-    fun `即时存档 不跨端 直接跳过`() = runBlocking {
+    fun `即时存档 也上传 不再本地截留`() = runBlocking {
+        // v1.45：以前这里断言"不上传"（跨设备/跨版本读不出）。判断没错，结论错了——
+        // 读不出的存档仍然值得备份到云端（同机回滚就是它的主用途），正确做法是带上
+        // 架构/系统/核心标签让恢复时能分辨，而不是干脆不传。
         val f = F("state")
+        // 槽位必须真的存在于本地文件系统：读不到字节的槽位按"本轮不判"延后，
+        // 那个分支与"上不上传"无关（这里要验的正是后者）
+        f.fs.write("$root/PPSSPP_STATE/A.ppst", "state".encodeToByteArray(), 1_699_999_990_000L)
         f.adapter.slots = listOf(
             fileSlot(
                 "ppsspp", "psp:A", "PPSSPP_STATE/A.ppst", "$root/PPSSPP_STATE/A.ppst", 5, 1_699_999_990_000L,
             ).copy(saveKind = dev.savesync.mobile.domain.SaveKind.STATE)
         )
         val r = f.reconciler().reconcile(b)
-        assertEquals(0, r.uploaded)
-        assertEquals(0, f.backend.remote.values.sumOf { it.size })
+        assertEquals(1, r.uploaded)
+        assertEquals(1, f.backend.remote.values.sumOf { it.size })
     }
 
     @Test

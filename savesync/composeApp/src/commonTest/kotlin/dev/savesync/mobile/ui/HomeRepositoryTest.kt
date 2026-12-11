@@ -119,7 +119,8 @@ class HomeRepositoryTest {
     @Test
     fun `即时存档单独计数 不混进可同步的存档数`() = runBlocking<Unit> {
         // 真机原型：PPSSPP 显示"14 个存档"，其中 9 个是 .ppst 即时存档——
-        // 即时存档默认不上传，混在一起用户拿去对"云端 N 份版本"永远对不上
+        // v1.45 起它们也上传（带架构/系统标签），但仍单独计数：首页的"游戏存档"说的是
+        // 可无条件用的电池存档，混在一起用户拿去对"云端 N 份版本"永远对不上
         val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
         val battery = listOf(
             fileSlot("ppsspp", "psp:A", "SAVEDATA/A", "/psp/SAVEDATA/A", 8, now, SlotKind.DIRECTORY),
@@ -134,7 +135,7 @@ class HomeRepositoryTest {
         val row = repo(b, cloud = cfg(), slots = battery + states).load().rows.single()
 
         assertEquals(5, row.saveCount, "总数仍是 5：即时存档也是真实存在的存档，不能从列表里抹掉")
-        assertEquals(3, row.localOnlySaveCount, "其中 3 个只留在本机")
+        assertEquals(3, row.stateSaveCount, "其中 3 个是即时存档（单独计数）")
     }
 
     @Test

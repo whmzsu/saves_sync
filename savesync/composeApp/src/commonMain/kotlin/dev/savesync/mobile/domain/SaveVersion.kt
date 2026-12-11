@@ -31,6 +31,13 @@ data class RemoteSlot(
     val state: VersionState = VersionState.PRESENT,
     /** 目录 slot 的文件清单（`slotKind == DIRECTORY` 时非空），用于原子组校验。 */
     val members: List<String> = emptyList(),
+    /**
+     * 上传时的运行环境（v1.45）。null = 老客户端传的、或电池存档（不带这段）。
+     *
+     * 恢复页据此决定"默认给谁看 / 默认勾谁"，**不是**兼容性保证——
+     * 见 [PlatformTag] 的说明。
+     */
+    val platform: PlatformTag? = null,
 )
 
 data class DeviceInfo(

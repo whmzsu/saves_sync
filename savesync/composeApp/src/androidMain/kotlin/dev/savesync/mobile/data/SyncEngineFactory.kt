@@ -101,7 +101,8 @@ class SyncEngineFactory(
 
     /** 未配置云盘时返回 null——扫描照跑（本地巡检不需要云），对账不跑。 */
     private val backend: WebDavBackend? = dav?.let {
-        WebDavBackend(http, it, deviceId, fs) { clock.nowMillis() }
+        // v1.45：即时存档上传时带架构/系统标签，profile 是唯一来源
+        WebDavBackend(http, it, deviceId, fs, AndroidDeviceProfile.current()) { clock.nowMillis() }
     }
 
     fun create(
@@ -158,6 +159,9 @@ class SyncEngineFactory(
             manifest = ManifestPublisher(versions, enumerator, deviceId),
             backupDir = context.filesDir.absolutePath + "/savesync-backup",
             backupKeep = backupKeep,
+            // v1.45：恢复页默认只列与本机同架构/同系统的即时存档版本
+            profile = AndroidDeviceProfile.current(),
+            inventory = inventory,
         )
     }
 
