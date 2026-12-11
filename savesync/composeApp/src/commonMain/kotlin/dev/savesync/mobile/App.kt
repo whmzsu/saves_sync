@@ -13,11 +13,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.SyncScope
+import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
 import dev.savesync.mobile.ui.EditRootScreen
+import dev.savesync.mobile.ui.FolderNotice
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
+import dev.savesync.mobile.ui.OpenFolderResult
 import dev.savesync.mobile.ui.PeriodicSchedule
 import dev.savesync.mobile.ui.PlatformBackHandler
 import dev.savesync.mobile.ui.RestoreScreen
@@ -244,7 +247,17 @@ fun App(container: AppContainer, startAt: String? = null) {
                     // 地址/账号不是事实表字段，进页时向配置存储要一次（不进 HomeData：
                     // 主页不需要，塞进去等于每次刷新都多读一张表）
                     var cloud by remember(s) { mutableStateOf<CloudConfig?>(null) }
-                    LaunchedEffect(s) { cloud = runCatching { container.loadConfig() }.getOrNull() }
+                    // 备份占用要真走盘（v1.40）。null = 还没量出来，界面写"统计中…"而不是 0
+                    var backup by remember(s) { mutableStateOf<BackupUsage?>(null) }
+                    var folderNotice by remember(s) { mutableStateOf<FolderNotice?>(null) }
+                    val measureBackup: suspend () -> Unit = {
+                        backup = runCatching { container.loadBackupUsage() }
+                            .getOrElse { BackupUsage(error = it.message ?: "统计备份占用失败") }
+                    }
+                    LaunchedEffect(s) {
+                        cloud = runCatching { container.loadConfig() }.getOrNull()
+                        measureBackup()
+                    }
                     SettingsScreen(
                         state = home,
                         cloud = cloud,
@@ -273,6 +286,49 @@ fun App(container: AppContainer, startAt: String? = null) {
                                 refresh()
                             }
                         },
+                        backup = backup,
+                        formatBackupTime = container.formatDateTime,
+                        onPickBackupKeep = { keep ->
+                            scope.launch {
+                                container.setBackupKeep(keep)
+                                // 份数变了要把新的值显示出来：库里的值和界面上的 chip 必须是同一个来源
+                                measureBackup()
+                            }
+                        },
+                        onOpenBackupFolder = { row ->
+                            scope.launch {
+                                val notice = when (container.openBackupFolder(row)) {
+                                    OpenFolderResult.OPENED -> null
+                                    // 点开头的目录系统浏览器进不去，只能落在上一层——必须说清，
+                                    // 否则用户看到"没有 .savesync-bak"会以为备份丢了
+                                    OpenFolderResult.OPENED_AT_PARENT -> FolderNotice(
+                                        title = "已打开上一级目录",
+                                        text = "备份在其中的 .savesync-bak/ 里，它以点开头属于隐藏目录，" +
+                                            "系统文件浏览器默认不显示（安卓 8.0 以下也无法指定打开位置）。" +
+                                            "要在这里直接看，请用上面的备份明细。",
+                                        path = row.path,
+                                    )
+                                    OpenFolderResult.NO_APP -> FolderNotice(
+                                        title = "没有能打开目录的文件浏览器",
+                                        text = "可以复制路径，从自己的文件管理器里进去。",
+                                        path = row.path,
+                                    )
+                                    OpenFolderResult.PRIVATE -> FolderNotice(
+                                        title = "这份备份在应用私有目录",
+                                        text = "系统文件管理器看不到（${row.path}），卸载应用时会一起删掉。",
+                                        path = null,
+                                    )
+                                    OpenFolderResult.MISSING -> FolderNotice(
+                                        title = "这个备份目录还不存在",
+                                        text = "${row.path}。第一次覆盖这个存档时才会生成。",
+                                        path = row.path,
+                                    )
+                                }
+                                folderNotice = notice
+                            }
+                        },
+                        folderNotice = folderNotice,
+                        onDismissFolderNotice = { folderNotice = null },
                     )
                 }
 

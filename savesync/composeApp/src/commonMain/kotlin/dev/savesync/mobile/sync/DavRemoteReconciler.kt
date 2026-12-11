@@ -66,6 +66,11 @@ class DavRemoteReconciler(
      * **生产环境必须传 filesDir 下的目录**（cache 会被系统清掉）。
      */
     private val backupDir: String? = null,
+    /**
+     * 每个槽位保留几份备份（v1.40）。由设置页的份数传进来，默认 [SaveBackup.KEEP]——
+     * 引擎不自己读偏好，单测也不必造一个设置存储。
+     */
+    private val backupKeep: Int = SaveBackup.KEEP,
 ) : RemoteReconciler {
 
     private val backupRoot: String = backupDir ?: tempDir
@@ -392,9 +397,9 @@ class DavRemoteReconciler(
         if (slot.relativePath.isEmpty()) return false
         return if (binding.isCustomRoot) {
             val rel = "${SaveBackup.segment(binding.emulatorId)}/${WholeDirAdapter.ROOT_SLOT}"
-            SaveBackup.of(fs, path, backupRoot, rel, now) != null
+            SaveBackup.of(fs, path, backupRoot, rel, now, backupKeep) != null
         } else {
-            SaveBackup.of(fs, path, binding.path, slot.relativePath, now) != null
+            SaveBackup.of(fs, path, binding.path, slot.relativePath, now, backupKeep) != null
         }
     }
 

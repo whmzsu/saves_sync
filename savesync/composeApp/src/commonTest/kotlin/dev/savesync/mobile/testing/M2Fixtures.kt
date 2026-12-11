@@ -270,6 +270,7 @@ class MemorySettingsStore(
     var auto: Boolean = true,
     var period: Int = SettingsStore.DEFAULT_PERIOD_MINUTES,
     var disabled: Set<String> = emptySet(),
+    var keep: Int = SettingsStore.DEFAULT_BACKUP_KEEP,
 ) : SettingsStore {
     override suspend fun syncConfig(deviceId: String) = SyncConfig(
         periodMinutes = period,
@@ -286,6 +287,9 @@ class MemorySettingsStore(
     override suspend fun setEmulatorEnabled(emulatorId: String, enabled: Boolean) {
         disabled = if (enabled) disabled - emulatorId else disabled + emulatorId
     }
+
+    override suspend fun backupKeep() = keep
+    override suspend fun setBackupKeep(keep: Int) { this.keep = SettingsStore.normalizeBackupKeep(keep) }
 }
 
 fun binding(

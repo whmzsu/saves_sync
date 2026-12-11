@@ -6,7 +6,10 @@ import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.DavPreflight
 import dev.savesync.mobile.net.PreflightReport
 import dev.savesync.mobile.spi.CredentialStore
+import dev.savesync.mobile.sync.BackupRow
+import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.ui.CloudConfigController
+import dev.savesync.mobile.ui.OpenFolderResult
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.RestoreController
 import dev.savesync.mobile.ui.ScanController
@@ -44,6 +47,20 @@ class AppContainer(
     val setPeriodMinutes: suspend (Int) -> Unit = {},
     /** 设置页：单个模拟器的自动同步开关（故障隔离用，默认全开）。 */
     val setEmulatorEnabled: suspend (String, Boolean) -> Unit = { _, _ -> },
+
+    // ── v1.40：备份份数 / 占用 / 可见位置 ────────────────────────────────────
+    /** 每个槽位保留几份覆盖前备份（1/2/3/5/10，没有 0）。 */
+    val setBackupKeep: suspend (Int) -> Unit = {},
+    /**
+     * 走盘统计备份占用。进设置页时调一次，改完份数再调一次——
+     * 界面上的字节数只能是刚量出来的，不能拿上次的数字顶着。
+     */
+    val loadBackupUsage: suspend () -> BackupUsage = { BackupUsage() },
+    /**
+     * 用系统文件管理器打开备份目录。结果按 [OpenFolderResult] 分类，
+     * 因为"打不开"有好几种原因，混成一句"失败"用户没法排查。
+     */
+    val openBackupFolder: suspend (BackupRow) -> OpenFolderResult = { OpenFolderResult.NO_APP },
     /**
      * 主页「移除」（v1.37）：撤掉这个模拟器在本机的全部绑定。
      *
@@ -72,6 +89,11 @@ class AppContainer(
     },
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
     val formatClock: (Long) -> String = { "" },
+    /**
+     * 平台本地时间，带年（`yyyy-MM-dd HH:mm`）。备份明细用：备份可能是一年前的，
+     * 只显示 `MM/dd HH:mm` 会让人以为上周才覆盖过。
+     */
+    val formatDateTime: (Long) -> String = { "" },
     /**
      * 本地日历日序号（同一本地日相同，后一天更大）。
      *

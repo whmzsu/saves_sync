@@ -64,4 +64,15 @@ class SqlDelightSettingsStore(
 
     private fun parseIds(raw: String?): Set<String> =
         raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+
+    override suspend fun backupKeep(): Int = withContext(Dispatchers.IO) {
+        SettingsStore.normalizeBackupKeep(
+            queries.select(SettingsStore.KEY_BACKUP_KEEP).executeAsOneOrNull()?.toIntOrNull()
+                ?: SettingsStore.DEFAULT_BACKUP_KEEP
+        )
+    }
+
+    override suspend fun setBackupKeep(keep: Int) = withContext(Dispatchers.IO) {
+        queries.put(SettingsStore.KEY_BACKUP_KEEP, SettingsStore.normalizeBackupKeep(keep).toString())
+    }
 }

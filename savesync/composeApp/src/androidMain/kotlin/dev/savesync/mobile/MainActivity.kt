@@ -1,6 +1,7 @@
 package dev.savesync.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -43,6 +44,9 @@ import dev.savesync.mobile.fs.TreeDocumentId
 import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.DavPreflight
 import dev.savesync.mobile.spi.CredentialStore
+import dev.savesync.mobile.sync.BackupPlace
+import dev.savesync.mobile.sync.BackupRow
+import dev.savesync.mobile.sync.BackupUsageService
 import dev.savesync.mobile.sync.CloudPullService
 import dev.savesync.mobile.sync.RootValidator
 import dev.savesync.mobile.sync.ScanService
@@ -50,6 +54,7 @@ import dev.savesync.mobile.sync.SyncCoordinator
 import dev.savesync.mobile.ui.HomeRepository
 import dev.savesync.mobile.ui.RestoreController
 import dev.savesync.mobile.ui.ScanController
+import dev.savesync.mobile.ui.OpenFolderResult
 import dev.savesync.mobile.ui.SyncOutcome
 import dev.savesync.mobile.sync.PullOutcome
 import io.ktor.client.HttpClient
@@ -58,6 +63,7 @@ import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -103,6 +109,16 @@ class MainActivity : ComponentActivity() {
             }
             pending.complete(path)
         }
+
+    /**
+     * 「打开备份目录」用的文件浏览器（v1.40）。
+     *
+     * 复用了 `OpenDocumentTree` 这个契约并不是要选目录：它的 `createIntent` 会把 `input`
+     * 塞进 `EXTRA_INITIAL_URI`，这是系统文件浏览器唯一受支持的"打开到某处"的方式。
+     * 回传的 tree URI 一律丢弃——我们只借它给人看一眼文件在哪。
+     */
+    private val folderLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { /* 只浏览，不接管结果 */ }
 
     /** 注入 [ScanController] 的端口：拉起选择器并挂起等待路径；不支持时返回 null。 */
     private suspend fun pickDirectory(): String? {
@@ -205,6 +221,7 @@ class MainActivity : ComponentActivity() {
 
         val clockFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+        val fullFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
         return AppContainer(
             credentialStore = credentials,
@@ -247,6 +264,21 @@ class MainActivity : ComponentActivity() {
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },
             setPeriodMinutes = { settingsStore.setPeriodMinutes(it) },
             setEmulatorEnabled = { id, enabled -> settingsStore.setEmulatorEnabled(id, enabled) },
+            setBackupKeep = { settingsStore.setBackupKeep(it) },
+            // 走盘统计：可能几百毫秒，必须离主线程；份数从同一个设置存储读，
+            // 界面上的 chip 与实际清理规则不可能分叉
+            loadBackupUsage = {
+                withContext(Dispatchers.IO) {
+                    val keep = settingsStore.backupKeep()
+                    BackupUsageService(
+                        bindings = bindingStore,
+                        fs = base.fileOps(),
+                        appBackupRoot = filesDir.absolutePath + "/savesync-backup",
+                        clock = clock,
+                    ).measure(keep)
+                }
+            },
+            openBackupFolder = { row -> openBackupFolder(row) },
             // 移除只动绑定与同步状态：本地文件与云端版本都不碰（界面上那句确认文案是这么承诺的）
             removeEmulator = { id ->
                 withContext(Dispatchers.IO) {
@@ -274,7 +306,7 @@ class MainActivity : ComponentActivity() {
             newRestoreController = {
                 RestoreController(
                     planner = {
-                        val service = buildPullService(database, http, configStore, credentials)
+                        val service = buildPullService(database, http, configStore, credentials, settingsStore)
                         if (service == null) {
                             Result.failure(IllegalStateException("请先连接云盘（或云盘密码已失效）"))
                         } else {
@@ -282,7 +314,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     puller = { plan, selection ->
-                        val service = buildPullService(database, http, configStore, credentials)
+                        val service = buildPullService(database, http, configStore, credentials, settingsStore)
                         service?.pull(plan, selection)
                             ?: PullOutcome(failed = 1, errors = listOf("请先连接云盘"))
                     },
@@ -293,6 +325,7 @@ class MainActivity : ComponentActivity() {
                 val f = if (age in 0 until 86_400_000L) clockFmt else dateFmt
                 synchronized(f) { f.format(Date(ts)) }
             },
+            formatDateTime = { ts -> synchronized(fullFmt) { fullFmt.format(Date(ts)) } },
             deviceId = base.deviceId(),
             localDayIndex = { ts -> localDayIndexOf(ts) },
             // 探针要写文件，明确切 IO——别占 Compose 的 main dispatcher
@@ -330,7 +363,10 @@ class MainActivity : ComponentActivity() {
         if (cfg == null) return SyncOutcome(ran = false, note = "请先连接云盘")
         if (password.isNullOrEmpty()) return SyncOutcome(ran = false, note = "密码已失效，请重新填写")
 
-        val factory = SyncEngineFactory(this, database, http, DavConfig(cfg.baseUrl, cfg.username, password))
+        val factory = SyncEngineFactory(
+            this, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
+            backupKeep = settingsStore.backupKeep(),
+        )
         val config = settingsStore.syncConfig(factory.deviceId())
         // 巡检顺带修目录健康（v1.23）：坏掉的根就地降级、回来的根重探恢复。
         // 复用同一个 scanService，探针写法（`activate` vs `updateProbe`）只有一处实现。
@@ -351,10 +387,15 @@ class MainActivity : ComponentActivity() {
         http: HttpClient,
         configStore: SqlDelightCloudConfigStore,
         credentials: AndroidCredentialStore,
+        settingsStore: SqlDelightSettingsStore,
     ): CloudPullService? {
         val cfg = configStore.load() ?: return null
         val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)?.takeIf { it.isNotEmpty() } ?: return null
-        return SyncEngineFactory(this, database, http, DavConfig(cfg.baseUrl, cfg.username, password)).createPullService()
+        return SyncEngineFactory(
+            this, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
+            // 恢复也是"覆盖本地"，份数与自动同步共用同一个设置（v1.40）
+            backupKeep = settingsStore.backupKeep(),
+        ).createPullService()
     }
 
     private fun toOutcome(r: SyncCoordinator.RunResult?): SyncOutcome {
@@ -378,11 +419,47 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    /** 设置页「本机」显示的版本号：从包管理器读，读不到就留空（界面显示 "—"，不编一个）。 */
-    private fun appVersionName(): String = runCatching {
+    /**
+     * 打开备份目录（v1.40）。
+     *
+     * 走过的三条路，前两条在真机上都失败了，记在这里免得下次再试一遍：
+     * ① `ACTION_VIEW` + `file://`：安卓 7 起直接抛 `FileUriExposedException`。
+     * ② `ACTION_VIEW` + `content://com.android.externalstorage.documents/...`：
+     *    HyperOS 上有 **7 个**应用认领（阿里云盘、百度网盘、网易云音乐、夸克…），
+     *    弹出来的是这种选择框；点名 ES 文件浏览器则卡在"本地"一直转圈。
+     * ③ 现在这条：`OPEN_DOCUMENT_TREE` + `EXTRA_INITIAL_URI`，即系统文件浏览器（DocumentsUI）
+     *    并指定起始位置。实测能停在目标目录上，稳定、不依赖第三方 App。
+     *
+     * **但隐藏目录进不去**：`.savesync-bak` 以点开头（这是刻意设计的，见 `SaveBackup`），
+     * DocumentsUI 不显示隐藏项，指定它只会落在上一层。所以对用户存储的备份，
+     * 我们只能打开父目录并如实说明——界面另有"复制路径"与备份明细，不让用户无处可找。
+     */
+    private fun openBackupFolder(row: BackupRow): OpenFolderResult {
+        if (row.place == BackupPlace.APP_PRIVATE) return OpenFolderResult.PRIVATE
+        val dir = File(row.path)
+        if (!dir.isDirectory) return OpenFolderResult.MISSING
+        val parent = dir.parentFile ?: return OpenFolderResult.MISSING
+        val initial = documentUriFor(parent.absolutePath)
+        val launched = runCatching { folderLauncher.launch(initial) }.isSuccess
+        return if (launched) OpenFolderResult.OPENED_AT_PARENT else OpenFolderResult.NO_APP
+    }
+
+    /** `/storage/emulated/0/a/b` → `content://com.android.externalstorage.documents/document/primary%3Aa%2Fb`。 */
+    private fun documentUriFor(path: String): Uri? = runCatching {
+        val primary = Environment.getExternalStorageDirectory().absolutePath
+        if (!path.startsWith("$primary/")) return@runCatching null
+        DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:" + path.removePrefix("$primary/"),
+        )
+    }.getOrNull()
+
+    /** 设置页「本机」显示的版本号：从包管理器读，读不到就留空（界面显示 "—"，不编一个）。 */    private fun appVersionName(): String = runCatching {
         packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
     }.getOrDefault("")
 
     private fun hasStoragePermission(): Boolean =
         checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+
 }

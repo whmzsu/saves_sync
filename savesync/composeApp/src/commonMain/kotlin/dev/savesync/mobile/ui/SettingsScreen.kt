@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -23,11 +25,20 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.domain.CloudConfig
+import dev.savesync.mobile.sync.BackupPlace
+import dev.savesync.mobile.sync.BackupRow
+import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.sync.SettingsStore
 
 /**
@@ -51,6 +62,15 @@ fun SettingsScreen(
     onToggleAuto: (Boolean) -> Unit,
     onPickPeriod: (Int) -> Unit,
     onToggleEmulator: (String, Boolean) -> Unit,
+    /** 备份占用；null = 还没量出来（界面显示"正在统计"，不显示 0）。 */
+    backup: BackupUsage? = null,
+    onPickBackupKeep: (Int) -> Unit = {},
+    onOpenBackupFolder: (BackupRow) -> Unit = {},
+    /** 备份时间的平台格式化（本地时区、带年）；空串/缺省时退回 UTC 的兜底实现。 */
+    formatBackupTime: (Long) -> String = { "" },
+    /** 打开目录失败时的说明（成功时为 null）。 */
+    folderNotice: FolderNotice? = null,
+    onDismissFolderNotice: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -78,12 +98,37 @@ fun SettingsScreen(
         ) {
             CloudSection(cloud, onOpenCloud)
             SyncSection(state, onToggleAuto, onPickPeriod)
+            BackupSection(backup, onPickBackupKeep, onOpenBackupFolder, formatBackupTime)
             EmulatorSection(state, onToggleEmulator)
             DeviceSection(deviceId, appVersion)
             Spacer(Modifier.height(8.dp))
         }
     }
+
+    if (folderNotice != null) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = onDismissFolderNotice,
+            // 标题必须按结果变：这里曾经写死成"没能用文件管理器打开"，
+            // 而"已打开上一级目录"也是从这个弹窗出的——同一句话和正文互相打脸
+            title = { Text(folderNotice.title) },
+            text = { Text(folderNotice.text) },
+            // 打不开时最有用的一步：把路径交给剪贴板，用户能粘到自己的文件管理器/搜索框里
+            dismissButton = folderNotice.path?.let { path ->
+                {
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(path))
+                        onDismissFolderNotice()
+                    }) { Text("复制路径") }
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismissFolderNotice) { Text("知道了") } },
+        )
+    }
 }
+
+/** 打开备份目录的结果说明；[path] 非空时对话框多给一个「复制路径」。 */
+data class FolderNotice(val title: String, val text: String, val path: String? = null)
 
 /** 分组卡片：标题在卡片外，卡片里是一行行设置。 */
 @Composable
@@ -163,6 +208,311 @@ private fun SyncSection(state: HomeData, onToggleAuto: (Boolean) -> Unit, onPick
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * 备份（v1.40）：份数 + 真实占用 + 每个根的落点。
+ *
+ * 三件事都必须在同一屏：份数决定占用，占用就是用户要权衡的东西；
+ * 而"备份到底存在哪"如果不写，用户搜遍了文件管理器也找不到，会以为根本没备份。
+ */
+@Composable
+private fun BackupSection(
+    usage: BackupUsage?,
+    onPickKeep: (Int) -> Unit,
+    onOpenFolder: (BackupRow) -> Unit,
+    formatTime: (Long) -> String,
+) {
+    // 点一行先给"明细"：.savesync-bak 是隐藏目录，系统文件浏览器进不去，
+    // 如果只提供一个"打开文件管理器"的按钮，用户点完啥也看不到，等于这个功能不存在
+    var detail by remember { mutableStateOf<BackupRow?>(null) }
+
+    SectionCard("备份") {
+        Text(
+            "覆盖本地存档前会先留一份，万一覆盖错了还能退回去。这里设置每个存档最多留几份。",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("最多保留份数", style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(6.dp))
+        KeepChips(
+            current = usage?.keep ?: SettingsStore.DEFAULT_BACKUP_KEEP,
+            onPick = onPickKeep,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            // 两句实话：① 整目录的副本是按目录体积算的，不是"一份小文件"；
+            // ② 改小份数不是立刻清，清理发生在下一次覆盖那个存档的时候
+            "份数越多越占空间——整目录的存档，每一份都是整个目录的副本。改小只影响下一次覆盖，" +
+                "已经存着的旧份要等到那时才会被清掉。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            modifier = Modifier.padding(vertical = 10.dp),
+        )
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("当前占用", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(
+                when {
+                    usage == null -> "统计中…"
+                    else -> "${formatBytes(usage.totalBytes)} · ${usage.totalVersions} 份"
+                },
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (usage?.error != null) {
+            Text(
+                usage.error,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+
+        if (usage == null) {
+            Text(
+                "正在统计磁盘上的备份…",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (usage.rows.isEmpty()) {
+            Text(
+                "还没有确认存档目录，所以没有备份可统计。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            usage.rows.forEachIndexed { index, row ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                }
+                BackupRowItem(row) { detail = row }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                // 统计口径必须说清，否则"0 B"会被读成"磁盘上什么都没有"
+                "只统计当前已确认的模拟器。移除模拟器不会删掉它的备份——旧目录里的那些要自己清理。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    detail?.let { row ->
+        BackupDetailDialog(
+            row = row,
+            formatTime = formatTime,
+            onDismiss = { detail = null },
+            onOpenFolder = {
+                detail = null
+                onOpenFolder(row)
+            },
+        )
+    }
+}
+
+/**
+ * 一份备份的明细：既有"到底哪几份"，也有"去文件管理器看看"。
+ *
+ * 两件事都放这里，是因为它们互相补位：明细负责**看见**（隐藏目录在任何文件浏览器里都看不见），
+ * 文件浏览器负责**取出/删除**（本 App 不删用户的备份，这是有意为之）。
+ */
+@Composable
+private fun BackupDetailDialog(
+    row: BackupRow,
+    formatTime: (Long) -> String,
+    onDismiss: () -> Unit,
+    onOpenFolder: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${row.displayName} 的备份") },
+        text = {
+            Column {
+                Text(
+                    row.path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                if (row.files.isEmpty()) {
+                    Text(
+                        if (row.exists) "这个备份目录是空的：还没有备份过任何存档。"
+                        else "还没有备份。第一次覆盖这个存档时才会生成。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    val shown = row.files.take(MAX_DETAIL_ROWS)
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        shown.forEach { file ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    file.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    formatBytes(file.bytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                // 时间戳是文件名的全部含义，直接翻成人话，不让人去数 13 位数字
+                                formatTime(file.stamp).ifBlank { formatBackupStamp(file.stamp) },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (row.files.size > shown.size) {
+                        Text(
+                            "还有 ${row.files.size - shown.size} 份，去文件管理器看全部",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when (row.place) {
+                        BackupPlace.APP_PRIVATE ->
+                            "这些备份在应用私有目录里，文件管理器看不到；卸载应用会一起删掉。"
+                        else ->
+                            "备份在 .savesync-bak/ 里（点开头 = 隐藏目录，适配器才扫不到它）。" +
+                                "本 App 不会自动删除你的备份，只会在下一次覆盖同一存档时清掉最旧的。"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = {
+            if (row.place == BackupPlace.USER_STORAGE) {
+                TextButton(onClick = onOpenFolder) { Text("用文件管理器打开") }
+            }
+        },
+    )
+}
+
+/** 明细里最多列几条（再多就该去文件管理器了，弹窗里滚 50 行没有意义）。 */
+private const val MAX_DETAIL_ROWS = 20
+
+/**
+ * `<毫秒时间戳>` → 人话。
+ *
+ * commonMain 不做时区运算（与 `formatClock` 同一个理由），这里只给出 UTC 稳定的
+ * `MM-dd HH:mm` 形状；精确到秒的绝对时刻在文件名里本来就留着。
+ */
+internal fun formatBackupStamp(stamp: Long): String {
+    if (stamp <= 0L) return "时间未知"
+    val totalMinutes = stamp / 60_000
+    val minutesOfDay = (totalMinutes % (24 * 60)).toInt()
+    val days = totalMinutes / (24 * 60)
+    val (y, m, d) = civilFromDays(days)
+    val hh = (minutesOfDay / 60).toString().padStart(2, '0')
+    val mm = (minutesOfDay % 60).toString().padStart(2, '0')
+    return "$y-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')} $hh:$mm UTC"
+}
+
+/** 1970-01-01 起的天数 → 年月日（Howard Hinnant 的 civil_from_days，纯算术，无时区）。 */
+private fun civilFromDays(days: Long): Triple<Int, Int, Int> {
+    var z = days + 719_468
+    val era = (if (z >= 0) z else z - 146_096) / 146_097
+    val doe = z - era * 146_097
+    val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    val y = yoe + era * 400
+    val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    val mp = (5 * doy + 2) / 153
+    val d = doy - (153 * mp + 2) / 5 + 1
+    val m = if (mp < 10) mp + 3 else mp - 9
+    return Triple((if (m <= 2) y + 1 else y).toInt(), m.toInt(), d.toInt())
+}
+
+@Composable
+private fun BackupRowItem(row: BackupRow, onOpen: (BackupRow) -> Unit) {
+    val title = if (row.rootCount > 1) "${row.displayName} (${row.rootIndex + 1}/${row.rootCount})" else row.displayName
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpen(row) }
+            .padding(vertical = 2.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(
+                if (row.versions == 0) "没有备份" else "${row.versions} 份 · ${formatBytes(row.bytes)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (row.versions == 0) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Text(
+            row.path,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val hint = when {
+            row.place == BackupPlace.APP_PRIVATE ->
+                "应用私有目录：文件管理器看不到，卸载应用会一起删掉"
+
+            row.versions == 0 -> "还没有备份，第一次覆盖这个存档时才会出现在这里"
+            // 点一行给的是"明细"而不是直接跳文件管理器：`.savesync-bak` 是隐藏目录，
+            // 系统文件浏览器进不去，硬跳只会让用户看到"空目录"以为备份丢了
+            else -> "点击看这几份备份 · 目录以 . 开头，适配器扫不到它才安全"
+        }
+        Text(
+            hint,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (row.place == BackupPlace.APP_PRIVATE && row.versions > 0) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+}
+
+/** 份数选择：与 `SettingsStore.ALLOWED_BACKUP_KEEPS` 同源（含"没有 0"这条约束）。 */
+@Composable
+private fun KeepChips(current: Int, onPick: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        SettingsStore.ALLOWED_BACKUP_KEEPS.forEach { keep ->
+            val selected = keep == current
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .background(
+                        color = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable(enabled = !selected) { onPick(keep) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "$keep 份",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

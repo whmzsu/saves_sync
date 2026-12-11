@@ -135,6 +135,8 @@ class CloudPullService(
      * 生产环境必须传 filesDir 下的目录（cache 会被系统清掉）。
      */
     private val backupDir: String? = null,
+    /** 每个槽位保留几份备份（v1.40）；默认 [SaveBackup.KEEP]，由设置页传真实值。 */
+    private val backupKeep: Int = SaveBackup.KEEP,
 ) {
 
     private val backupRoot: String = backupDir ?: tempDir
@@ -302,7 +304,7 @@ class CloudPullService(
             } else {
                 ref.slotPath
             }
-            SaveBackup.of(fs, item.localPath, root, rel, clock.nowMillis())
+            SaveBackup.of(fs, item.localPath, root, rel, clock.nowMillis(), backupKeep)
                 ?: throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）")
         }
 

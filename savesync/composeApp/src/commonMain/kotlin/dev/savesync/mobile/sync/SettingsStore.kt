@@ -24,15 +24,36 @@ interface SettingsStore {
     suspend fun disabledEmulatorIds(): Set<String>
     suspend fun setEmulatorEnabled(emulatorId: String, enabled: Boolean)
 
+    /**
+     * 每个槽位最多保留几份覆盖前备份（v1.40）。
+     *
+     * 不在 `SyncConfig` 里：引擎要知道它，但它是"磁盘占用"偏好而不是同步行为，
+     * 混进 `SyncConfig` 会让所有构造 `SyncConfig` 的测试都被迫带一个无关字段。
+     */
+    suspend fun backupKeep(): Int
+    suspend fun setBackupKeep(keep: Int)
+
     companion object {
         const val KEY_AUTO_SYNC = "sync.auto"
         const val KEY_PERIOD_MINUTES = "sync.periodMinutes"
         const val KEY_DISABLED_EMULATORS = "sync.disabledEmulators"
+        const val KEY_BACKUP_KEEP = "backup.keep"
 
         const val DEFAULT_PERIOD_MINUTES = 10
         val ALLOWED_PERIODS = listOf(0, 5, 10, 30, 60)
 
         fun normalizePeriod(minutes: Int): Int =
             if (minutes in ALLOWED_PERIODS) minutes else DEFAULT_PERIOD_MINUTES
+
+        const val DEFAULT_BACKUP_KEEP = 3
+
+        /**
+         * 可选的份数。**没有 0**：0 等于"覆盖前不留备份"，
+         * 那正是本系统反复强调的唯一不可逆动作要防的事。
+         */
+        val ALLOWED_BACKUP_KEEPS = listOf(1, 2, 3, 5, 10)
+
+        fun normalizeBackupKeep(keep: Int): Int =
+            if (keep in ALLOWED_BACKUP_KEEPS) keep else DEFAULT_BACKUP_KEEP
     }
 }

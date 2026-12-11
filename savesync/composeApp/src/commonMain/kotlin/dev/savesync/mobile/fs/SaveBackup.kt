@@ -18,7 +18,12 @@ object SaveBackup {
     /** 备份目录名（见类注释：必须让适配器扫不到）。 */
     const val DIR = ".savesync-bak"
 
-    /** 同一槽位最多保留几份：再多就不是"留一手"而是白占空间。 */
+    /**
+     * 同一槽位默认保留几份（v1.40 起可由用户在设置页改，见 `SettingsStore.ALLOWED_BACKUP_KEEPS`）。
+     *
+     * 这里只是**默认值**：真正的份数由调用方从设置读出来传进 [of]，引擎不自己读偏好——
+     * 否则单测要造一个设置存储，而"备份留几份"和"同步怎么做"无关。
+     */
     const val KEEP = 3
 
     /**
@@ -33,10 +38,19 @@ object SaveBackup {
     /**
      * 把 [source] 备份到 `[root]/.savesync-bak/<relative>.bak-<stamp>`。
      *
+     * @param keep 同一槽位保留几份（≥1）。0 或负数按 1 处理——"一份都不留"这个语义
+     *             在本系统里不存在：覆盖前必须留得下东西，否则调用方就不许覆盖。
      * @return 备份落点；`null` = **没有备份成功**（源不存在 / 读不到 / 写不进）。
      *         调用方必须把 null 当成"不能覆盖"，而不是"不用备份"——覆盖是不可逆动作。
      */
-    fun of(fs: FileOps, source: String, root: String, relative: String, stamp: Long): String? {
+    fun of(
+        fs: FileOps,
+        source: String,
+        root: String,
+        relative: String,
+        stamp: Long,
+        keep: Int = KEEP,
+    ): String? {
         val rel = relative.trim('/')
         if (rel.isEmpty()) return null
         val base = "${root.trimEnd('/')}/$DIR"
@@ -52,27 +66,28 @@ object SaveBackup {
             EntryKind.MISSING, EntryKind.UNREADABLE -> false
         }
         if (!ok) return null
-        prune(fs, base, rel)
+        prune(fs, base, rel, keep.coerceAtLeast(1))
         return dest
     }
 
     /**
-     * 只保留同一槽位最近 [KEEP] 份。
+     * 只保留同一槽位最近 [keep] 份。
      *
      * 这里会删文件，但删的**只可能是自己刚写的备份**：名字严格匹配
      * `<文件名>.bak-<数字>`，用户的存档不在这个命名空间里。
      *
      * 必须走 [deleteTree] 而不是 `fs.delete`：目录槽位（PPSSPP 的 `SAVEDATA/<id>/`、
      * 整目录自定义根）的备份**本身是目录**，安卓的 `File.delete()` 删不掉非空目录——
-     * 会静默失败，于是 `KEEP=3` 对目录槽位就是一句空话，旧备份无限累积。
-     */    private fun prune(fs: FileOps, base: String, rel: String) {
+     * 会静默失败，于是"只留 N 份"对目录槽位就是一句空话，旧备份无限累积。
+     */
+    private fun prune(fs: FileOps, base: String, rel: String, keep: Int) {
         val parent = "$base/${rel.substringBeforeLast('/', "")}".trimEnd('/')
         val prefix = rel.substringAfterLast('/') + ".bak-"
         val mine = fs.list(parent)?.filter { it.name.startsWith(prefix) } ?: return
-        if (mine.size <= KEEP) return
+        if (mine.size <= keep) return
         // 时间戳是毫秒，长度随年代变化，按数值排而不是字典序
         mine.sortedByDescending { it.name.removePrefix(prefix).toLongOrNull() ?: 0L }
-            .drop(KEEP)
+            .drop(keep)
             .forEach { deleteTree(fs, it.path) }
     }
 

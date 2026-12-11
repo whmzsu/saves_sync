@@ -84,6 +84,29 @@ class SaveBackupTest {
     }
 
     @Test
+    fun `份数由调用方决定 而不是写死三份`() {
+        // v1.40：设置页可选 1/2/3/5/10。引擎只认传进来的数字，
+        // 否则用户把份数调到 1 之后清理还是留 3 份，设置页上那句承诺就是假的。
+        val fs = MemoryFs().mkdir("/root").write("/root/a.sav", "X".encodeToByteArray())
+
+        for (stamp in 1L..3L) SaveBackup.of(fs, "/root/a.sav", "/root", "a.sav", stamp, keep = 1)
+
+        val names = fs.files.keys.filter { it.startsWith("/root/.savesync-bak/") }
+        assertEquals(1, names.size, names.toString())
+        assertTrue(names.single().endsWith(".bak-3"), names.toString())
+    }
+
+    @Test
+    fun `份数传 0 也按一份处理 不许变成不留备份`() {
+        val fs = MemoryFs().mkdir("/root").write("/root/a.sav", "X".encodeToByteArray())
+
+        for (stamp in 1L..2L) SaveBackup.of(fs, "/root/a.sav", "/root", "a.sav", stamp, keep = 0)
+
+        val names = fs.files.keys.filter { it.startsWith("/root/.savesync-bak/") }
+        assertEquals(1, names.size, "覆盖前必须留得下东西：$names")
+    }
+
+    @Test
     fun `备份根可以是被同步目录之外的位置`() {
         // 整目录自定义根的用法：根目录本身会被整体上传，备份必须落在别处
         val fs = MemoryFs()

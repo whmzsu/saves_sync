@@ -6,6 +6,7 @@ import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.AndroidFileOps
+import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.WebDavBackend
 import dev.savesync.mobile.spi.EmulatorAdapter
@@ -37,6 +38,8 @@ class SyncEngineFactory(
     private val dav: DavConfig?,
     private val deviceId: String = DeviceId.getOrCreate(db.appSettingQueries),
     private val clock: Clock = AndroidClock(),
+    /** 每个槽位保留几份覆盖前备份（v1.40，来自设置页）。默认 3 = 老行为。 */
+    private val backupKeep: Int = SaveBackup.KEEP,
 ) {
 
     private val fs = AndroidFileOps()
@@ -120,6 +123,7 @@ class SyncEngineFactory(
             // 整目录自定义根的备份落点（v1.38）：必须在被同步目录之外，
             // 也不能用 cacheDir——系统随时会清，备份等于没备
             backupDir = context.filesDir.absolutePath + "/savesync-backup",
+            backupKeep = backupKeep,
         )
         return SyncCoordinator(
             trigger = SyncTrigger(),
@@ -153,6 +157,7 @@ class SyncEngineFactory(
             tempDir = context.cacheDir.absolutePath + "/savesync-pull",
             manifest = ManifestPublisher(versions, enumerator, deviceId),
             backupDir = context.filesDir.absolutePath + "/savesync-backup",
+            backupKeep = backupKeep,
         )
     }
 
