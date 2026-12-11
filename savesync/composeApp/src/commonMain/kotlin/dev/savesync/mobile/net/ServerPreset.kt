@@ -51,11 +51,19 @@ object ServerPresets {
         hint = "先在 Alist 里加至少一个存储，否则 /dav 是空的",
     )
 
+    /**
+     * 通用 WebDAV 入口（v1.29）。
+     *
+     * 标签从"其他（自己填地址）"改成"WebDAV（自己填地址）"：前四家**全都是 WebDAV**，
+     * 遮住协议名只留"其他"，用户会以为这是"兜底杂项"，猜不到"自己架的 WebDAV 也能连"。
+     * 保留括号里的"自己填地址"——它说的是这一项唯一的区别：不预填模板。
+     * id 仍是 `other`：它写进配置表，改了会让老用户的预设选择回落到默认。
+     */
     val other = ServerPreset(
         id = "other",
-        label = "其他（自己填地址）",
+        label = "WebDAV（自己填地址）",
         urlTemplate = "",
-        hint = "不猜测格式，按你的服务端实际地址填写",
+        hint = "填服务端的 WebDAV 根地址，常见形如 https://example.com/dav/",
     )
 
     /** 顺序即下拉顺序，"其他"固定最后。 */

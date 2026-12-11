@@ -574,7 +574,7 @@ PPSSPP 正在运行，写回已推迟。
          ├ 群晖 NAS
          ├ 坚果云
          ├ Alist
-         └ 其他（自己填地址）
+         └ WebDAV（自己填地址）
 
 地址     https://<域名>/remote.php/dav/files/<用户名>/
          ↳ 把 <用户名> 换成你的 Nextcloud 登录名，末尾斜杠不能少
