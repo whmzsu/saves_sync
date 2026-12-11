@@ -55,7 +55,7 @@ class DavRemoteReconcilerTest {
             backend = FakeDavBackend(fs)
         }
 
-        fun reconciler() = DavRemoteReconciler(
+        fun reconciler(cloudKeep: Int = VersionRetention.DEFAULT_KEEP) = DavRemoteReconciler(
             adapters = FakeRegistry(listOf(adapter)),
             backend = backend,
             fs = fs,
@@ -64,9 +64,48 @@ class DavRemoteReconcilerTest {
             clock = clock,
             deviceId = "dev1",
             tempDir = temp,
+            cloudKeep = cloudKeep,
         )
 
         fun ck(s: String) = sha256Hex(s.encodeToByteArray())
+    }
+
+    @Test
+    fun `上传后按保留数归档云端旧版本`() = runBlocking {
+        val f = F("v1")
+        f.reconciler(cloudKeep = 2).reconcile(b) // 第 1 版
+        // 模拟以前几轮上传留下的老版本（都比这一版旧）
+        for (i in 1..3) {
+            f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "old$i".encodeToByteArray(), 1_699_000_000_000L + i)
+        }
+        f.fs.write(f.abs, "v2".encodeToByteArray(), 1_700_000_100_000L)
+
+        val r = f.reconciler(cloudKeep = 2).reconcile(b)
+
+        assertEquals(1, r.uploaded, "本地改过、远端还是 base → 上传")
+        assertEquals(3, r.pruned, "1(旧) + 3(更旧) + 1(本次) = 5，留 2 归档 3")
+        assertEquals(2, f.backend.remote.values.single().size, "云端真的只剩 2 个版本")
+        assertEquals(
+            listOf("v1", "v2"),
+            f.backend.remote.values.single().sortedBy { it.uploadedAt }.map { it.bytes.decodeToString() },
+            "留下的必须是最近两版；3 个种子里的最旧内容不能还占着位置",
+        )
+    }
+
+    @Test
+    fun `没有上传时不动云端版本`() = runBlocking {
+        val f = F("hello")
+        f.reconciler(cloudKeep = 1).reconcile(b)
+        for (i in 1..3) {
+            f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "old$i".encodeToByteArray(), 1_699_000_000_000L + i)
+        }
+
+        // 本地没变 → NOOP，不该顺手清理（清理只跟着"真的写了新版本"走）
+        val r = f.reconciler(cloudKeep = 1).reconcile(b)
+
+        assertEquals(0, r.uploaded)
+        assertEquals(0, r.pruned)
+        assertEquals(4, f.backend.remote.values.single().size)
     }
 
     @Test

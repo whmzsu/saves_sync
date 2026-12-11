@@ -260,6 +260,11 @@ fun App(container: AppContainer, startAt: String? = null) {
                     var folderPicker by remember(s) { mutableStateOf<FolderPicker?>(null) }
                     // v1.44：正在还原的那一份（按钮据此显示"还原中…"，同一时刻只还原一份）
                     var restoringPath by remember(s) { mutableStateOf<String?>(null) }
+                    // v1.49：云端保留版本数。跟备份份数一样，界面上的 chip 必须来自存储，
+                    // 不能是硬编码默认值——否则用户改了、下次进来又跳回 30
+                    var cloudKeep by remember(s) {
+                        mutableStateOf(dev.savesync.mobile.sync.SettingsStore.DEFAULT_CLOUD_KEEP)
+                    }
                     val measureBackup: suspend () -> Unit = {
                         backup = runCatching { container.loadBackupUsage() }
                             .getOrElse { BackupUsage(error = it.message ?: "统计备份占用失败") }
@@ -299,6 +304,8 @@ fun App(container: AppContainer, startAt: String? = null) {
                     }
                     LaunchedEffect(s) {
                         cloud = runCatching { container.loadConfig() }.getOrNull()
+                        cloudKeep = runCatching { container.loadCloudKeep() }
+                            .getOrDefault(dev.savesync.mobile.sync.SettingsStore.DEFAULT_CLOUD_KEEP)
                         measureBackup()
                     }
                     SettingsScreen(
@@ -336,6 +343,14 @@ fun App(container: AppContainer, startAt: String? = null) {
                                 container.setBackupKeep(keep)
                                 // 份数变了要把新的值显示出来：库里的值和界面上的 chip 必须是同一个来源
                                 measureBackup()
+                            }
+                        },
+                        cloudKeep = cloudKeep,
+                        onPickCloudKeep = { keep ->
+                            scope.launch {
+                                container.setCloudKeep(keep)
+                                // 先写库再回填：写失败时不改界面，免得显示一个并没生效的数
+                                cloudKeep = runCatching { container.loadCloudKeep() }.getOrDefault(cloudKeep)
                             }
                         },
                         onOpenBackupFolder = { row ->

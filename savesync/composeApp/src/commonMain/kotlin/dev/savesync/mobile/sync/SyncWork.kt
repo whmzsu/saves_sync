@@ -103,6 +103,14 @@ data class ReconcileResult(
      */
     val blocked: Int = 0,
     val blockedReason: String? = null,
+    /**
+     * 顺手归档掉的云端旧版本数（v1.49）。
+     *
+     * 不算"同步结果"，也不进主页文案——它是家务事，用户不需要为它做什么。
+     * 但必须能观测：保留策略写错（比如把 [VersionRetention] 的排序弄反）
+     * 会表现为"每轮都在删版本"，这个计数是唯一能提前发现它的地方。
+     */
+    val pruned: Int = 0,
 )
 
 interface RemoteReconciler {

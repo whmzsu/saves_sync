@@ -267,6 +267,8 @@ class MainActivity : ComponentActivity() {
             setPeriodMinutes = { settingsStore.setPeriodMinutes(it) },
             setEmulatorEnabled = { id, enabled -> settingsStore.setEmulatorEnabled(id, enabled) },
             setBackupKeep = { settingsStore.setBackupKeep(it) },
+            loadCloudKeep = { settingsStore.cloudKeep() },
+            setCloudKeep = { settingsStore.setCloudKeep(it) },
             // 走盘统计：可能几百毫秒，必须离主线程；份数从同一个设置存储读，
             // 界面上的 chip 与实际清理规则不可能分叉
             loadBackupUsage = {
@@ -384,6 +386,8 @@ class MainActivity : ComponentActivity() {
         val factory = SyncEngineFactory(
             this, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
             backupKeep = settingsStore.backupKeep(),
+            // 云端保留版本数（v1.49）：只在"这次真的传了东西"时用得上
+            cloudKeep = settingsStore.cloudKeep(),
         )
         val config = settingsStore.syncConfig(factory.deviceId())
         // 巡检顺带修目录健康（v1.23）：坏掉的根就地降级、回来的根重探恢复。

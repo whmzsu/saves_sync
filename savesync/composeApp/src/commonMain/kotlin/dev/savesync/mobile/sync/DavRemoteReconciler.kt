@@ -71,6 +71,12 @@ class DavRemoteReconciler(
      * 引擎不自己读偏好，单测也不必造一个设置存储。
      */
     private val backupKeep: Int = SaveBackup.KEEP,
+    /**
+     * 云端每个槽位保留几个版本（v1.49）。超出的在**上传成功之后**归档到 `_trash/`。
+     *
+     * 只在写入了新版本时清理：没上传就没有新增，清理纯属浪费往返。
+     */
+    private val cloudKeep: Int = VersionRetention.DEFAULT_KEEP,
 ) : RemoteReconciler {
 
     private val backupRoot: String = backupDir ?: tempDir
@@ -176,7 +182,7 @@ class DavRemoteReconciler(
             SyncDecision.UPLOAD -> {
                 val full = backend.upload(slot, slot.localRef).getOrThrow()
                 recordBase(gameId, slotPath, full, slot.kind, now)
-                ReconcileResult(uploaded = 1)
+                ReconcileResult(uploaded = 1, pruned = pruneVersions(gameId, slotPath))
             }
 
             SyncDecision.DOWNLOAD -> {
@@ -187,7 +193,7 @@ class DavRemoteReconciler(
 
             SyncDecision.KEEP_BOTH -> {
                 keepBoth(slot, remoteLatest, localCk, now)
-                ReconcileResult(keptBoth = 1)
+                ReconcileResult(keptBoth = 1, pruned = pruneVersions(gameId, slotPath))
             }
 
             SyncDecision.NOOP -> {
@@ -332,6 +338,28 @@ class DavRemoteReconciler(
         }
     }
 
+    // ── 云端版本保留（v1.49）────────────────────────────────────────────────────
+
+    /**
+     * 把超出 [cloudKeep] 的旧版本归档到 `_trash/`（服务端可回滚，不是 DELETE）。
+     *
+     * 三点必须坚持：
+     * 1. **重新 list 一次**，不用本轮开头那份：上传刚发生，旧列表里没有新版本，
+     *    按旧列表算会少淘汰一个，长期看每轮都多留一份。
+     * 2. `list` 失败 / 某个版本归档失败**只跳过，不抛**：清理失败是"多占几个 MB"，
+     *    让它把整轮同步标成失败，用户会以为存档没传上去。
+     * 3. 返回成功归档的个数——[ReconcileResult.pruned] 是这条策略唯一的观测点。
+     */
+    private suspend fun pruneVersions(gameId: String, slotPath: String): Int {
+        val versions = backend.list(gameId, slotPath).getOrNull() ?: return 0
+        val evict = VersionRetention.plan(versions, cloudKeep).evict
+        var done = 0
+        for (v in evict) {
+            if (backend.archive(v).isSuccess) done++
+        }
+        return done
+    }
+
     // ── base 解析 ───────────────────────────────────────────────────────────────
 
     private suspend fun baseStateOf(gameId: String, slotPath: String): BaseState {
@@ -418,6 +446,7 @@ class DavRemoteReconciler(
         pendingDelete = pendingDelete + other.pendingDelete,
         failed = failed + other.failed,
         errorMessage = other.errorMessage ?: errorMessage,
+        pruned = pruned + other.pruned,
     )
 
     private companion object {

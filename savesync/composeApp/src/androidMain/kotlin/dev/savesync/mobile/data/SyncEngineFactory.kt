@@ -21,6 +21,7 @@ import dev.savesync.mobile.sync.FileLocalScanner
 import dev.savesync.mobile.sync.ManifestPublisher
 import dev.savesync.mobile.sync.SyncCoordinator
 import dev.savesync.mobile.sync.SyncTrigger
+import dev.savesync.mobile.sync.VersionRetention
 import io.ktor.client.HttpClient
 
 /**
@@ -40,6 +41,8 @@ class SyncEngineFactory(
     private val clock: Clock = AndroidClock(),
     /** 每个槽位保留几份覆盖前备份（v1.40，来自设置页）。默认 3 = 老行为。 */
     private val backupKeep: Int = SaveBackup.KEEP,
+    /** 云端每个槽位保留几个版本（v1.49，来自设置页）。默认 30。 */
+    private val cloudKeep: Int = VersionRetention.DEFAULT_KEEP,
 ) {
 
     private val fs = AndroidFileOps()
@@ -125,6 +128,7 @@ class SyncEngineFactory(
             // 也不能用 cacheDir——系统随时会清，备份等于没备
             backupDir = context.filesDir.absolutePath + "/savesync-backup",
             backupKeep = backupKeep,
+            cloudKeep = cloudKeep,
         )
         return SyncCoordinator(
             trigger = SyncTrigger(),

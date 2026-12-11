@@ -85,6 +85,9 @@ fun SettingsScreen(
     onRestoreLocal: (BackupRow, BackupFile) -> Unit = { _, _ -> },
     /** 正在还原的那一份的路径；非 null 时按钮显示"还原中…"并禁用，防止连点两次。 */
     restoringPath: String? = null,
+    /** 云端每个槽位保留几个版本（v1.49）。 */
+    cloudKeep: Int = SettingsStore.DEFAULT_CLOUD_KEEP,
+    onPickCloudKeep: (Int) -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -120,6 +123,7 @@ fun SettingsScreen(
                 onRestoreLocal = onRestoreLocal,
                 restoringPath = restoringPath,
             )
+            CloudVersionSection(cloudKeep, onPickCloudKeep)
             EmulatorSection(state, onToggleEmulator)
             DeviceSection(deviceId, appVersion)
             Spacer(Modifier.height(8.dp))
@@ -684,11 +688,57 @@ private fun BackupRowItem(row: BackupRow, onOpen: (BackupRow) -> Unit) {
     }
 }
 
+/**
+ * 云端版本保留（v1.49）。
+ *
+ * 与「备份」分开一张卡：那张说的是本机磁盘，这张说的是云端体积。
+ * 特别要写清两件事，否则用户会以为它是实时生效的：
+ * ① 清理发生在**下一次上传之后**，不是改完立刻删；
+ * ② 归档是服务端的回收站，不是立刻消失。
+ */
+@Composable
+private fun CloudVersionSection(current: Int, onPick: (Int) -> Unit) {
+    SectionCard("云端版本") {
+        Text(
+            "云端每传一次新存档就多一个版本。这里设置每个存档最多留几版，超出的按时间从旧到新归档。",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("最多保留版本数", style = MaterialTheme.typography.bodyLarge)
+        Spacer(Modifier.height(6.dp))
+        NumberChips(
+            values = SettingsStore.ALLOWED_CLOUD_KEEPS,
+            current = current,
+            suffix = "个",
+            onPick = onPick,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            // 三条实话：生效时机、异平台保险、删去哪
+            "改小要等下一次真的上传这个存档时才会清；每个不同架构/系统的最近一版总会留着，" +
+                "换设备恢复不会因为它“最旧”就没了。清掉的版本进服务端的回收站，不是立刻消失。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 /** 份数选择：与 `SettingsStore.ALLOWED_BACKUP_KEEPS` 同源（含"没有 0"这条约束）。 */
 @Composable
 private fun KeepChips(current: Int, onPick: (Int) -> Unit) {
+    NumberChips(
+        values = SettingsStore.ALLOWED_BACKUP_KEEPS,
+        current = current,
+        suffix = "份",
+        onPick = onPick,
+    )
+}
+
+/** 数值选择条（份数 / 版本数共用）：取值列表一律来自 `SettingsStore`，不在这里另写一份。 */
+@Composable
+private fun NumberChips(values: List<Int>, current: Int, suffix: String, onPick: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        SettingsStore.ALLOWED_BACKUP_KEEPS.forEach { keep ->
+        values.forEach { keep ->
             val selected = keep == current
             Box(
                 modifier = Modifier
@@ -703,7 +753,7 @@ private fun KeepChips(current: Int, onPick: (Int) -> Unit) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "$keep 份",
+                    "$keep $suffix",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (selected) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.colorScheme.onSurfaceVariant,

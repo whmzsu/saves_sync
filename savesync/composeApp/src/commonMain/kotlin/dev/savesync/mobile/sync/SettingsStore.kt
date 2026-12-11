@@ -33,11 +33,21 @@ interface SettingsStore {
     suspend fun backupKeep(): Int
     suspend fun setBackupKeep(keep: Int)
 
+    /**
+     * 云端每个槽位保留几个版本（v1.49）。
+     *
+     * 与 [backupKeep] 分开存：一个管本地磁盘，一个管云端体积，用户可能想要不同数量
+     * （本地便宜、云端按容量计费时尤其明显）。
+     */
+    suspend fun cloudKeep(): Int
+    suspend fun setCloudKeep(keep: Int)
+
     companion object {
         const val KEY_AUTO_SYNC = "sync.auto"
         const val KEY_PERIOD_MINUTES = "sync.periodMinutes"
         const val KEY_DISABLED_EMULATORS = "sync.disabledEmulators"
         const val KEY_BACKUP_KEEP = "backup.keep"
+        const val KEY_CLOUD_KEEP = "cloud.keep"
 
         const val DEFAULT_PERIOD_MINUTES = 10
         val ALLOWED_PERIODS = listOf(0, 5, 10, 30, 60)
@@ -55,5 +65,17 @@ interface SettingsStore {
 
         fun normalizeBackupKeep(keep: Int): Int =
             if (keep in ALLOWED_BACKUP_KEEPS) keep else DEFAULT_BACKUP_KEEP
+
+        /** 云端保留版本数（v1.49）。默认 30：电池存档够用，9.5 MB 的即时存档约 300 MB/槽位。 */
+        const val DEFAULT_CLOUD_KEEP = VersionRetention.DEFAULT_KEEP
+
+        /**
+         * 可选的云端份数。**下限 5**：1 或 2 会把"再往前一版"直接删掉，
+         * 而覆盖写坏存档时最想要的就是那一版。
+         */
+        val ALLOWED_CLOUD_KEEPS = listOf(5, 10, 30, 100)
+
+        fun normalizeCloudKeep(keep: Int): Int =
+            if (keep in ALLOWED_CLOUD_KEEPS) keep else DEFAULT_CLOUD_KEEP
     }
 }

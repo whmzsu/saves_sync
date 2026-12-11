@@ -75,4 +75,15 @@ class SqlDelightSettingsStore(
     override suspend fun setBackupKeep(keep: Int) = withContext(Dispatchers.IO) {
         queries.put(SettingsStore.KEY_BACKUP_KEEP, SettingsStore.normalizeBackupKeep(keep).toString())
     }
+
+    override suspend fun cloudKeep(): Int = withContext(Dispatchers.IO) {
+        SettingsStore.normalizeCloudKeep(
+            queries.select(SettingsStore.KEY_CLOUD_KEEP).executeAsOneOrNull()?.toIntOrNull()
+                ?: SettingsStore.DEFAULT_CLOUD_KEEP
+        )
+    }
+
+    override suspend fun setCloudKeep(keep: Int) = withContext(Dispatchers.IO) {
+        queries.put(SettingsStore.KEY_CLOUD_KEEP, SettingsStore.normalizeCloudKeep(keep).toString())
+    }
 }

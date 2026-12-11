@@ -57,6 +57,9 @@ class AppContainer(
     // ── v1.40：备份份数 / 占用 / 可见位置 ────────────────────────────────────
     /** 每个槽位保留几份覆盖前备份（1/2/3/5/10，没有 0）。 */
     val setBackupKeep: suspend (Int) -> Unit = {},
+    /** 云端每个槽位保留几个版本（v1.49）；与本地份数分开存，用户可能想给不同的数。 */
+    val loadCloudKeep: suspend () -> Int = { dev.savesync.mobile.sync.SettingsStore.DEFAULT_CLOUD_KEEP },
+    val setCloudKeep: suspend (Int) -> Unit = {},
     /**
      * 走盘统计备份占用。进设置页时调一次，改完份数再调一次——
      * 界面上的字节数只能是刚量出来的，不能拿上次的数字顶着。
