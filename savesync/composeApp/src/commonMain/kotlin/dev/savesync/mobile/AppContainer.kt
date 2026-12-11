@@ -66,6 +66,14 @@ class AppContainer(
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
     val formatClock: (Long) -> String = { "" },
     /**
+     * 本地日历日序号（同一本地日相同，后一天更大）。
+     *
+     * 只用来判"今天/昨天"：`now - at < 24h` 不等于同一天——昨晚 22:17 的存档在第二天 13:22
+     * 只隔 15 小时，真机上就被写成了"今天 22:17"。默认按 UTC 日切，仅作降级；
+     * 生产由 androidMain 用 Calendar 注入。
+     */
+    val localDayIndex: (Long) -> Long = { it / 86_400_000L },
+    /**
      * 本机完整 deviceId（`d`+8 hex，持久化于 app_setting）。UI 用它显示"本机 ID"，
      * 并在恢复页把本机上传的版本标出来。空串 = 未注入（单测/降级），界面不显示标记。
      */

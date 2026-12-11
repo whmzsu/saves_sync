@@ -43,6 +43,8 @@ fun HomeScreen(
     state: HomeData,
     now: Long,
     formatClock: (Long) -> String = { "" },
+    /** 本地日历日序号：判"今天/昨天"用，不能按"相隔 24 小时"判（见 [RelativeTime.evidence]）。 */
+    localDayIndex: (Long) -> Long = { it / 86_400_000L },
     /** 本机完整 deviceId；非空时在顶部显示短 ID，方便对照云端版本来自哪台设备。 */
     deviceId: String = "",
     syncing: Boolean = false,
@@ -141,6 +143,7 @@ fun HomeScreen(
                                 row = row,
                                 now = now,
                                 formatClock = formatClock,
+                                localDayIndex = localDayIndex,
                                 syncing = syncing,
                                 onSyncOne = { onSyncOne(row.emulatorId) },
                                 // 「改」= 改这个模拟器的存档目录（v1.26）。现在进独立页，只针对这一个模拟器，
@@ -370,6 +373,7 @@ private fun EmulatorRowCard(
     row: EmulatorRow,
     now: Long,
     formatClock: (Long) -> String,
+    localDayIndex: (Long) -> Long,
     syncing: Boolean,
     onSyncOne: () -> Unit,
     onEdit: () -> Unit,
@@ -411,7 +415,7 @@ private fun EmulatorRowCard(
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    evidence(row, now, formatClock),
+                    evidence(row, now, formatClock, localDayIndex),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -443,10 +447,15 @@ private fun StatusDot(state: RowState) {
     }
 }
 
-private fun evidence(row: EmulatorRow, now: Long, formatClock: (Long) -> String): String {
+private fun evidence(
+    row: EmulatorRow,
+    now: Long,
+    formatClock: (Long) -> String,
+    localDayIndex: (Long) -> Long,
+): String {
     val parts = mutableListOf("${row.saveCount} 个存档")
     if (row.pendingCount > 0) parts += "${row.pendingCount} 个待上传"
-    parts += RelativeTime.evidence(now, row.latestModifiedAt, formatClock)
+    parts += RelativeTime.evidence(now, row.latestModifiedAt, formatClock, localDayIndex)
     return parts.joinToString(" · ")
 }
 

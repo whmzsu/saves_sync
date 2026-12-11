@@ -32,10 +32,14 @@ import kotlinx.coroutines.launch
  *
  * 没有向导——启动即主页，用户想先做哪件事都行。主页数据每次回到前台/操作完成都重读事实表，
  * 不做跨页共享的可变状态（否则"配好了但主页还是灰的"这类不一致会很难查）。
+ *
+ * [startAt] 是排障/截图用的入口（`am start -e screen settings`）：国产 ROM 常禁掉 `input tap`
+ * （MIUI 需要额外开"USB 调试(安全设置)"），没有这个参数就只能靠人手点，验收时截不到目标页。
+ * 只认几个明确的名字，其余一律回主页——不猜、不因为拼错就停在空白页。
  */
 @Composable
-fun App(container: AppContainer) {
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+fun App(container: AppContainer, startAt: String? = null) {
+    var screen by remember { mutableStateOf<Screen>(initialScreen(startAt)) }
     var home by remember { mutableStateOf(HomeData(loading = true)) }
     var syncing by remember { mutableStateOf(false) }
     var syncingLabel by remember { mutableStateOf<String?>(null) }
@@ -144,6 +148,7 @@ fun App(container: AppContainer) {
                     state = home,
                     now = now,
                     formatClock = container.formatClock,
+                    localDayIndex = container.localDayIndex,
                     deviceId = container.deviceId,
                     syncing = syncing,
                     syncingLabel = syncingLabel,
@@ -244,6 +249,7 @@ fun App(container: AppContainer) {
                             scope.launch { refresh() }
                         },
                         formatClock = container.formatClock,
+                        localDayIndex = container.localDayIndex,
                     )
                 }
 
@@ -314,6 +320,18 @@ private sealed interface Screen {
     data object EditRoot : Screen
     data object Restore : Screen
     data object Result : Screen
+}
+
+/**
+ * `-e screen <name>` 的映射。只认这几个名字，其余（含 null / 拼错）一律回主页：
+ * 宁可停在主页，也不要因为排障参数拼错而落进一个空白页，然后在验收记录里写"白屏"。
+ */
+private fun initialScreen(name: String?): Screen = when (name) {
+    "settings" -> Screen.Settings
+    "cloud" -> Screen.CloudConfig
+    "scan" -> Screen.Scan
+    "restore" -> Screen.Restore
+    else -> Screen.Home
 }
 
 /** 「打开手动指定目录弹窗」的一次请求；两个字段都为空 = 从零开始添加。 */

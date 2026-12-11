@@ -24,6 +24,7 @@ import dev.savesync.mobile.data.SqlDelightRootBindingStore
 import dev.savesync.mobile.data.SqlDelightSettingsStore
 import dev.savesync.mobile.data.SqlDelightSyncStateStore
 import dev.savesync.mobile.data.SyncEngineFactory
+import dev.savesync.mobile.data.localDayIndexOf
 import dev.savesync.mobile.db.SaveSyncDb
 import dev.savesync.mobile.debug.AdapterTestScreen
 import dev.savesync.mobile.debug.CloudConfigTestScreen
@@ -160,7 +161,7 @@ class MainActivity : ComponentActivity() {
                 m3Test -> M3TestScreen(this, db)
                 m4Test -> M4TestScreen(this, db)
                 m5Test -> GuardTestScreen(this, db)
-                else -> App(container)
+                else -> App(container, startAt = intent?.getStringExtra("screen"))
             }
         }
     }
@@ -277,6 +278,7 @@ class MainActivity : ComponentActivity() {
                 synchronized(f) { f.format(Date(ts)) }
             },
             deviceId = base.deviceId(),
+            localDayIndex = { ts -> localDayIndexOf(ts) },
             // 探针要写文件，明确切 IO——别占 Compose 的 main dispatcher
             revalidateBindings = { withContext(Dispatchers.IO) { scanService.revalidateAll() } },
         )

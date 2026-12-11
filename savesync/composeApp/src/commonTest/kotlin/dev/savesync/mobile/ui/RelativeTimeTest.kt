@@ -51,6 +51,38 @@ class RelativeTimeTest {
         assertEquals("昨天 11:54", RelativeTime.evidence(now, now - 30 * hour, fmt))
     }
 
+    /**
+     * 真机回归（红米 / PPSSPP）：昨晚 22:17 的存档，第二天 13:22 被写成"今天 22:17"——
+     * 一个还没到的时刻。根因是用"相隔不到 24 小时"代替"同一个日历日"。
+     */
+    @Test
+    fun `隔夜不到二十四小时也不能叫今天`() {
+        val nowCst = 1_796_966_520_000L // 2026-12-11 13:22 CST
+        val lastNight = 1_796_912_220_000L // 2026-12-10 22:17 CST（15 小时前，但是昨天）
+        val cstDay: (Long) -> Long = { (it + 8 * hour) / day }
+
+        val text = RelativeTime.evidence(nowCst, lastNight, { "22:17" }, cstDay)
+        assertEquals("昨天 22:17", text, "15 小时前也是昨天：不能按 24 小时判")
+        assertTrue(!text.contains("今天"))
+    }
+
+    @Test
+    fun `跨零点刚过也按日历日算`() {
+        // 00:30 看 23:50 的记录：只隔 40 分钟，但已经是昨天
+        val midnight = 1_796_920_200_000L // 2026-12-11 00:30 CST
+        val lastNight = 1_796_917_800_000L // 2026-12-10 23:50 CST
+        val cstDay: (Long) -> Long = { (it + 8 * hour) / day }
+        assertEquals("昨天 23:50", RelativeTime.evidence(midnight, lastNight, { "23:50" }, cstDay))
+    }
+
+    @Test
+    fun `未来的时间不贴今天`() {
+        // 另一台机时钟偏了 / mtime 被改到未来：给绝对时间，别写成"今天 22:17"
+        val fmt: (Long) -> String = { "12/11 22:17" }
+        val future = now + 9 * hour
+        assertEquals("12/11 22:17", RelativeTime.evidence(now, future, fmt))
+    }
+
     @Test
     fun `节奏带六态`() {
         val base = RhythmText.Input(now = now, autoSyncEnabled = true, periodMinutes = 10)

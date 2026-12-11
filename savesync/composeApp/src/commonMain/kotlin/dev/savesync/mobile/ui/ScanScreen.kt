@@ -48,6 +48,8 @@ fun ScanScreen(
     onBack: () -> Unit,
     onDone: () -> Unit,
     formatClock: (Long) -> String = { "" },
+    /** 本地日历日序号：判"今天/昨天"用（见 [RelativeTime.evidence]），不按相隔 24 小时判。 */
+    localDayIndex: (Long) -> Long = { it / 86_400_000L },
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -140,7 +142,7 @@ fun ScanScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(emulators, key = { it.adapterId }) { e ->
-                                EmulatorCard(e, controller, now, formatClock)
+                                EmulatorCard(e, controller, now, formatClock, localDayIndex)
                             }
                         }
                     }
@@ -234,6 +236,7 @@ private fun EmulatorCard(
     controller: ScanController,
     now: Long,
     formatClock: (Long) -> String,
+    localDayIndex: (Long) -> Long,
 ) {
     val state by controller.state.collectAsState()
     Surface(
@@ -286,7 +289,13 @@ private fun EmulatorCard(
             }
 
             e.roots.forEach { c ->
-                RootRow(c, checked = ScanController.keyOf(c.binding) in state.selected, now, formatClock) {
+                RootRow(
+                    c,
+                    checked = ScanController.keyOf(c.binding) in state.selected,
+                    now = now,
+                    formatClock = formatClock,
+                    localDayIndex = localDayIndex,
+                ) {
                     controller.toggle(c.binding)
                 }
             }
@@ -300,6 +309,7 @@ private fun RootRow(
     checked: Boolean,
     now: Long,
     formatClock: (Long) -> String,
+    localDayIndex: (Long) -> Long,
     onToggle: () -> Unit,
 ) {
     val clickable = if (c.usable) Modifier.clickable(onClick = onToggle) else Modifier
@@ -313,7 +323,7 @@ private fun RootRow(
             Text(c.binding.displayPath.ifEmpty { c.binding.path }, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(2.dp))
             Text(
-                evidenceLine(c, now, formatClock),
+                evidenceLine(c, now, formatClock, localDayIndex),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -339,8 +349,13 @@ private fun RootRow(
 }
 
 /** "7 个文件夹 · 0 个存档 · 今天 11:54"——证据行，让"0 个存档"也能被确认为正确。 */
-private fun evidenceLine(c: RootCandidate, now: Long, formatClock: (Long) -> String): String {
+private fun evidenceLine(
+    c: RootCandidate,
+    now: Long,
+    formatClock: (Long) -> String,
+    localDayIndex: (Long) -> Long,
+): String {
     val e = c.evidence
-    val time = RelativeTime.evidence(now, e.latestModifiedAt, formatClock)
+    val time = RelativeTime.evidence(now, e.latestModifiedAt, formatClock, localDayIndex)
     return "${e.entryCount} 个条目 · ${e.saveCount} 个存档 · $time"
 }
