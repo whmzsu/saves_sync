@@ -16,14 +16,14 @@ import kotlin.test.assertTrue
 class SaveBackupTest {
 
     @Test
-    fun `文件备份落在隐藏目录 且内容一致`() {
+    fun `文件备份落在 savesync-bak 目录 且内容一致`() {
         val fs = MemoryFs()
             .mkdir("/root/SAVEDATA/X")
             .write("/root/SAVEDATA/X/a.sav", "OLD".encodeToByteArray())
 
         val dest = SaveBackup.of(fs, "/root/SAVEDATA/X/a.sav", "/root", "SAVEDATA/X/a.sav", 1_000)
 
-        assertEquals("/root/.savesync-bak/SAVEDATA/X/a.sav.bak-1000", dest)
+        assertEquals("/root/savesync-bak/SAVEDATA/X/a.sav.bak-1000", dest)
         assertEquals("OLD", fs.readBytes(dest!!)!!.decodeToString())
     }
 
@@ -56,7 +56,7 @@ class SaveBackupTest {
 
         for (stamp in 1L..5L) SaveBackup.of(fs, "/root/a.sav", "/root", "a.sav", stamp)
 
-        val names = fs.files.keys.filter { it.startsWith("/root/.savesync-bak/") }.sorted()
+        val names = fs.files.keys.filter { it.startsWith("/root/savesync-bak/") }.sorted()
         assertEquals(SaveBackup.KEEP, names.size, names.toString())
         assertTrue(names.none { it.endsWith(".bak-1") || it.endsWith(".bak-2") }, names.toString())
     }
@@ -72,13 +72,13 @@ class SaveBackupTest {
 
         for (stamp in 1L..4L) SaveBackup.of(fs, "/root/SAVEDATA/G1", "/root", "SAVEDATA/G1", stamp)
 
-        val kept = fs.dirs.filter { it.startsWith("/root/.savesync-bak/SAVEDATA/") }
-            .map { it.removePrefix("/root/.savesync-bak/SAVEDATA/") }
+        val kept = fs.dirs.filter { it.startsWith("/root/savesync-bak/SAVEDATA/") }
+            .map { it.removePrefix("/root/savesync-bak/SAVEDATA/") }
             .toSet()
         assertTrue("G1.bak-1" !in kept, "最旧那份应被清掉，实际留下：$kept")
         assertTrue("G1.bak-2" in kept && "G1.bak-4" in kept, "最近三份要在：$kept")
         assertTrue(
-            fs.dirs.none { it.startsWith("/root/.savesync-bak/SAVEDATA/G1.bak-1/") },
+            fs.dirs.none { it.startsWith("/root/savesync-bak/SAVEDATA/G1.bak-1/") },
             "删目录要连子目录一起删，不能留空壳",
         )
     }
@@ -91,7 +91,7 @@ class SaveBackupTest {
 
         for (stamp in 1L..3L) SaveBackup.of(fs, "/root/a.sav", "/root", "a.sav", stamp, keep = 1)
 
-        val names = fs.files.keys.filter { it.startsWith("/root/.savesync-bak/") }
+        val names = fs.files.keys.filter { it.startsWith("/root/savesync-bak/") }
         assertEquals(1, names.size, names.toString())
         assertTrue(names.single().endsWith(".bak-3"), names.toString())
     }
@@ -102,7 +102,7 @@ class SaveBackupTest {
 
         for (stamp in 1L..2L) SaveBackup.of(fs, "/root/a.sav", "/root", "a.sav", stamp, keep = 0)
 
-        val names = fs.files.keys.filter { it.startsWith("/root/.savesync-bak/") }
+        val names = fs.files.keys.filter { it.startsWith("/root/savesync-bak/") }
         assertEquals(1, names.size, "覆盖前必须留得下东西：$names")
     }
 
@@ -116,8 +116,62 @@ class SaveBackupTest {
 
         val dest = SaveBackup.of(fs, "/root", "/private", "custom_GBA/root", 3_000)
 
-        assertEquals("/private/.savesync-bak/custom_GBA/root.bak-3000", dest)
+        assertEquals("/private/savesync-bak/custom_GBA/root.bak-3000", dest)
         assertEquals("DIR", fs.readBytes("$dest/save.dat")!!.decodeToString())
+    }
+
+    @Test
+    fun `旧版隐藏目录会搬到新目录 旧目录不留`() {
+        // v1.41 改名：旧的 `.savesync-bak` 是点开头的隐藏目录，用户看不见也删不掉。
+        // 不搬的话它就成了孤儿——不统计、打不开，却还实打实占着空间
+        val fs = MemoryFs()
+            .mkdir("/root/.savesync-bak/SAVEDATA/G1.bak-500")
+            .write("/root/.savesync-bak/SAVEDATA/G1.bak-500/a.bin", "OLD".encodeToByteArray())
+
+        assertTrue(SaveBackup.migrateLegacy(fs, "/root"), "搬完要报告旧目录已清空")
+
+        assertEquals(EntryKind.MISSING, fs.kind("/root/.savesync-bak"), "旧目录必须删掉，不能留个空壳")
+        assertEquals(
+            "OLD",
+            fs.readBytes("/root/savesync-bak/SAVEDATA/G1.bak-500/a.bin")!!.decodeToString(),
+        )
+    }
+
+    @Test
+    fun `迁移不覆盖新目录里已有的同名备份`() {
+        val fs = MemoryFs()
+            .write("/root/.savesync-bak/SAVEDATA/G1.bak-500/a.bin", "OLD".encodeToByteArray())
+            .write("/root/savesync-bak/SAVEDATA/G1.bak-500/a.bin", "NEW".encodeToByteArray())
+            .write("/root/.savesync-bak/SAVEDATA/G2.bak-600/b.bin", "B".encodeToByteArray())
+
+        assertTrue(SaveBackup.migrateLegacy(fs, "/root"))
+
+        assertEquals(
+            "NEW",
+            fs.readBytes("/root/savesync-bak/SAVEDATA/G1.bak-500/a.bin")!!.decodeToString(),
+            "同名条目保留新目录那份，旧的不盖回去",
+        )
+        assertEquals("B", fs.readBytes("/root/savesync-bak/SAVEDATA/G2.bak-600/b.bin")!!.decodeToString())
+        assertEquals(EntryKind.MISSING, fs.kind("/root/.savesync-bak"))
+    }
+
+    @Test
+    fun `没有旧目录时迁移什么都不做`() {
+        val fs = MemoryFs().mkdir("/root")
+
+        assertTrue(SaveBackup.migrateLegacy(fs, "/root"))
+
+        assertEquals(EntryKind.MISSING, fs.kind("/root/savesync-bak"), "别凭空建目录")
+    }
+
+    @Test
+    fun `备份目录名含旧名与现名 两个都要认出来`() {
+        // 迁移可能还没跑（用户没覆盖过存档、也没进过设置页），那期间旧目录还在存档根里，
+        // 适配器绝不能把它当成存档去扫——所以 isBackupDir 两个名字都认
+        assertTrue(SaveBackup.isBackupDir("savesync-bak"))
+        assertTrue(SaveBackup.isBackupDir(".savesync-bak"))
+        assertTrue(!SaveBackup.isBackupDir("SAVEDATA"))
+        assertTrue(!SaveBackup.isBackupDir("savesync-bak-old"))
     }
 
     @Test

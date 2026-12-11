@@ -68,6 +68,11 @@ object SlotHasher {
         val entries = fs.list(root) ?: return null
         val out = mutableListOf<Pair<String, ByteArray>>()
         for (e in entries) {
+            // 备份目录不参与 hash 也不上传。整目录自定义根本不该出现它（备份写在应用私有目录），
+            // 但用户完全可能把一个普通根目录同时当成自定义根——那时 `savesync-bak/` 就在里面。
+            // 把它算进 hash 的后果不是"多传几个字节"：每覆盖一次内容就变一次，
+            // 于是每一轮都判成"改了"，云端版本无限膨胀
+            if (SaveBackup.isBackupDir(e.name)) continue
             val rel = if (prefix.isEmpty()) e.name else "$prefix/${e.name}"
             if (e.isDirectory) {
                 out += collect(fs, e.path, rel, depth + 1) ?: return null

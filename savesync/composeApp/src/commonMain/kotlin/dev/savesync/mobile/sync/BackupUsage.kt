@@ -13,7 +13,7 @@ import dev.savesync.mobile.fs.SaveBackup
  * 界面上出现的字节数全部来自这里真实走盘统计，不估算、不按份数×平均大小猜。
  */
 enum class BackupPlace {
-    /** 落在用户存储里：`<存档根>/.savesync-bak/`，文件管理器找得到、能打开。 */
+    /** 落在用户存储里：`<存档根>/savesync-bak/`，文件管理器看得到、能打开、能删。 */
     USER_STORAGE,
 
     /**
@@ -93,10 +93,16 @@ class BackupUsageService(
         for ((emulatorId, roots) in byEmulator) {
             roots.forEachIndexed { index, binding ->
                 val private = binding.isCustomRoot
+                val base = if (private) appBackupRoot else binding.path
+                // 进设置页时顺手把旧版隐藏目录搬过来。不搬的话那部分备份既不在下面的统计里、
+                // 用户也看不见（点开头），"当前占用"就成了半句真话。
+                if (!SaveBackup.migrateLegacy(fs, base)) {
+                    failure = "旧版备份目录没能搬过来：${base.trimEnd('/')}/${SaveBackup.LEGACY_DIR}"
+                }
                 val dir = if (private) {
-                    "${appBackupRoot.trimEnd('/')}/${SaveBackup.DIR}/${SaveBackup.segment(emulatorId)}"
+                    "${base.trimEnd('/')}/${SaveBackup.DIR}/${SaveBackup.segment(emulatorId)}"
                 } else {
-                    "${binding.path.trimEnd('/')}/${SaveBackup.DIR}"
+                    "${base.trimEnd('/')}/${SaveBackup.DIR}"
                 }
                 val exists = fs.kind(dir) == EntryKind.DIRECTORY
                 if (!exists && fs.kind(dir) == EntryKind.UNREADABLE) {
@@ -148,7 +154,7 @@ class BackupUsageService(
     /**
      * 递归统计一份备份树。
      *
-     * 深度上限是防御而不是精度：`.savesync-bak/<槽位路径>.bak-<戳>` 里嵌的是用户目录，
+     * 深度上限是防御而不是精度：`savesync-bak/<槽位路径>.bak-<戳>` 里嵌的是用户目录，
      * 真出环（符号链接）时宁可少算几个字节，也不要让设置页卡死在这里。
      */
     private fun walk(path: String, depth: Int, acc: Stat): Stat {

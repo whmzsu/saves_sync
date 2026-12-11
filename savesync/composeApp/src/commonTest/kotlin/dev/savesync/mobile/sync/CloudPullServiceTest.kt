@@ -187,7 +187,7 @@ class CloudPullServiceTest {
             k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440")!!.decodeToString(),
             "勾了就该恢复成云端那份",
         )
-        val backups = k.fs.files.keys.filter { "/.savesync-bak/" in it }
+        val backups = k.fs.files.keys.filter { "/savesync-bak/" in it }
         assertEquals(1, backups.size, "写回前必须留一份备份：$backups")
         assertEquals("LOCAL", k.fs.readBytes(backups.single())!!.decodeToString(), "备份里应当是覆盖前的内容")
     }

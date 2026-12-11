@@ -299,13 +299,12 @@ fun App(container: AppContainer, startAt: String? = null) {
                             scope.launch {
                                 val notice = when (container.openBackupFolder(row)) {
                                     OpenFolderResult.OPENED -> null
-                                    // 点开头的目录系统浏览器进不去，只能落在上一层——必须说清，
-                                    // 否则用户看到"没有 .savesync-bak"会以为备份丢了
+                                    // 只剩安卓 7.x 会走到这里：那边系统浏览器不认起始位置，
+                                    // 会开到自己的默认目录。不说清的话用户会以为备份没生成
                                     OpenFolderResult.OPENED_AT_PARENT -> FolderNotice(
-                                        title = "已打开上一级目录",
-                                        text = "备份在其中的 .savesync-bak/ 里，它以点开头属于隐藏目录，" +
-                                            "系统文件浏览器默认不显示（安卓 8.0 以下也无法指定打开位置）。" +
-                                            "要在这里直接看，请用上面的备份明细。",
+                                        title = "已打开文件浏览器，但停在了默认位置",
+                                        text = "这台手机的安卓版本（7.x）不支持让文件浏览器直接打开指定目录。" +
+                                            "备份目录是下面这个，可以复制路径过去找。",
                                         path = row.path,
                                     )
                                     OpenFolderResult.NO_APP -> FolderNotice(

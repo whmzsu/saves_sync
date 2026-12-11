@@ -164,14 +164,14 @@ class RestoreController(
             item.problem != null -> item.problem
             item.local == LocalPresence.MISSING -> "云端有 · 本地没有"
             item.local == LocalPresence.SAME -> "已一致"
-            // 自定义目录（整目录一份存档）的备份**不能落在这个目录里**：`.savesync-bak/`
+            // 自定义目录（整目录一份存档）的备份**不能落在这个目录里**：`savesync-bak/`
             // 会被当成存档内容一起上传，hash 每轮都变、云端版本爆炸。所以落应用私有目录——
             // 有备份，但用户自己翻不到，卸载应用会一起删掉。这两件事都得说出来
             item.local == LocalPresence.DIFFERENT &&
                 item.ref.gameId.startsWith("${GameIds.PLATFORM_CUSTOM}:") ->
                 "本地已有不同版本（勾选会按文件覆盖，多出来的文件保留；覆盖前的副本存在应用私有目录，卸载应用会一起删掉）"
             item.local == LocalPresence.DIFFERENT ->
-                "本地已有不同版本（勾选会覆盖，覆盖前会备份到 .savesync-bak/）"
+                "本地已有不同版本（勾选会覆盖，覆盖前会备份到 savesync-bak/）"
             else -> "本地读不出来"
         }
     }

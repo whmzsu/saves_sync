@@ -61,7 +61,7 @@ class DavRemoteReconciler(
     /**
      * 整目录自定义根的备份根（v1.38）。
      *
-     * 这类根不能把 `.savesync-bak/` 写进被同步的目录（会被当成存档内容一起上传），
+     * 这类根不能把 `savesync-bak/` 写进被同步的目录（会被当成存档内容一起上传），
      * 只能落到应用私有目录。默认退化到 [tempDir]——测试与自检不必造这个端口，
      * **生产环境必须传 filesDir 下的目录**（cache 会被系统清掉）。
      */
@@ -383,14 +383,15 @@ class DavRemoteReconciler(
     /**
      * 覆盖前留一手。返回 `false` = 没备份成功，调用方**不许覆盖**。
      *
-     * 落点分两类（见 [SaveBackup]）：普通根写在用户存储的 `<root>/.savesync-bak/`；
+     * 落点分两类（见 [SaveBackup]）：普通根写在用户存储的 `<root>/savesync-bak/`；
      * 整目录自定义根写在应用私有 [backupRoot]——写进目录本身会被当成存档内容一起上传，
      * 每轮 hash 都变，云端版本会无限膨胀。
      *
-     * **必须放在同步根之外**：PPSSPP 的 `savedataSlots` 只按"是不是目录"筛，不看名字，
+     * **必须放在槽位路径之外**：PPSSPP 的 `savedataSlots` 把 `SAVEDATA/` 下每个目录都当成一个游戏，
      * 所以 `SAVEDATA/<id>.bak-<ts>/` 会在下一轮被认成新游戏 `psp:<id>.bak-1700…` 并上传。
-     * 放到 `<root>/.savesync-bak/` 后两个适配器都扫不到：PPSSPP 只看 `SAVEDATA/`，
-     * RetroArch 跳过 `.` 开头的条目。备份仍在用户存储里，找得回来。
+     * 放到 `<root>/savesync-bak/` 后两个适配器都跳得过：PPSSPP 只看 `SAVEDATA/`，
+     * RetroArch 与槽位哈希都按 [SaveBackup.isBackupDir] 点名跳过。
+     * 备份仍在用户存储里，文件管理器看得到——这也是 v1.41 把点开头的隐藏名改掉的原因。
      */
     private fun backupLocal(binding: RootBinding, slot: SaveSlot, now: Long): Boolean {
         val path = (slot.localRef as? ResourceRef.FsPath)?.path ?: return false

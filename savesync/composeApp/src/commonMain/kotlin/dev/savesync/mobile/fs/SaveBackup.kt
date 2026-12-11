@@ -8,15 +8,35 @@ package dev.savesync.mobile.fs
  * v1.38 就是这么发现的：恢复页写着"会留 .bak"，`CloudPullService` 里根本没有备份。
  *
  * 落点规则：
- * - 普通同步根：`<root>/.savesync-bak/<相对路径>.bak-<时间戳>`，留在用户存储里，文件管理器找得回来。
- *   用 `.` 开头是刻意的：PPSSPP 只看 `SAVEDATA/`，RetroArch 跳过 `.` 开头的条目，两边都扫不到。
- * - **整目录自定义根**：绝对不能落在被同步的目录内——`.savesync-bak/` 会被当成存档内容一起上传，
+ * - 普通同步根：`<root>/savesync-bak/<相对路径>.bak-<时间戳>`，留在用户存储里，文件管理器找得回来。
+ * - **整目录自定义根**：绝对不能落在被同步的目录内——`savesync-bak/` 会被当成存档内容一起上传，
  *   hash 每轮都变 → 无限重传、云端版本爆炸。调用方必须传应用私有目录当 `root`。
+ *
+ * **为什么不再用点开头的隐藏名**（v1.41）：`.savesync-bak` 靠"点开头 = 隐藏"换来适配器扫不到，
+ * 代价是**用户也看不到、选不中、删不掉**——旧备份只能在应用内统计里看个数字，想自己清理没有入口。
+ * 现在改成普通名字，代价转到我们这边：每个扫描入口必须显式跳过它（统一走 [isBackupDir]）。
+ * 旧的隐藏目录由 [migrateLegacy] 搬过来，不让它变成看不见又删不掉的孤儿。
  */
 object SaveBackup {
 
-    /** 备份目录名（见类注释：必须让适配器扫不到）。 */
-    const val DIR = ".savesync-bak"
+    /**
+     * 备份目录名（v1.41 起不带点，用户能在文件管理器里看到并删除它）。
+     *
+     * **改名必须同时改扫描侧**：`isBackupDir` 是唯一判据，适配器、槽位哈希、上传都走它。
+     * 直写字符串比较会漏掉某个扫描器，而漏掉的后果是把备份当存档传上云。
+     */
+    const val DIR = "savesync-bak"
+
+    /** 旧版本的隐藏目录名（≤ v1.40）。只用于迁移与识别残骸，不再写入。 */
+    const val LEGACY_DIR = ".savesync-bak"
+
+    /**
+     * 名字是不是本系统的备份目录。
+     *
+     * 旧名也算：迁移可能还没跑（用户没覆盖过存档、也没进过设置页），那期间旧目录仍在
+     * 存档根里，适配器绝不能把它当成存档去扫。
+     */
+    fun isBackupDir(name: String): Boolean = name == DIR || name == LEGACY_DIR
 
     /**
      * 同一槽位默认保留几份（v1.40 起可由用户在设置页改，见 `SettingsStore.ALLOWED_BACKUP_KEEPS`）。
@@ -36,7 +56,7 @@ object SaveBackup {
             .joinToString("")
 
     /**
-     * 把 [source] 备份到 `[root]/.savesync-bak/<relative>.bak-<stamp>`。
+     * 把 [source] 备份到 `[root]/savesync-bak/<relative>.bak-<stamp>`。
      *
      * @param keep 同一槽位保留几份（≥1）。0 或负数按 1 处理——"一份都不留"这个语义
      *             在本系统里不存在：覆盖前必须留得下东西，否则调用方就不许覆盖。
@@ -53,6 +73,9 @@ object SaveBackup {
     ): String? {
         val rel = relative.trim('/')
         if (rel.isEmpty()) return null
+        // 顺手把旧版隐藏目录搬过来。迁移失败不阻断这次备份：备份本身照写，
+        // 旧目录下次还有机会搬，总比"因为搬不动就不备份"安全。
+        migrateLegacy(fs, root)
         val base = "${root.trimEnd('/')}/$DIR"
         val dest = "$base/$rel.bak-$stamp"
         val ok = when (fs.kind(source)) {
@@ -68,6 +91,28 @@ object SaveBackup {
         if (!ok) return null
         prune(fs, base, rel, keep.coerceAtLeast(1))
         return dest
+    }
+
+    /**
+     * 把旧版隐藏目录 `.savesync-bak/` 的内容搬进 [DIR]（v1.41）。
+     *
+     * 为什么必须搬：改名之后旧目录成了真正的孤儿——适配器扫不到、文件管理器默认不显示、
+     * 应用也不再统计它，里面的备份既看不见也删不掉，却还实打实占着空间。
+     * 搬过去它就是普通文件夹，用户能自己打开、自己删。
+     *
+     * 幂等：没有旧目录时只多一次 `stat`。目标位置已有同名条目时**保留目标那份**
+     * （新目录里的只可能同样新或更新），只补缺的。全部搬完才删旧目录——中途失败两份都还在，
+     * 下次重来，不会出现"一半搬走了、旧目录也没了"。
+     *
+     * @return `true` = 已经没有旧目录了（本来就没有，或已搬空并删除）
+     */
+    fun migrateLegacy(fs: FileOps, root: String): Boolean {
+        val base = root.trimEnd('/')
+        if (base.isEmpty()) return true
+        val legacy = "$base/$LEGACY_DIR"
+        if (fs.kind(legacy) != EntryKind.DIRECTORY) return true
+        if (!mergeTree(fs, legacy, "$base/$DIR")) return false
+        return deleteTree(fs, legacy)
     }
 
     /**
@@ -118,6 +163,30 @@ object SaveBackup {
             val dest = "$to/${e.name}"
             ok = if (e.isDirectory) copyTree(fs, e.path, dest)
             else fs.readBytes(e.path)?.let { fs.writeBytes(dest, it) } ?: false
+            if (!ok) return false
+        }
+        return true
+    }
+
+    /** 把 [from] 合并进 [to]：只补缺，不覆盖已有条目（与 [copyTree] 的区别就在这里）。 */
+    private fun mergeTree(fs: FileOps, from: String, to: String): Boolean {
+        val entries = fs.list(from) ?: return false
+        ensureDirs(fs, to)
+        if (fs.kind(to) != EntryKind.DIRECTORY) return false
+        for (e in entries) {
+            val dest = "$to/${e.name}"
+            val ok = if (e.isDirectory) {
+                // 同名位置已经是个文件：不覆盖（那可能是用户自己放的），也不静默丢，
+                // 按"搬不动"处理——旧目录原样留着，用户还找得到它
+                if (fs.kind(dest) == EntryKind.FILE) return false
+                mergeTree(fs, e.path, dest)
+            } else {
+                when (fs.kind(dest)) {
+                    EntryKind.MISSING -> fs.readBytes(e.path)?.let { fs.writeBytes(dest, it) } ?: false
+                    // 目标已有同名：保留目标那份
+                    else -> true
+                }
+            }
             if (!ok) return false
         }
         return true

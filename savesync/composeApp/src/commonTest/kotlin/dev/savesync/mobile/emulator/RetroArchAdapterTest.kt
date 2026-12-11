@@ -185,6 +185,24 @@ class RetroArchAdapterTest {
 
     // -------------------------------------------------------------------- helpers
 
+    @Test
+    fun `备份目录不会被当成 core`() = runBlocking<Unit> {
+        // v1.41 起备份目录叫 savesync-bak，不再靠点开头隐藏。不点名跳过的话它就是一个 core：
+        // 里面的 .srm 副本会变成"游戏"，同步时把备份当存档传上云
+        val fs = MemoryFs()
+            .write("$saves/snes9x/Game.srm", ByteArray(8))
+            .write("$saves/savesync-bak/Game.srm", ByteArray(8))
+            .write("$saves/.savesync-bak/Old.srm", ByteArray(8))
+
+        val slots = adapter(fs).identify(binding())
+
+        assertEquals(
+            listOf("snes9x/Game.srm"),
+            slots.map { it.relativePath },
+            "备份目录（新旧两个名字）都不能出槽位",
+        )
+    }
+
     private fun binding(capability: RootCapability = RootCapability.READ_WRITE) = RootBinding(
         emulatorId = "retroarch",
         rootKey = "saves",

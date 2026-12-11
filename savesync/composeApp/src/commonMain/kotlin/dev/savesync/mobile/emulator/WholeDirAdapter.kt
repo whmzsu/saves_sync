@@ -9,6 +9,7 @@ import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 
@@ -54,7 +55,11 @@ class WholeDirAdapter(
 
         // 空目录（或只剩隐藏文件）不算一个存档：上传侧会以"没有可上传的文件"失败，
         // 与其让它在同步时变成一条错误，不如这里就说"0 个存档"
-        val visible = fs.list(dir)?.filter { !it.name.startsWith(".") }.orEmpty()
+        // 备份目录不算"这个目录里有东西"：否则一个只剩 savesync-bak/ 的空目录
+        // 会被当成一份有效存档，上传侧却报"没有可上传的文件"
+        val visible = fs.list(dir)
+            ?.filter { !it.name.startsWith(".") && !SaveBackup.isBackupDir(it.name) }
+            .orEmpty()
         if (visible.isEmpty()) return emptyList()
 
         val label = binding.customLabel?.takeIf { it.isNotBlank() } ?: dirNameOf(dir)

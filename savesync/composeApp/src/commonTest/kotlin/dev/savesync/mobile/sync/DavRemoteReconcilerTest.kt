@@ -106,7 +106,7 @@ class DavRemoteReconcilerTest {
         val bak = f.fs.files.keys.firstOrNull { it.contains(".bak-") }
         assertNotNull(bak, "写回前必须有 .bak 备份（§5.4）")
         assertTrue(
-            bak.startsWith("$root/.savesync-bak/"),
+            bak.startsWith("$root/savesync-bak/"),
             "备份必须落在同步根之外，否则会被适配器当成新存档：$bak",
         )
         // base 更新为下载版本
@@ -152,8 +152,8 @@ class DavRemoteReconcilerTest {
         assertEquals(1, r.downloaded, "r=$r")
         val names = fs.list("$root/SAVEDATA")?.map { it.name }.orEmpty()
         assertTrue(names.none { it.contains(".bak-") }, "备份不能留在 SAVEDATA 下：$names")
-        val bak = fs.files.keys.firstOrNull { it.contains("/.savesync-bak/") }
-        assertNotNull(bak, "备份应落在 <root>/.savesync-bak/ 下，用户还找得回来")
+        val bak = fs.files.keys.firstOrNull { it.contains("/savesync-bak/") }
+        assertNotNull(bak, "备份应落在 <root>/savesync-bak/ 下，用户还找得回来")
     }
 
     @Test

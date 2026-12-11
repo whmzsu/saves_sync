@@ -24,22 +24,22 @@ class BackupUsageTest {
         .write("/root/SAVEDATA/G1/sub2/b.bin", ByteArray(50))
         // 两份 PPSSPP 目录型备份（各含 100+50 字节）
         .also {
-            it.mkdir("/root/.savesync-bak/SAVEDATA")
-            it.mkdir("/root/.savesync-bak/SAVEDATA/G1.bak-1000")
-            it.write("/root/.savesync-bak/SAVEDATA/G1.bak-1000/a.bin", ByteArray(100))
-            it.write("/root/.savesync-bak/SAVEDATA/G1.bak-1000/b.bin", ByteArray(50))
-            it.mkdir("/root/.savesync-bak/SAVEDATA/G1.bak-2000")
-            it.write("/root/.savesync-bak/SAVEDATA/G1.bak-2000/a.bin", ByteArray(100))
+            it.mkdir("/root/savesync-bak/SAVEDATA")
+            it.mkdir("/root/savesync-bak/SAVEDATA/G1.bak-1000")
+            it.write("/root/savesync-bak/SAVEDATA/G1.bak-1000/a.bin", ByteArray(100))
+            it.write("/root/savesync-bak/SAVEDATA/G1.bak-1000/b.bin", ByteArray(50))
+            it.mkdir("/root/savesync-bak/SAVEDATA/G1.bak-2000")
+            it.write("/root/savesync-bak/SAVEDATA/G1.bak-2000/a.bin", ByteArray(100))
             // 单文件槽位一份
-            it.mkdir("/root/.savesync-bak/SAVEDATA/G2")
-            it.write("/root/.savesync-bak/SAVEDATA/G2/x.sav.bak-3000", ByteArray(10))
+            it.mkdir("/root/savesync-bak/SAVEDATA/G2")
+            it.write("/root/savesync-bak/SAVEDATA/G2/x.sav.bak-3000", ByteArray(10))
         }
         .mkdir("/sdcard/GBA")
         // 整目录自定义根：备份在应用私有目录
         .also {
-            it.mkdir("/private/.savesync-bak/custom_GBA")
-            it.mkdir("/private/.savesync-bak/custom_GBA/root.bak-4000")
-            it.write("/private/.savesync-bak/custom_GBA/root.bak-4000/save.dat", ByteArray(200))
+            it.mkdir("/private/savesync-bak/custom_GBA")
+            it.mkdir("/private/savesync-bak/custom_GBA/root.bak-4000")
+            it.write("/private/savesync-bak/custom_GBA/root.bak-4000/save.dat", ByteArray(200))
         }
 
     private suspend fun measure(fs: MemoryFs, keep: Int = 3): BackupUsage {
@@ -58,7 +58,7 @@ class BackupUsageTest {
         assertEquals(100 + 50 + 100 + 10 + 200L, usage.totalBytes)
 
         val psp = usage.rows.first { it.emulatorId == "ppsspp" }
-        assertEquals("/root/.savesync-bak", psp.path)
+        assertEquals("/root/savesync-bak", psp.path)
         assertEquals(3, psp.versions)
         assertEquals(260L, psp.bytes)
         assertEquals(BackupPlace.USER_STORAGE, psp.place)
@@ -66,7 +66,7 @@ class BackupUsageTest {
         assertEquals(3_000L, psp.newestAt)
 
         val gba = usage.rows.first { it.emulatorId == "custom:GBA" }
-        assertEquals("/private/.savesync-bak/custom_GBA", gba.path)
+        assertEquals("/private/savesync-bak/custom_GBA", gba.path)
         assertEquals(1, gba.versions)
         assertEquals(200L, gba.bytes)
         assertEquals(BackupPlace.APP_PRIVATE, gba.place)
@@ -102,10 +102,10 @@ class BackupUsageTest {
 
     @Test
     fun `只有 bak 命名空间的条目算份数`() = runTest {
-        // 用户自己往 .savesync-bak 里塞的东西（或老版本残留）不算份数，但仍计入占用
+        // 用户自己往 savesync-bak 里塞的东西（或老版本残留）不算份数，但仍计入占用
         val fs = MemoryFs()
-            .mkdir("/root/.savesync-bak")
-            .write("/root/.savesync-bak/readme.txt", ByteArray(7))
+            .mkdir("/root/savesync-bak")
+            .write("/root/savesync-bak/readme.txt", ByteArray(7))
         val usage = measure(fs)
         val psp = usage.rows.first { it.emulatorId == "ppsspp" }
         assertEquals(0, psp.versions)

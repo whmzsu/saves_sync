@@ -11,6 +11,7 @@ import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
@@ -92,15 +93,17 @@ class RetroArchAdapter(
         // 布局按**条目**判，不按整目录判：分层与扁平可以在同一台机器上共存
         for (entry in entries) {
             if (entry.isDirectory) {
-                // 隐藏目录不是 core：`.savesync-bak`（覆盖前备份）就在这里，进去只会白扫一遍
-                if (entry.name.startsWith(".")) continue
+                // 本系统的备份目录不是 core：`savesync-bak/`（覆盖前备份）就落在这里。
+                // v1.41 之前它叫 `.savesync-bak`，靠点开头躲过这一层；现在不隐藏了，必须点名跳过，
+                // 否则每轮扫描都要进去把备份文件白读一遍（它们扩展名对不上，不会变成槽位，纯浪费）
+                if (entry.name.startsWith(".") || SaveBackup.isBackupDir(entry.name)) continue
                 val core = entry.name
                 for (f in fs.list(entry.path) ?: emptyList()) {
                     if (f.isDirectory || f.name.startsWith(".")) continue
                     slotOf(f, core, f.name, f.size, f.lastModified)?.let { out += it }
                 }
             } else {
-                if (entry.name.startsWith(".")) continue
+                if (entry.name.startsWith(".") || SaveBackup.isBackupDir(entry.name)) continue
                 slotOf(entry, null, entry.name, entry.size, entry.lastModified)?.let { out += it }
             }
         }

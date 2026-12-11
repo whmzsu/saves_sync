@@ -224,8 +224,9 @@ private fun BackupSection(
     onOpenFolder: (BackupRow) -> Unit,
     formatTime: (Long) -> String,
 ) {
-    // 点一行先给"明细"：.savesync-bak 是隐藏目录，系统文件浏览器进不去，
-    // 如果只提供一个"打开文件管理器"的按钮，用户点完啥也看不到，等于这个功能不存在
+    // 点一行先给"明细"：一次能看到几份、各多大、什么时候的，比跳文件管理器再自己找更直接。
+    // 目录本身已经叫 `savesync-bak`（v1.41 起不再隐藏），文件管理器里看得到、删得掉，
+    // 明细弹窗里仍留了「用文件管理器打开」当第二条路
     var detail by remember { mutableStateOf<BackupRow?>(null) }
 
     SectionCard("备份") {
@@ -392,7 +393,8 @@ private fun BackupDetailDialog(
                         BackupPlace.APP_PRIVATE ->
                             "这些备份在应用私有目录里，文件管理器看不到；卸载应用会一起删掉。"
                         else ->
-                            "备份在 .savesync-bak/ 里（点开头 = 隐藏目录，适配器才扫不到它）。" +
+                            "备份就在上面这个 savesync-bak/ 目录里，文件管理器里能看到、也能自己删。" +
+                                "打开后看一眼就行，不用点页面下方的「使用此文件夹」。" +
                                 "本 App 不会自动删除你的备份，只会在下一次覆盖同一存档时清掉最旧的。"
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -471,9 +473,9 @@ private fun BackupRowItem(row: BackupRow, onOpen: (BackupRow) -> Unit) {
                 "应用私有目录：文件管理器看不到，卸载应用会一起删掉"
 
             row.versions == 0 -> "还没有备份，第一次覆盖这个存档时才会出现在这里"
-            // 点一行给的是"明细"而不是直接跳文件管理器：`.savesync-bak` 是隐藏目录，
-            // 系统文件浏览器进不去，硬跳只会让用户看到"空目录"以为备份丢了
-            else -> "点击看这几份备份 · 目录以 . 开头，适配器扫不到它才安全"
+            // 点一行给的是"明细"：这几份的文件名、体积、时间在这一屏就能看完，
+            // 想去文件管理器里翻也留了按钮（v1.41 起目录不再隐藏，能直接进去）
+            else -> "点击看这几份备份 · 目录就在你手机的存档目录下，能自己打开和删除"
         }
         Text(
             hint,

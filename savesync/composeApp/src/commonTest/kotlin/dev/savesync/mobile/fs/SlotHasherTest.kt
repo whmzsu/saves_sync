@@ -84,4 +84,17 @@ class SlotHasherTest {
         val b = fs().write("/d/a", "1!".encodeToByteArray())
         assertTrue(SlotHasher.directory(a, "/d") != SlotHasher.directory(b, "/d"))
     }
+
+    @Test
+    fun `备份目录不参与目录哈希`() {
+        // 普通根的备份目录就在存档根里面。把它算进 hash = 每覆盖一次 hash 就变，
+        // 于是每轮都判"改了"，把整个目录反复重传
+        val withBak = fs()
+            .write("/d/save.dat", "S".encodeToByteArray())
+            .write("/d/savesync-bak/save.dat.bak-1", "OLD".encodeToByteArray())
+            .write("/d/.savesync-bak/save.dat.bak-2", "OLDER".encodeToByteArray())
+        val plain = fs().write("/d/save.dat", "S".encodeToByteArray())
+
+        assertEquals(SlotHasher.directory(plain, "/d"), SlotHasher.directory(withBak, "/d"))
+    }
 }

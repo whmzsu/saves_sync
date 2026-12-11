@@ -211,6 +211,19 @@ class PpssppAdapterTest {
 
     // -------------------------------------------------------------------- helpers
 
+    @Test
+    fun `备份目录不会被当成一个游戏`() = runBlocking<Unit> {
+        // SAVEDATA 下"一个目录 = 一个游戏"。备份目录若被认成游戏，下一轮同步就会把
+        // 整份备份当存档传上云——一次就够把云端目录搅乱
+        val fs = MemoryFs()
+            .write("$psP/SAVEDATA/ULJM05440/DATA.BIN", ByteArray(8))
+            .write("$psP/SAVEDATA/savesync-bak/ULJM05440.bak-1/DATA.BIN", ByteArray(8))
+
+        val slots = adapter(fs).identify(binding(psP))
+
+        assertEquals(listOf("SAVEDATA/ULJM05440"), slots.map { it.relativePath })
+    }
+
     private fun binding(path: String, capability: RootCapability = RootCapability.READ_WRITE) =
         dev.savesync.mobile.domain.RootBinding(
             emulatorId = "ppsspp",

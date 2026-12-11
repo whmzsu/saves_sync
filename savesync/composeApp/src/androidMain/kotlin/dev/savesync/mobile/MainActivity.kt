@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -420,7 +421,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 打开备份目录（v1.40）。
+     * 打开备份目录（v1.40，v1.41 起能真正停在备份目录上）。
      *
      * 走过的三条路，前两条在真机上都失败了，记在这里免得下次再试一遍：
      * ① `ACTION_VIEW` + `file://`：安卓 7 起直接抛 `FileUriExposedException`。
@@ -430,18 +431,22 @@ class MainActivity : ComponentActivity() {
      * ③ 现在这条：`OPEN_DOCUMENT_TREE` + `EXTRA_INITIAL_URI`，即系统文件浏览器（DocumentsUI）
      *    并指定起始位置。实测能停在目标目录上，稳定、不依赖第三方 App。
      *
-     * **但隐藏目录进不去**：`.savesync-bak` 以点开头（这是刻意设计的，见 `SaveBackup`），
-     * DocumentsUI 不显示隐藏项，指定它只会落在上一层。所以对用户存储的备份，
-     * 我们只能打开父目录并如实说明——界面另有"复制路径"与备份明细，不让用户无处可找。
+     * 目录名从 `.savesync-bak` 改成 `savesync-bak` 之后，DocumentsUI 可以直接进去——
+     * 隐藏目录它是不会显示的，那正是老版本只能打开父目录的原因。
+     * 唯一还回落到父级的情况是安卓 7.x：`EXTRA_INITIAL_URI` 是 API 26 才有的，
+     * 老系统会忽略它、开到自己的默认位置，所以那时不能声称"已打开备份目录"。
      */
     private fun openBackupFolder(row: BackupRow): OpenFolderResult {
         if (row.place == BackupPlace.APP_PRIVATE) return OpenFolderResult.PRIVATE
-        val dir = File(row.path)
-        if (!dir.isDirectory) return OpenFolderResult.MISSING
-        val parent = dir.parentFile ?: return OpenFolderResult.MISSING
-        val initial = documentUriFor(parent.absolutePath)
-        val launched = runCatching { folderLauncher.launch(initial) }.isSuccess
-        return if (launched) OpenFolderResult.OPENED_AT_PARENT else OpenFolderResult.NO_APP
+        if (!File(row.path).isDirectory) return OpenFolderResult.MISSING
+        val initial = documentUriFor(row.path) ?: return OpenFolderResult.MISSING
+        if (!runCatching { folderLauncher.launch(initial) }.isSuccess) return OpenFolderResult.NO_APP
+        // 安卓 8.0 起 DocumentsUI 才认 EXTRA_INITIAL_URI
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            OpenFolderResult.OPENED
+        } else {
+            OpenFolderResult.OPENED_AT_PARENT
+        }
     }
 
     /** `/storage/emulated/0/a/b` → `content://com.android.externalstorage.documents/document/primary%3Aa%2Fb`。 */

@@ -11,6 +11,7 @@ import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
@@ -115,8 +116,14 @@ class PpssppAdapter(
         // list() 返回 null 表示不可读（不是空目录）——这时**不能**当成"没有存档"，
         // 但适配器层没有别的选择，把空表交给上层，由巡检的 result 字段区分（§6.6）
         val entries = fs.list(dir) ?: return emptyList()
-        // 隐藏目录不是存档单元（防止把同步工具自己的备份目录认成游戏）
-        return entries.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name }.map { e ->
+        // 隐藏目录不是存档单元（防止把同步工具自己的备份目录认成游戏）。
+        // `savesync-bak` 点名跳过：备份的落点是 `<记忆棒>/savesync-bak/SAVEDATA/<id>.bak-<戳>/`，
+        // 万一哪天落点变了（或用户把根改到了 SAVEDATA 上），一个目录就是一个"游戏"，
+        // 那会把备份当存档整份传上云——这类事故只发生一次就够毁掉云端目录。
+        return entries
+            .filter { it.isDirectory && !it.name.startsWith(".") && !SaveBackup.isBackupDir(it.name) }
+            .sortedBy { it.name }
+            .map { e ->
             val (size, mtime) = AdapterIo.stats(fs, e.path)
             SaveSlot(
                 game = GameIdentity(

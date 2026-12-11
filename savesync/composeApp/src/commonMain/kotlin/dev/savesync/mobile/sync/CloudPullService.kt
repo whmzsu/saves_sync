@@ -130,7 +130,7 @@ class CloudPullService(
     /** 拉完发布本机清单（让下一台设备也能枚举到这些槽位）；null = 后端不支持。 */
     private val manifest: ManifestPublisher? = null,
     /**
-     * 整目录自定义根的备份根（v1.38）：这类根不能把 `.savesync-bak/` 写进被同步的目录
+     * 整目录自定义根的备份根（v1.38）：这类根不能把 `savesync-bak/` 写进被同步的目录
      * （会被当成存档内容一起上传），只能落应用私有目录。默认退化到 [tempDir]，
      * 生产环境必须传 filesDir 下的目录（cache 会被系统清掉）。
      */
