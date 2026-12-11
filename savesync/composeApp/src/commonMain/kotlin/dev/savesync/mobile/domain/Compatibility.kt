@@ -49,13 +49,21 @@ data class PlatformTag(
 
     val encoded: String get() = "$abi-o$osSdk" + (variant?.let { "-$it" } ?: "")
 
-    /** 同一个架构 + 同一个系统版本。**这是"默认可见"的判据**。 */
+    /**
+     * 同一个架构 + 同一个系统版本。**这是"默认可见"与"默认勾选"的底线判据**。
+     *
+     * 默认可见：核心版本不同的版本也留在默认列表（用户要能选）；
+     * 默认勾选（v1.61）：`PullItem.defaultSelectable` 用它挡住异架构/异系统的档——
+     * 那种档就算"本地没有"也不该悄悄写进本机目录。
+     */
     fun samePlatformAs(local: PlatformTag?): Boolean =
         local != null && local.abi == abi && local.osSdk == osSdk
 
     /**
-     * 连模拟器/核心版本都一样。**这是"默认勾选"的判据**。
+     * 连模拟器/核心版本都一样。**这是"优先默认选哪一版"的判据**（不是"要不要勾"）。
      *
+     * `PullItem.defaultVersionKey` 先找完全同构的，没有再退到 [samePlatformAs]，
+     * 最后才兜到最新一版。"要不要默认勾这一项"由 `defaultSelectable` 定，底线是同架构同系统。
      * 任一边没有版本段就判 false——"不知道是不是同一个核心"不能当"是"。
      */
     fun sameVariantAs(local: PlatformTag?): Boolean =

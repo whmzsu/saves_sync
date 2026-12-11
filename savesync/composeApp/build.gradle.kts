@@ -80,10 +80,13 @@ android {
         // 被当成 PPSSPP，档明明在本地却写"云端有·本地没有"）+ 扫描页同 rootKey 多候选
         // 默认全勾、后一条把前一条顶掉（PPSSPP 因此显示 0 个存档）；0.3.9 = 第四个模拟器
         // melonDS（NDS，根就是 ROM 目录，只认同名 ROM 配对的 .sav/.ml0-.ml8，写回有
-        // 扩展名白名单——这个目录里躺着 ROM，写错名字毁的是游戏本体）。
+        // 扩展名白名单——这个目录里躺着 ROM，写错名字毁的是游戏本体）；
+        // 0.3.10 = 恢复页默认勾选补上平台判据：异架构/异系统的云端档不再默认勾
+        // （真机上 AVD 的 x64 档被默认勾进 arm64 手机的 melonDS 目录）；电池档 / 本机
+        // 说不清架构时豁免，异平台档仍可手动勾。
         // versionCode 每次发版必须 +1
-        versionCode = 12
-        versionName = "0.3.9"
+        versionCode = 13
+        versionName = "0.3.10"
     }
 
     signingConfigs {

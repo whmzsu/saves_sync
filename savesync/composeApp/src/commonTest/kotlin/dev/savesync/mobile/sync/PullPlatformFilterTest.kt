@@ -121,4 +121,60 @@ class PullPlatformFilterTest {
         assertEquals(listOf("v2"), it.otherPlatformVersions.map { it.versionKey },
             "没记录 ≠ 同构：它必须是可展开查看的第二档")
     }
+
+    // ── v1.61：默认勾选的平台判据（真机上 AVD 的 x64 档被默认勾进 arm64 手机的坑） ──
+
+    @Test
+    fun `异架构的档默认不勾 但仍可手动勾`() {
+        // 云端只有 AVD（x64）传的档，本机是 a64：defaultVersionKey 会兜到它，
+        // 但不能默认勾——真机上它曾把 x64 档悄悄恢复进 arm64 手机的目录
+        val x64 = version("v1", "x64-o34-pp-1.17.1", 100)
+        val it = item(listOf(x64))
+
+        assertEquals("v1", it.defaultVersionKey, "默认那一版仍是它（展开时能选）")
+        assertTrue(it.selectable, "异平台档仍允许人工勾选")
+        assertEquals(false, it.defaultSelectable, "但默认绝不勾")
+        assertTrue(PullPlan(listOf(it), scannedAt = 0).defaultSelection.isEmpty())
+    }
+
+    @Test
+    fun `不同系统但同架构的档也默认不勾`() {
+        val it = item(listOf(version("v1", "a64-o31-pp-1.17.1", 100)))
+
+        assertEquals(false, it.defaultSelectable, "system 不同也不该默认勾")
+    }
+
+    @Test
+    fun `同架构同系统核心版本不同的档 仍默认勾`() {
+        // 三级退让允许"同平台但核心版本不同"默认勾，不能收得过紧
+        val it = item(listOf(version("v3", "a64-o34-pp-1.18.0", 300)))
+
+        assertTrue(it.defaultSelectable)
+        assertEquals(setOf("v3"), PullPlan(listOf(it), scannedAt = 0).defaultSelection)
+    }
+
+    @Test
+    fun `电池存档无平台段 照旧默认勾`() {
+        // !tagged：没有平台可比，不能因为"不是同构"就把普通 MISSING 档漏掉
+        val it = item(listOf(version("v3", null, 300)))
+
+        assertEquals(false, it.tagged)
+        assertTrue(it.defaultSelectable)
+        assertEquals(setOf("v3"), PullPlan(listOf(it), scannedAt = 0).defaultSelection)
+    }
+
+    @Test
+    fun `本机说不清架构时 不做平台判断 照旧默认勾`() {
+        val it = item(listOf(version("v1", "x64-o31-pp-1.17.1", 100)), localTag = null)
+
+        assertTrue(it.defaultSelectable, "不知道本机是什么，就不能替用户挡掉")
+    }
+
+    @Test
+    fun `DIFFERENT 的异平台档 仍默认不勾`() {
+        val base = item(listOf(version("v1", "x64-o34-pp-1.17.1", 100)))
+        val different = base.copy(local = LocalPresence.DIFFERENT)
+
+        assertEquals(false, different.defaultSelectable)
+    }
 }

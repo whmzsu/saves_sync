@@ -114,6 +114,26 @@ data class PullItem(
 
     /** 可选 = 有明确去处且本地不是"已经一致"。 */
     val selectable: Boolean get() = problem == null && local != LocalPresence.SAME && defaultVersionKey != null
+
+    /**
+     * 默认可勾（v1.61）：在 [selectable] 之上再要求"默认那一版同架构同系统"。
+     *
+     * 设计里"默认勾选"的判据是同构（见 `Compatibility.sameVariantAs` 注释），但 [defaultVersionKey]
+     * 三级退让的最后一级会兜到最新一版——于是异平台的档只要"本地没有"就被默认勾上，
+     * 真机上把 AVD（x64）的档默认勾进 arm64 手机的目录就是这个坑。这里补上平台判据：
+     * 默认勾的那一版必须 `samePlatformAs` 才放行，异平台档仍可手动勾（[selectable] 不变）。
+     *
+     * 两种豁免沿用 [samePlatformVersions] 的"不知道不能当成都不行"：
+     * - 电池存档 / 老客户端版本（`!tagged`）：没有平台段可比，照旧默认勾；
+     * - 本机说不清（`localPlatform == null`）：不替用户做判断。
+     */
+    val defaultSelectable: Boolean
+        get() {
+            if (!selectable || local != LocalPresence.MISSING) return false
+            if (!tagged || localPlatform == null) return true
+            val defaultVersion = versions.firstOrNull { it.versionKey == defaultVersionKey } ?: return false
+            return defaultVersion.platform?.samePlatformAs(localPlatform) == true
+        }
 }
 
 data class PullPlan(
@@ -129,13 +149,16 @@ data class PullPlan(
 ) {
 
     /**
-     * 默认只勾"本地没有"的**最新一版**：换机的标准场景，零风险。
+     * 默认只勾"本地没有"且"默认那一版同架构同系统"的：换机的标准场景，零风险。
+     *
+     * v1.61 起加平台判据：[PullItem.defaultSelectable]。异平台档仍可手动勾，只是不默认——
+     * 否则换机时云端只有别的架构传的档，会被悄悄写进本机目录（真机踩过）。
      *
      * 选择集里存版本键（`versionKey`）而不是槽位键——同一槽位可能有多台设备的并列版本，
      * 只说"选这个槽位"无法确定拉哪一版。版本键全局唯一，能精确定位。
      */
     val defaultSelection: Set<String> =
-        items.filter { it.selectable && it.local == LocalPresence.MISSING }
+        items.filter { it.defaultSelectable }
             .mapNotNull { it.defaultVersionKey }
             .toSet()
 
