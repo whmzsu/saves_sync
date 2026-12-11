@@ -328,8 +328,8 @@ private fun CloudLine(state: HomeData, onConnect: () -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            // 云端存档数是"上次测试连接"时的旧测量，同步过之后就不成立了——
-            // 具体口径见 CloudLineText，不要在这里就地拼字符串
+            // 云端存档数可能是旧测量（同步成功才回写、且不是每轮都重数）——
+            // 新旧口径见 CloudLineText，不要在这里就地拼字符串
             text = CloudLineText.of(
                 configured = state.cloudConfigured,
                 remoteCount = state.remoteCount,

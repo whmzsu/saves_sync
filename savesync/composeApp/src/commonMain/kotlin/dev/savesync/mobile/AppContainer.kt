@@ -63,8 +63,12 @@ class AppContainer(
     /**
      * 走盘统计备份占用。进设置页时调一次，改完份数再调一次——
      * 界面上的字节数只能是刚量出来的，不能拿上次的数字顶着。
+     *
+     * 参数是"每量完一个根就回调一次"（v1.56）：整目录备份的一份就是整棵目录的副本，
+     * 几万个小文件要好几秒。按根往外报，界面就能先看到已经量完的那几行，
+     * 而不是盯着"统计中…"等到底。
      */
-    val loadBackupUsage: suspend () -> BackupUsage = { BackupUsage() },
+    val loadBackupUsage: suspend (suspend (BackupUsage) -> Unit) -> BackupUsage = { BackupUsage() },
     /**
      * 列出"能打开这个备份目录"的应用（v1.43）。
      *

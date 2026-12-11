@@ -478,6 +478,27 @@ class WebDavBackend(
         publishedManifest = text
     }
 
+    // ------------------------------------------------------------ 云端版本计数
+
+    /**
+     * 云端一共有多少份存档版本（v1.56）。
+     *
+     * 同步成功后主页那一行「云端 N 份存档版本」要变成真话：以前那个数只在「测试连接」时量过，
+     * 之后每次同步都不回写，只能靠"上次测到"的过去时回避。回写必须**走整棵树**
+     * （[DavVersionCounter]）：按本地槽位去数会漏掉"另一台设备传了、本机没装这个游戏"的存档，
+     * 那是个偏小的数——比旧数字更糟。
+     *
+     * 返回 null = 没数完（有目录没读到）：调用方**不许**把它写成 0。
+     */
+    suspend fun countVersions(): Int? = DavVersionCounter.count { path ->
+        val resp = request("PROPFIND", path, PROPFIND_DEPTH1, depth = "1")
+        when (resp.status.value) {
+            207 -> DavXml.parse(resp.bodyAsText())
+            404 -> emptyList()
+            else -> null
+        }
+    }
+
     // ------------------------------------------------------------ 内部
 
     private fun url(path: String): String = config.baseUrl.trimEnd('/') + path

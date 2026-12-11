@@ -197,57 +197,27 @@ class DavPreflight(
     }
 
     /**
-     * 数云端存档版本数。
+     * 数云端存档版本数（v1.56：与同步成功后的回写共用同一个 [DavVersionCounter]）。
      *
-     * 云端目录**不是固定层数**——这是上一版的错：按 `games/<游戏>/<槽位>/v*.sav` 写死钻两层，
-     * 而 PSP 的实际结构是 `games/<游戏>/SAVEDATA/<游戏ID>/v<key>/`，钻到 `SAVEDATA` 就停了，
-     * 于是真机上 13 个游戏目录显示成「0 个云端存档」。
-     *
-     * 两种形态并存：
-     * - PSP：版本是**目录** `…/<游戏ID>/v<key>/<DATA.BIN…>`
-     * - RetroArch flat：版本是**文件** `…/<槽位>.sav/v<key>.sav`（槽位目录名里就带 `.sav`）
-     *
-     * 所以判据只有一条：名字能否解析成 versionKey（[DavProtocol.parseVersionKey] 允许 `.sav` 后缀），
-     * 与它是目录还是文件无关。命中即计数且不再往下钻——版本内部的文件属于同一个存档，不是新存档。
+     * 返回 **-1 = 没数完**：主页宁可只写"已连接"不带数字，也不能把"没数完"写成 0 份——
+     * 那等于告诉用户云端是空的，而换机的人正是靠这个数判断"要不要恢复"。
      */
-    private suspend fun countRemoteSaves(): Int {
-        val gamesRoot = "${DavProtocol.ROOT}/${DavProtocol.GAMES}"
-        val resp = call("PROPFIND", gamesRoot, depth = "1")
-        if (resp.status.value != 207) return 0
-        val games = DavXml.parse(resp.bodyAsText())
-            .filter { it.isCollection && !samePath(it.path, gamesRoot) }
-            .take(MAX_GAMES)
-        // 预算按请求数算：每个槽位层都要一次 PROPFIND，云端大起来不能无限钻
-        val budget = intArrayOf(MAX_PROPFIND)
-        var total = 0
-        for (game in games) {
-            if (budget[0] <= 0) break
-            total += countVersionsUnder(game.path, depth = 1, budget = budget)
-            if (total >= MAX_COUNT) return MAX_COUNT
-        }
-        return total
-    }
+    private suspend fun countRemoteSaves(): Int = DavVersionCounter.count(::propfindDepth1) ?: -1
 
-    /** 递归数 [path] 下的版本条目；[depth] 从 1 起算，防止异常结构（自引用式的深目录）打转。 */
-    private suspend fun countVersionsUnder(path: String, depth: Int, budget: IntArray): Int {
-        if (depth > MAX_SLOT_DEPTH || budget[0] <= 0) return 0
-        budget[0] -= 1
-        val r = runCatching { call("PROPFIND", path, depth = "1") }.getOrNull() ?: return 0
-        if (r.status.value != 207) return 0
-        var n = 0
-        for (e in DavXml.parse(r.bodyAsText())) {
-            if (samePath(e.path, path)) continue
-            n += when {
-                DavProtocol.parseVersionKey(e.name) != null -> 1
-                e.isCollection -> countVersionsUnder(e.path, depth + 1, budget)
-                else -> 0
-            }
+    /**
+     * `Depth: 1` 的 PROPFIND。
+     *
+     * 404 当空目录：刚装好、还没传过档的云端没有 `games/`，那是正常状态不是失败
+     * （[DavVersionCounter] 也按这个约定判 0 份）；其余非 207 一律算"没读到"。
+     */
+    private suspend fun propfindDepth1(path: String): List<DavEntry>? = runCatching {
+        val resp = call("PROPFIND", path, depth = "1")
+        when (resp.status.value) {
+            207 -> DavXml.parse(resp.bodyAsText())
+            404 -> emptyList()
+            else -> null
         }
-        return n
-    }
-
-    private fun samePath(a: String, b: String): Boolean =
-        DavProtocol.percentDecode(a).trimEnd('/') == DavProtocol.percentDecode(b).trimEnd('/')
+    }.getOrNull()
 
     private fun ok(key: String, label: String, detail: String) =
         PreflightCheck(key, label, ok = true, blocking = false, detail = detail)
@@ -282,14 +252,6 @@ class DavPreflight(
         const val KEY_CONDITIONAL = "conditional"
         const val KEY_MOVE = "move"
         const val KEY_HTTPS = "https"
-        const val MAX_GAMES = 50
-        const val MAX_COUNT = 999
-
-        /** 槽位相对路径可以多级（`SAVEDATA/<游戏ID>`），留 5 层余量，同时挡住异常的自引用结构。 */
-        const val MAX_SLOT_DEPTH = 5
-
-        /** 计数的总请求预算：13 个游戏目录实测 34 次；给到 200 足够，又不会让预检卡太久。 */
-        const val MAX_PROPFIND = 200
     }
 }
 

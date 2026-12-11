@@ -120,4 +120,47 @@ class BackupUsageTest {
         assertNull(BackupUsageService.versionStamp("a.sav.bak-"))
         assertNull(BackupUsageService.versionStamp("a.sav.bak-x"))
     }
+
+    // ── v1.56：单遍走盘 + 逐根上报 ───────────────────────────────────────────────
+
+    @Test
+    fun `目录型版本的体积只走一遍 深度与多份都算对`() = runTest {
+        // 三份整目录副本，每份 3 层、共 4 个文件：以前每份都要再走一遍 sizeOf，
+        // 这个用例钉的是"数字对"——单遍之后必须一分不差
+        val fs = MemoryFs()
+            .mkdir("/root/savesync-bak")
+        repeat(3) { i ->
+            val v = "/root/savesync-bak/SAVEDATA/G1.bak-${1000 + i}"
+            fs.mkdir(v).mkdir("$v/a/b")
+            fs.write("$v/top.bin", ByteArray(10))
+            fs.write("$v/a/mid.bin", ByteArray(20))
+            fs.write("$v/a/b/deep.bin", ByteArray(30))
+            fs.write("$v/a/b/deeper.bin", ByteArray(40))
+        }
+        val psp = measure(fs).rows.first { it.emulatorId == "ppsspp" }
+
+        assertEquals(3, psp.versions)
+        assertEquals(3 * (10 + 20 + 30 + 40).toLong(), psp.bytes)
+        assertEquals(listOf(100L, 100L, 100L), psp.files.map { it.bytes })
+    }
+
+    @Test
+    fun `每量完一个根就上报 中途结果标 measuring`() = runTest {
+        val bindings = dev.savesync.mobile.testing.MemoryBindingStore()
+        bindings.activate(binding("ppsspp", path = "/root"))
+        bindings.activate(binding("custom:GBA", rootKey = "dir", path = "/sdcard/GBA"))
+        val partials = mutableListOf<BackupUsage>()
+        val final = BackupUsageService(bindings, fs(), "/private", FakeClock(9_000))
+            .measure(3) { partials += it }
+
+        assertEquals(2, partials.size, "两个根各报一次")
+        assertTrue(partials.all { it.measuring }, "中途结果必须标 measuring——界面据此写'已量到'")
+        assertTrue(
+            partials.zipWithNext().all { (a, b) -> a.totalVersions < b.totalVersions },
+            "份数只能随根累加，不能中途变小",
+        )
+        assertEquals(final.totalVersions, partials.last().totalVersions, "最后一次上报就是全量")
+        assertTrue(partials.first().totalBytes < final.totalBytes, "第一根报出来的不是最终总数")
+        assertEquals(false, final.measuring, "最终结果不能还挂着'统计中'")
+    }
 }

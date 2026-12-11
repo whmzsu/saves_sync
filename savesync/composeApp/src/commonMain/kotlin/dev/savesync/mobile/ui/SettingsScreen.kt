@@ -379,6 +379,9 @@ private fun BackupSection(
             Text(
                 when {
                     usage == null -> "统计中…"
+                    // 还没量完（v1.56）：此时 totalBytes 只是"已量完那几根"的和，
+                    // 把它写成"当前占用"就是假话——宁可写上"已量到"这几个字
+                    usage.measuring -> "统计中… 已量到 ${formatBytes(usage.totalBytes)}"
                     else -> "${formatBytes(usage.totalBytes)} · ${usage.totalVersions} 份"
                 },
                 style = MaterialTheme.typography.bodyLarge,
@@ -402,7 +405,8 @@ private fun BackupSection(
             )
         } else if (usage.rows.isEmpty()) {
             Text(
-                "还没有确认存档目录，所以没有备份可统计。",
+                if (usage.measuring) "正在统计磁盘上的备份…"
+                else "还没有确认存档目录，所以没有备份可统计。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -415,6 +419,15 @@ private fun BackupSection(
                     )
                 }
                 BackupRowItem(row) { detail = row }
+            }
+            if (usage.measuring) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    // 逐行往外报的同时必须说清"还没完"：否则上面那个"已量到"会被当成最终答案
+                    "还在统计其余的存档目录，下面的行会陆续补齐…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Spacer(Modifier.height(8.dp))
             Text(

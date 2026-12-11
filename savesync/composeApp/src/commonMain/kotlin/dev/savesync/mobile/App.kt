@@ -266,8 +266,11 @@ fun App(container: AppContainer, startAt: String? = null) {
                         mutableStateOf(dev.savesync.mobile.sync.SettingsStore.DEFAULT_CLOUD_KEEP)
                     }
                     val measureBackup: suspend () -> Unit = {
-                        backup = runCatching { container.loadBackupUsage() }
-                            .getOrElse { BackupUsage(error = it.message ?: "统计备份占用失败") }
+                        backup = runCatching {
+                            // 中途结果直接盖上去（v1.56）：measuring=true 时界面把总数写成"统计中…"，
+                            // 已经量完的那几行先给人看
+                            container.loadBackupUsage { partial -> backup = partial }
+                        }.getOrElse { BackupUsage(error = it.message ?: "统计备份占用失败") }
                     }
                     /**
                      * 交给用户选中的那个应用，并把结果翻成人话。

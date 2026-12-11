@@ -40,6 +40,19 @@ class SyncCoordinatorTest {
         override fun markCheck(uptime: Long) = Unit
     }
 
+    /** 云端存档数端口：记下"重数了几次、最后一次写的时刻"，其余什么都不做。 */
+    private class FakeCounts(var at: Long) : RemoteCounts {
+        var refreshCalls = 0
+        var lastWriteAt = 0L
+        override suspend fun measured(): Pair<Int, Long> = 7 to at
+        override suspend fun refresh(now: Long): Boolean {
+            refreshCalls++
+            lastWriteAt = now
+            at = now
+            return true
+        }
+    }
+
     private class FakeState : SyncStateStore {
         val rows = mutableMapOf<String, SyncStateSnapshot>()
         val skipped = mutableListOf<Long>()
@@ -98,6 +111,8 @@ class SyncCoordinatorTest {
         val lastLocalCheck: Long? = null,
         val reconcileDelayMs: Long = 0,
         val reconcileResult: ReconcileResult = ReconcileResult(uploaded = 1),
+        /** 上次测量云端份数的时刻（v1.56）；0 = 从没量过。 */
+        val measuredAt: Long = 0L,
     ) {
         val clock = FakeClock(now)
         val state = FakeState()
@@ -159,6 +174,12 @@ class SyncCoordinatorTest {
         }
         val config = SyncConfig(periodMinutes, autoEnabled, disabled)
 
+        /**
+         * 云端存档数端口（v1.56）。**默认 `measuredAt = 0`（从没量过）**，
+         * 于是凡是全量跑通的一轮都会重数一次——这正是"用户第一次配对后同步完就该看到真数字"。
+         */
+        val counts = FakeCounts(measuredAt)
+
         fun coordinator() = SyncCoordinator(
             trigger = SyncTrigger(),
             stateStore = state,
@@ -169,6 +190,7 @@ class SyncCoordinatorTest {
             reboot = FakeReboot(),
             configProvider = { config },
             rootHealth = rootHealth,
+            remoteCounts = counts,
         )
 
         init {
@@ -425,6 +447,60 @@ class SyncCoordinatorTest {
             f.degraded,
             "已经是降级态，不该每轮都重写一遍库",
         )
+    }
+
+    // ── v1.56：云端存档数回写 ───────────────────────────────────────────────────
+
+    @Test
+    fun `全量同步动过云端就重数一次 时间戳不早于这次成功`() = runBlocking {
+        val f = Fixture(changed = true, measuredAt = fNow() - 60_000L)
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(1, f.counts.refreshCalls, "上传过就必须重数——否则主页那个数是旧账")
+        assertEquals(fNow(), f.counts.lastWriteAt)
+        // 写回的时刻不能早于 lastSuccessAt，否则 CloudLineText 会把它当"过期"显示成过去时
+        assertTrue(f.counts.lastWriteAt >= f.state.rows["*"]!!.lastSuccessAt!!)
+    }
+
+    @Test
+    fun `单模拟器同步不重数 总数不是它一个说了算`() = runBlocking {
+        val f = Fixture(changed = true)
+        f.coordinator().run(TriggerSource.T4B_MANUAL_SINGLE, SyncScope.Emulator("ppsspp"))
+        assertEquals(0, f.counts.refreshCalls, "半轮写回去的是个偏小的数，比旧数字更糟")
+    }
+
+    @Test
+    fun `有目录打不开时不重数`() = runBlocking {
+        val f = Fixture(changed = true, uncheckedIds = setOf("retroarch"))
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+        assertEquals(0, f.counts.refreshCalls, "这一轮不是全量")
+    }
+
+    @Test
+    fun `云端没动过且测量还新鲜 不重数`() = runBlocking {
+        val f = Fixture(
+            changed = false,
+            lastRemoteCheck = fNow() - 31 * 60_000L, // 30 分钟兜底，会真的去对账
+            reconcileResult = ReconcileResult(),
+            measuredAt = fNow() - 60 * 60_000L,      // 1 小时前刚数过
+        )
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertTrue(r.remoteChecked, "兜底对账确实联网了")
+        assertEquals(0, f.counts.refreshCalls, "没变化时整树计数（几十个请求）不该每轮都做")
+    }
+
+    @Test
+    fun `云端没动过但测量过期 6 小时也重数一次`() = runBlocking {
+        val f = Fixture(
+            changed = false,
+            lastRemoteCheck = fNow() - 31 * 60_000L,
+            reconcileResult = ReconcileResult(),
+            measuredAt = fNow() - 7 * 60 * 60_000L,
+        )
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(1, f.counts.refreshCalls, "另一台设备传过档本机看不见，只能定期重数")
     }
 }
 

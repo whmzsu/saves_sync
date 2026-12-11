@@ -8,6 +8,7 @@ import dev.savesync.mobile.domain.TriggerSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 同步引擎（架构 §5.1 / §5.1.6）。**全系统唯一的同步入口是 [run]**。
@@ -38,6 +39,13 @@ class SyncCoordinator(
      * `root_binding` 仍是 `READ_WRITE`，主页给一个读不到的目录显示"已同步"绿点。
      */
     private val rootHealth: RootHealthKeeper? = null,
+    /**
+     * 云端存档数回写（v1.56）。默认 null = 不回写（纯引擎 / 单测不必造这个端口）。
+     *
+     * 只有**全量、且云端确实答话了**的一轮才敢写：半轮（单模拟器）或部分根没读到时不写，
+     * 因为总数会偏小——偏小的数字比"上次测到"更糟，它看起来像现在时。
+     */
+    private val remoteCounts: RemoteCounts? = null,
 ) {
 
     data class RunResult(
@@ -309,6 +317,10 @@ class SyncCoordinator(
             // 只巡检没传输：不写 success，避免节奏带撒谎（§9.1.1）
         }
 
+        // 云端存档数回写（v1.56）。放在落状态**之后**：测到的就是"这一轮结束时的云端"，
+        // 主页拿到的时间戳不会早于 lastSuccessAt，文案才敢用现在时。
+        refreshRemoteCount(aggregate, fullCovered, remoteChecked, finishedAt)
+
         val note = when {
             aggregate.blocked > 0 -> aggregate.blockedReason
             !config.autoSyncEnabled && !source.isManual && changed > 0 ->
@@ -333,7 +345,44 @@ class SyncCoordinator(
         )
     }
 
+    /**
+     * 把"云端一共有几份存档版本"刷新成真话（v1.56）。
+     *
+     * 三个条件缺一不可：
+     * 1. 这一轮是**全量**且所有根都读到了（`fullCovered`）——半轮写回的是个偏小的数；
+     * 2. 真的连上过云端（`remoteChecked`）——只巡检的一轮根本不知道云端现在什么样；
+     * 3. 云端动过、或者上次测量已经过期（[RemoteCountPolicy]）——整树计数几十个请求，不能每轮都做。
+     *
+     * 计数失败**不上报**：它只是主页上一行字，不能把一轮成功的同步标成失败。
+     */
+    private suspend fun refreshRemoteCount(
+        aggregate: ReconcileResult,
+        fullCovered: Boolean,
+        remoteChecked: Boolean,
+        at: Long,
+    ) {
+        val counts = remoteCounts ?: return
+        if (!fullCovered || !remoteChecked) return
+        val moved = aggregate.uploaded + aggregate.downloaded + aggregate.keptBoth +
+            aggregate.pruned + aggregate.quarantined > 0
+        val measuredAt = runCatching { counts.measured().second }.getOrDefault(0L)
+        if (!RemoteCountPolicy.shouldRefresh(moved, measuredAt, at)) return
+        // 慢速云盘上整树计数可能要好几秒：超时就放弃（下一轮再来），不能把"同步中"拖成无限等待。
+        // 取消会一路抛到 Ktor 的请求上，这一轮的上传/下载早已落盘，不会被打断
+        withTimeoutOrNull(REMOTE_COUNT_TIMEOUT_MS) {
+            runCatching { counts.refresh(at) }
+        }
+    }
+
     private companion object {
         const val SYNC_ALL = "*"
+
+        /**
+         * 云端存档数计时的上限（v1.56）。
+         *
+         * 13 个游戏实测 34 次 PROPFIND，局域网上不到 1 秒；给到 20 秒是给慢速云盘的余量。
+         * 超过就放弃：这个数下一轮还能再数，而用户的"同步中"不能无限转。
+         */
+        const val REMOTE_COUNT_TIMEOUT_MS = 20_000L
     }
 }

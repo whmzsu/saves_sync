@@ -64,6 +64,15 @@ data class BackupUsage(
     val measuredAt: Long = 0,
     /** 统计失败的原因（读不到某个目录不该让整页空白）。 */
     val error: String? = null,
+    /**
+     * 还在统计（v1.56）。
+     *
+     * 整目录备份的一份就是整棵目录的副本：几万个小文件走一遍要好几秒。以前这几秒里
+     * 设置页只有一句"统计中…"，什么都看不到。现在按根逐行往外报，`measuring = true`
+     * 表示 [rows] 是**已经量完的那部分**——界面据此把总数写成"统计中…"，
+     * 而不是把一个还没加完的小数字当成"当前占用"（那是不折不扣的假话）。
+     */
+    val measuring: Boolean = false,
 ) {
     val hasAny: Boolean get() = totalVersions > 0
 }
@@ -82,7 +91,12 @@ class BackupUsageService(
     private val clock: Clock,
 ) {
 
-    suspend fun measure(keep: Int): BackupUsage {
+    /**
+     * @param onProgress 每量完一个根回调一次（[BackupUsage.measuring] = true）。可以是 null——
+     *   单测与"只想要最终结果"的调用方不必关心进度。
+     */
+    suspend fun measure(keep: Int, onProgress: (suspend (BackupUsage) -> Unit)? = null): BackupUsage {
+        val startedAt = clock.nowMillis()
         val active = bindings.activeAll()
         val byEmulator = active.groupBy { it.emulatorId }
         val rows = ArrayList<BackupRow>(active.size)
@@ -108,7 +122,8 @@ class BackupUsageService(
                 if (!exists && fs.kind(dir) == EntryKind.UNREADABLE) {
                     failure = "有目录读不到：$dir"
                 }
-                val stat = if (exists) walk(dir, 0, Stat()) else Stat()
+                // v1.56：一遍走完（子树体积由递归自己返回），不再给每个目录型版本再走一次
+                val stat = if (exists) Stat().also { it.bytes = walk(dir, 0, it) } else Stat()
                 totalBytes += stat.bytes
                 totalVersions += stat.versions
                 rows += BackupRow(
@@ -124,25 +139,58 @@ class BackupUsageService(
                     rootCount = roots.size,
                     files = stat.files.sortedByDescending { it.stamp },
                 )
+                // 每量完一个根就报一次：整目录备份的一个根就可能要几秒，
+                // 全量结果要等所有根都走完，界面在这期间不该是一片空白
+                onProgress?.invoke(
+                    usage(
+                        keep = keep,
+                        rows = rows,
+                        totalBytes = totalBytes,
+                        totalVersions = totalVersions,
+                        failure = failure,
+                        measuredAt = 0L,
+                        measuring = true,
+                    )
+                )
             }
         }
 
-        // 有备份的排前面（按占用降序），没有备份的按名字——用户打开这页十有八九是来找"谁最占地方"
-        val sorted = rows.sortedWith(
-            compareByDescending<BackupRow> { it.bytes }
-                .thenByDescending { it.versions }
-                .thenBy { it.displayName }
-                .thenBy { it.rootIndex },
-        )
-        return BackupUsage(
-            keep = keep,
-            rows = sorted,
-            totalBytes = totalBytes,
-            totalVersions = totalVersions,
-            measuredAt = clock.nowMillis(),
-            error = failure,
-        )
+        val usage = usage(keep, sortedRows(rows), totalBytes, totalVersions, failure, clock.nowMillis(), measuring = false)
+        // 走盘量是用户等的那件事：慢的时候打一行（与 SAVESYNC_T2 同样的用法），
+        // 真机上"到底卡了多久"才有据可依
+        val elapsed = clock.nowMillis() - startedAt
+        if (elapsed >= SLOW_WARN_MS) {
+            println("SAVESYNC_BACKUP slow: ${rows.size} 根 / $totalVersions 份 / $totalBytes B in ${elapsed}ms")
+        }
+        return usage
     }
+
+    /** 中途与最终用的是同一套排序与口径，只有 [BackupUsage.measuring] 与时间戳不同。 */
+    private fun usage(
+        keep: Int,
+        rows: List<BackupRow>,
+        totalBytes: Long,
+        totalVersions: Int,
+        failure: String?,
+        measuredAt: Long,
+        measuring: Boolean,
+    ) = BackupUsage(
+        keep = keep,
+        rows = if (measuring) sortedRows(rows) else rows,
+        totalBytes = totalBytes,
+        totalVersions = totalVersions,
+        measuredAt = measuredAt,
+        error = failure,
+        measuring = measuring,
+    )
+
+    /** 有备份的排前面（按占用降序），没有备份的按名字——用户打开这页十有八九是来找"谁最占地方"。 */
+    private fun sortedRows(rows: List<BackupRow>): List<BackupRow> = rows.sortedWith(
+        compareByDescending<BackupRow> { it.bytes }
+            .thenByDescending { it.versions }
+            .thenBy { it.displayName }
+            .thenBy { it.rootIndex },
+    )
 
     private class Stat {
         var versions: Int = 0
@@ -152,44 +200,36 @@ class BackupUsageService(
     }
 
     /**
-     * 递归统计一份备份树。
+     * 递归统计一份备份树，**返回这棵子树的字节数**。
+     *
+     * v1.56 之前这里是这样：`walk` 先递归把每个文件的字节加进总量，遇到目录型版本再调
+     * `sizeOf` 把同一棵树**再走一遍**——整目录备份的一份就是整棵目录的副本，3 份 3 万文件
+     * 就是 18 万次 stat，设置页要干等好几秒。子树体积本来就是递归的返回值，带上就没有第二遍。
      *
      * 深度上限是防御而不是精度：`savesync-bak/<槽位路径>.bak-<戳>` 里嵌的是用户目录，
      * 真出环（符号链接）时宁可少算几个字节，也不要让设置页卡死在这里。
      */
-    private fun walk(path: String, depth: Int, acc: Stat): Stat {
-        if (depth > MAX_DEPTH) return acc
-        val entries = fs.list(path) ?: return acc
+    private fun walk(path: String, depth: Int, acc: Stat): Long {
+        if (depth > MAX_DEPTH) return 0L
+        val entries = fs.list(path) ?: return 0L
+        var total = 0L
         for (e in entries) {
-            if (e.isDirectory) walk(e.path, depth + 1, acc) else acc.bytes += e.size
-            val stamp = versionStamp(e.name)
-            if (stamp != null) {
-                acc.versions += 1
-                if (stamp > (acc.newest ?: 0L)) acc.newest = stamp
-                // 单个 .bak 的体积要单独算：文件直接用 size，目录要再走一遍
-                acc.files += BackupFile(
-                    name = e.name,
-                    path = e.path,
-                    bytes = if (e.isDirectory) sizeOf(e.path, depth + 1) else e.size,
-                    stamp = stamp,
-                )
-            }
+            val bytes = if (e.isDirectory) walk(e.path, depth + 1, acc) else e.size
+            total += bytes
+            val stamp = versionStamp(e.name) ?: continue
+            acc.versions += 1
+            if (stamp > (acc.newest ?: 0L)) acc.newest = stamp
+            // 这一份的体积就是它自己那棵子树——不必再走第二遍
+            acc.files += BackupFile(name = e.name, path = e.path, bytes = bytes, stamp = stamp)
         }
-        return acc
-    }
-
-    private fun sizeOf(path: String, depth: Int): Long {
-        if (depth > MAX_DEPTH) return 0
-        val entries = fs.list(path) ?: return 0
-        var sum = 0L
-        for (e in entries) {
-            sum += if (e.isDirectory) sizeOf(e.path, depth + 1) else e.size
-        }
-        return sum
+        return total
     }
 
     companion object {
         const val MAX_DEPTH = 16
+
+        /** 一次统计超过这个耗时就打一行日志（真机上"卡了多久"要能对账）。 */
+        const val SLOW_WARN_MS = 300L
 
         /**
          * 从 `<名字>.bak-<毫秒戳>` 里取出时间戳；不是备份名返回 null。

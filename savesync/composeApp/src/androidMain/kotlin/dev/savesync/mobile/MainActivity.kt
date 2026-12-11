@@ -276,9 +276,10 @@ class MainActivity : ComponentActivity() {
             setBackupKeep = { settingsStore.setBackupKeep(it) },
             loadCloudKeep = { settingsStore.cloudKeep() },
             setCloudKeep = { settingsStore.setCloudKeep(it) },
-            // 走盘统计：可能几百毫秒，必须离主线程；份数从同一个设置存储读，
-            // 界面上的 chip 与实际清理规则不可能分叉
-            loadBackupUsage = {
+            // 走盘统计：可能几百毫秒到几秒，必须离主线程；份数从同一个设置存储读，
+            // 界面上的 chip 与实际清理规则不可能分叉。
+            // 每量完一个根回主线程推一次（v1.56）：大目录下先看到数字，比"统计中…"干等着好
+            loadBackupUsage = { onPartial ->
                 withContext(Dispatchers.IO) {
                     val keep = settingsStore.backupKeep()
                     BackupUsageService(
@@ -286,7 +287,9 @@ class MainActivity : ComponentActivity() {
                         fs = base.fileOps(),
                         appBackupRoot = filesDir.absolutePath + "/savesync-backup",
                         clock = clock,
-                    ).measure(keep)
+                    ).measure(keep) { partial ->
+                        withContext(Dispatchers.Main) { onPartial(partial) }
+                    }
                 }
             },
             listFolderApps = { row ->

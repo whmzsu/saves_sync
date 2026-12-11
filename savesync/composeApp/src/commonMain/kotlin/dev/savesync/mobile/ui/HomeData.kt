@@ -94,7 +94,12 @@ enum class RowState { SYNCED, PENDING, ERROR, UNKNOWN }
  */
 data class HomeData(
     val cloudConfigured: Boolean = false,
-    /** 上次"测试连接"数到的云端存档数；-1 = 从未数过。 */
+    /**
+     * 云端存档版本份数；-1 = 从未数过。
+     *
+     * v1.56 起不只来自「测试连接」：同步成功后协调器会按真实枚举回写
+     * （见 [dev.savesync.mobile.sync.RemoteCounts]），所以这个数新鲜的时候可以当真。
+     */
     val remoteCount: Int = -1,
     /**
      * [remoteCount] 那次测量的时刻（`CloudConfig.connectedAt`）。
