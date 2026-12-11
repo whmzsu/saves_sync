@@ -243,7 +243,11 @@ private fun CloudLine(state: HomeData, onConnect: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
-        TextButton(onClick = onConnect) { Text(if (state.cloudConfigured) "改" else "连接") }
+        // 与模拟器行的「修改存档目录」对称（v1.33）：单个"改"字看不出改的是什么，
+        // 而这行左边只有状态文字（"已连接 · 云端 12 份存档版本"），不写对象就得靠猜。
+        TextButton(onClick = onConnect) {
+            Text(if (state.cloudConfigured) "修改云盘" else "连接")
+        }
     }
 }
 
@@ -363,7 +367,8 @@ private fun StepRow(
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onClick) { Text(if (done) "改" else "去") }
+        // 标题已经写着"连接云盘"，按钮不必重复"云盘"二字；只把含糊的"改"换成动作
+        TextButton(onClick = onClick) { Text(if (done) "修改" else "去") }
     }
 }
 
