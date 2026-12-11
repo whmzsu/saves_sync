@@ -206,6 +206,111 @@ class WebDavBackend(
         }
     }
 
+    // ------------------------------------------------------------ 回收站
+
+    /**
+     * 回收 `_trash/` 里放太久的归档版本（v1.57）。
+     *
+     * 归档（超出版本数、坏版本隔离）都是 `MOVE` 进 `_trash/`，注释和文档一直说"90 天可回滚"，
+     * 但在这一版之前，全仓**只有写进 `_trash/` 的代码，没有任何读它、清它的代码**——
+     * 那句 90 天是空话：回收站只进不出，云端空间只增不减，「每个槽位保留 N 版」
+     * 在磁盘上根本没兑现，只是把文件换了个目录蹲着。
+     *
+     * **判据是归档时刻，不是文件 mtime**：`MOVE` 保留原 mtime，一份 100 天前上传、
+     * 今天才被版本保留策略挤进回收站的版本，mtime 就是 100 天前——按 mtime 删会当场删掉
+     * 用户今天还能回滚的那一份。归档名本来就带 `-<归档时刻毫秒>`（见 [DavProtocol.trashUrl]），
+     * 那个数才是"进回收站多久了"。
+     *
+     * 三条保守规则，与 `.tmp-` 回收（[sweepTemps]）同一套：
+     * 1. 名字里读不出归档时刻就不猜（去掉时间戳后必须还是一个合法版本名）；
+     * 2. 有子树没读到就**整次不算扫成**（返回 null），不写"扫过了"，下一轮再来；
+     * 3. `now` 为 0（自测 / 调试装配）整段跳过。
+     *
+     * 返回删掉的条数；`null` = 没有可信地扫完。单条 DELETE 失败只丢这一条：
+     * 回收是尽力而为，它的失败不能挡住同步。
+     */
+    suspend fun sweepTrash(now: Long, budget: Int = MAX_TRASH_PROPFIND): Int? {
+        if (now <= 0L) return null
+        val root = "${DavProtocol.ROOT}/${DavProtocol.TRASH}"
+        val head = runCatching { request("PROPFIND", root, PROPFIND_DEPTH1, depth = "1") }
+            .getOrNull() ?: return null
+        if (head.status.value == 404) return 0 // 从没归档过
+        if (head.status.value != 207) return null
+
+        val expired = ArrayList<String>()
+        val left = intArrayOf(budget)
+        val intact = scanTrash(
+            dirPath = root,
+            entries = DavXml.parse(head.bodyAsText()),
+            depth = 1,
+            cutoff = now - TRASH_TTL_MS,
+            out = expired,
+            left = left,
+        )
+        if (!intact) return null
+
+        var removed = 0
+        for (p in expired) {
+            val ok = runCatching { request("DELETE", p) }.getOrNull()
+                ?.status?.value?.let { it in 200..299 } == true
+            if (ok) removed++
+        }
+        return removed
+    }
+
+    /**
+     * 递归找过期的归档版本。返回 `false` = 有子树没读到（这一次不算扫成）。
+     *
+     * 结构是 `_trash/<游戏>/<槽位路径…>/<版本名>-<归档毫秒>`，槽位路径的层数由模拟器决定，
+     * 所以只能按"名字是不是归档版本"决定停不停：是就不往下钻（里面的文件属于同一份存档），
+     * 不是目录就跳过，是普通目录才继续。
+     */
+    private suspend fun scanTrash(
+        dirPath: String,
+        entries: List<DavEntry>,
+        depth: Int,
+        cutoff: Long,
+        out: MutableList<String>,
+        left: IntArray,
+    ): Boolean {
+        if (depth > MAX_TRASH_DEPTH) return true
+        var intact = true
+        for (e in entries) {
+            if (samePath(e.path, dirPath)) continue
+            val archivedAt = archivedAtOf(e.name)
+            if (archivedAt != null) {
+                if (archivedAt <= cutoff && out.size < MAX_TRASH_SWEEP) out += e.path
+                continue
+            }
+            if (!e.isCollection) continue
+            if (left[0] <= 0) return intact // 预算用完：剩下的留给下一轮，不算失败
+            left[0] -= 1
+            val kids = runCatching { request("PROPFIND", e.path, PROPFIND_DEPTH1, depth = "1") }
+                .getOrNull()?.takeIf { it.status.value == 207 }?.let { DavXml.parse(it.bodyAsText()) }
+            if (kids == null) {
+                intact = false
+                continue
+            }
+            if (!scanTrash(e.path, kids, depth + 1, cutoff, out, left)) intact = false
+        }
+        return intact
+    }
+
+    /**
+     * 归档名里的归档时刻（毫秒）；不是归档版本就返回 null。
+     *
+     * 只认"去掉结尾 `-<毫秒>` 之后还能被 [DavProtocol.parseVersionKey] 认出来"的名字——
+     * 这样既不会把槽位目录名当版本（否则一条 DELETE 就能删掉整个槽位的回收站），
+     * 也不会因为版本名里多了平台段（`a64-o34-ra-snes9x`）就认不出来。
+     */
+    private fun archivedAtOf(name: String): Long? {
+        val cut = name.lastIndexOf('-')
+        if (cut <= 0) return null
+        val at = name.substring(cut + 1).toLongOrNull() ?: return null
+        if (at <= 0L) return null
+        return if (DavProtocol.parseVersionKey(name.substring(0, cut)) != null) at else null
+    }
+
     // ------------------------------------------------------------ upload
 
     override suspend fun upload(slot: SaveSlot, data: ResourceRef): Result<String> = runCatching {
@@ -633,5 +738,22 @@ class WebDavBackend(
 
         /** 单次 `list()` 最多回收几个：一轮同步要列几十个槽位，别让回收把同步拖长。 */
         const val MAX_TMP_SWEEP = 5
+
+        /**
+         * 回收站的保留期（v1.57）：归档后 90 天。
+         *
+         * 这是对用户承诺过的数字（"服务端 90 天可回滚"），所以常量必须与文案一致；
+         * 判据用的是归档时刻（名字里的毫秒），不是文件 mtime——原因见 [sweepTrash]。
+         */
+        const val TRASH_TTL_MS = 90L * 24 * 60 * 60 * 1000
+
+        /** 单次回收最多删几条：一次同步顺手做的家务，删 50 条已经够狠，别让用户等。 */
+        const val MAX_TRASH_SWEEP = 50
+
+        /** 回收站的目录层数上限：`_trash/<游戏>/<槽位路径…>`，正常 3–5 层。 */
+        const val MAX_TRASH_DEPTH = 6
+
+        /** 回收一次最多发几个 PROPFIND（一天才扫一次，给到 60 够大又不至于卡住慢速云盘）。 */
+        const val MAX_TRASH_PROPFIND = 60
     }
 }

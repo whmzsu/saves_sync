@@ -18,6 +18,15 @@ data class CloudConfig(
     /** 上次测试连接时数到的云端存档数；-1 = 未统计。 */
     val remoteCount: Int,
     val connectedAt: Long,
+    /**
+     * 上次成功清扫 `_trash/` 的时刻（v1.57）；0 = 从没扫过。
+     *
+     * 放在云配置里而不是另开一张表：它描述的是"这个云盘上的家务进度"，
+     * 断开/换服务器时跟着配置一起清掉才是对的——换了云端还沿用旧时间戳，
+     * 新云盘的回收站会白等一天。代价是配置页每保存一次都会归零、下一轮同步多扫一次，
+     * 这个方向的错法（多扫一次）可以接受，反方向（换服务器后 24 小时不扫）不行。
+     */
+    val trashSweptAt: Long = 0L,
 )
 
 /**
@@ -39,6 +48,7 @@ object CloudConfigCodec {
         "${PREFIX}cap.atomicWrite", "${PREFIX}cap.serverLock", "${PREFIX}cap.versionHistory",
         "${PREFIX}cap.serverMerge", "${PREFIX}cap.offlineQueue",
         "${PREFIX}conditionalWrite", "${PREFIX}remoteCount", "${PREFIX}connectedAt",
+        "${PREFIX}trashSweptAt",
     )
 
     fun toMap(c: CloudConfig): Map<String, String> = buildMap {
@@ -54,6 +64,7 @@ object CloudConfigCodec {
         put("${PREFIX}conditionalWrite", bool(c.conditionalWrite))
         put("${PREFIX}remoteCount", c.remoteCount.toString())
         put("${PREFIX}connectedAt", c.connectedAt.toString())
+        put("${PREFIX}trashSweptAt", c.trashSweptAt.toString())
     }
 
     fun fromMap(map: Map<String, String>): CloudConfig? {
@@ -74,6 +85,7 @@ object CloudConfigCodec {
             conditionalWrite = map["${PREFIX}conditionalWrite"]?.toBool() ?: false,
             remoteCount = map["${PREFIX}remoteCount"]?.toIntOrNull() ?: -1,
             connectedAt = map["${PREFIX}connectedAt"]?.toLongOrNull() ?: 0L,
+            trashSweptAt = map["${PREFIX}trashSweptAt"]?.toLongOrNull() ?: 0L,
         )
     }
 

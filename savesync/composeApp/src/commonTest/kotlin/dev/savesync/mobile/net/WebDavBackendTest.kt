@@ -373,6 +373,76 @@ class WebDavBackendTest {
         assertTrue(dav.files.keys.none { it.startsWith("$dir/v") })
     }
 
+    // ---------------------------------------------------------------- 回收站清扫（v1.57）
+
+    /** 归档满 90 天（2023 年归档）。 */
+    private val trashOld = "${DavProtocol.ROOT}/${DavProtocol.TRASH}/$gameId/$slotPath/" +
+        "v20261210T110301Z-abcdef12-9f8e7d6c.sav-1700000000000"
+
+    /** 一小时前刚归档：mtime 再老也不许动。 */
+    private val trashFresh = "${DavProtocol.ROOT}/${DavProtocol.TRASH}/$gameId/$slotPath/" +
+        "v20261211T090000Z-abcdef12-11223344.sav-${1_797_000_000_000L - 3_600_000L}"
+
+    @Test
+    fun `sweepTrash 删掉归档满 90 天的 保留刚归档的`() = runTest {
+        val dav = FakeDav()
+        dav.putFile(trashOld, "OLD".toByteArray())
+        dav.putFile(trashFresh, "NEW".toByteArray())
+
+        val removed = backend(dav).sweepTrash(1_797_000_000_000L)
+
+        assertEquals(1, removed)
+        assertFalse(dav.files.containsKey(trashOld), "90 天前归档的那一版该回收了")
+        assertTrue(dav.files.containsKey(trashFresh), "刚归档的必须能回滚")
+    }
+
+    @Test
+    fun `sweepTrash 按归档时刻判断 不看文件 mtime`() = runTest {
+        // MOVE 会保留原 mtime：一份 100 天前上传、今天才被版本保留挤进回收站的版本，
+        // mtime 就是 100 天前。按 mtime 删会当场删掉用户今天还能回滚的那一份。
+        val dav = FakeDav().apply { modified = "Mon, 01 Jan 2024 00:00:00 GMT" }
+        dav.putFile(trashFresh, "NEW".toByteArray())
+
+        assertEquals(0, backend(dav).sweepTrash(1_797_000_000_000L))
+        assertTrue(dav.files.containsKey(trashFresh), "判据必须是归档时刻，不是文件 mtime")
+    }
+
+    @Test
+    fun `sweepTrash 名字里读不出归档时刻就不猜`() = runTest {
+        val dav = FakeDav()
+        val handmade = "${DavProtocol.ROOT}/${DavProtocol.TRASH}/$gameId/$slotPath/hand-made.sav"
+        dav.putFile(handmade, "X".toByteArray())
+
+        assertEquals(0, backend(dav).sweepTrash(1_797_000_000_000L))
+        assertTrue(dav.files.containsKey(handmade), "认不出来的名字只能留着——删错就是删掉用户唯一的备份")
+    }
+
+    @Test
+    fun `sweepTrash 目录型归档整份删掉`() = runTest {
+        val dav = FakeDav()
+        val dir = "${DavProtocol.ROOT}/${DavProtocol.TRASH}/$gameId/$slotPath/" +
+            "v20261210T110301Z-abcdef12-9f8e7d6c-1700000000000"
+        dav.putFile("$dir/DATA.BIN", "AAA".toByteArray())
+        dav.putFile("$dir/ICON0.PNG", "BBB".toByteArray())
+
+        assertEquals(1, backend(dav).sweepTrash(1_797_000_000_000L))
+        assertTrue(dav.files.keys.none { it.startsWith("$dir/") }, "目录型版本是一整份存档，要连内容一起删")
+    }
+
+    @Test
+    fun `sweepTrash 没有回收站时返回 0`() = runTest {
+        assertEquals(0, backend(FakeDav()).sweepTrash(1_797_000_000_000L))
+    }
+
+    @Test
+    fun `sweepTrash 时钟没接就不扫`() = runTest {
+        val dav = FakeDav()
+        dav.putFile(trashOld, "OLD".toByteArray())
+
+        assertTrue(backend(dav).sweepTrash(0L) == null, "时钟为 0 时整段跳过（自测/调试装配）")
+        assertTrue(dav.files.containsKey(trashOld))
+    }
+
     // ---------------------------------------------------------------- probe
 
     @Test

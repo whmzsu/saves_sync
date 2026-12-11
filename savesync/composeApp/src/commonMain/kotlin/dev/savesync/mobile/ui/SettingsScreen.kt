@@ -707,7 +707,7 @@ private fun BackupRowItem(row: BackupRow, onOpen: (BackupRow) -> Unit) {
  * 与「备份」分开一张卡：那张说的是本机磁盘，这张说的是云端体积。
  * 特别要写清两件事，否则用户会以为它是实时生效的：
  * ① 清理发生在**下一次上传之后**，不是改完立刻删；
- * ② 归档是服务端的回收站，不是立刻消失。
+ * ② 归档是服务端的回收站，**90 天后才真删**（v1.57 起回收站真的会清，以前只进不出）。
  */
 @Composable
 private fun CloudVersionSection(current: Int, onPick: (Int) -> Unit) {
@@ -729,7 +729,8 @@ private fun CloudVersionSection(current: Int, onPick: (Int) -> Unit) {
         Text(
             // 三条实话：生效时机、异平台保险、删去哪
             "改小要等下一次真的上传这个存档时才会清；每个不同架构/系统的最近一版总会留着，" +
-                "换设备恢复不会因为它“最旧”就没了。清掉的版本进服务端的回收站，不是立刻消失。",
+                "换设备恢复不会因为它“最旧”就没了。清掉的版本进服务端的回收站，" +
+                "90 天内可以在云盘网页端取回，之后才会真正删除。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

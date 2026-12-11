@@ -46,6 +46,13 @@ class SyncCoordinator(
      * 因为总数会偏小——偏小的数字比"上次测到"更糟，它看起来像现在时。
      */
     private val remoteCounts: RemoteCounts? = null,
+    /**
+     * 云端回收站清扫（v1.57）。默认 null = 不清扫。
+     *
+     * 以前 `_trash/` 只进不出，「90 天可回滚」是句空话：超出版本数的旧版只是换了个目录
+     * 蹲着，云端空间一点没省。这里一天扫一次，删掉归档满 90 天的条目。
+     */
+    private val trashSweeper: TrashSweeper? = null,
 ) {
 
     data class RunResult(
@@ -320,6 +327,9 @@ class SyncCoordinator(
         // 云端存档数回写（v1.56）。放在落状态**之后**：测到的就是"这一轮结束时的云端"，
         // 主页拿到的时间戳不会早于 lastSuccessAt，文案才敢用现在时。
         refreshRemoteCount(aggregate, fullCovered, remoteChecked, finishedAt)
+        // 回收站清扫（v1.57）。这是家务，不看本地扫得怎么样，只要这一轮真的连上过云端；
+        // 一天最多一次，失败不记时间、不影响结果页
+        sweepTrash(remoteChecked, finishedAt)
 
         val note = when {
             aggregate.blocked > 0 -> aggregate.blockedReason
@@ -374,9 +384,29 @@ class SyncCoordinator(
         }
     }
 
+    /**
+     * 回收站清扫（v1.57）。
+     *
+     * 与云端计数不同，这里**不要求全量**：`_trash/` 跟本地扫到几个根无关，
+     * 只要这一轮真的和云端通过话（`remoteChecked`）就够了。
+     *
+     * 失败一律吞掉：清扫删的是用户可能想回滚的旧版，它出问题最多是空间没省下来，
+     * 绝不能因此把一轮上传下载都成功的同步标成失败。
+     */
+    private suspend fun sweepTrash(remoteChecked: Boolean, at: Long) {
+        val sweeper = trashSweeper ?: return
+        if (!remoteChecked) return
+        val last = runCatching { sweeper.lastSweptAt() }.getOrDefault(0L)
+        if (!TrashSweepPolicy.shouldSweep(last, at)) return
+        // 回收站可能很深（游戏 → 槽位 → 归档版本），比计数更容易超时：
+        // 超时就放弃，不写时间戳，下一轮再来
+        withTimeoutOrNull(TRASH_SWEEP_TIMEOUT_MS) {
+            runCatching { sweeper.sweep(at) }
+        }
+    }
+
     private companion object {
         const val SYNC_ALL = "*"
-
         /**
          * 云端存档数计时的上限（v1.56）。
          *
@@ -384,5 +414,11 @@ class SyncCoordinator(
          * 超过就放弃：这个数下一轮还能再数，而用户的"同步中"不能无限转。
          */
         const val REMOTE_COUNT_TIMEOUT_MS = 20_000L
+
+        /**
+         * 回收站清扫的时限（v1.57）：按层级发若干 PROPFIND，再删最多 50 条。
+         * 局域网上一两秒就完了；给到 30 秒是给慢速云盘，超时只是"这次没扫成"。
+         */
+        const val TRASH_SWEEP_TIMEOUT_MS = 30_000L
     }
 }

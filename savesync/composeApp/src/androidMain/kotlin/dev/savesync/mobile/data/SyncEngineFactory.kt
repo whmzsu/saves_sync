@@ -142,6 +142,8 @@ class SyncEngineFactory(
             rootHealth = rootHealth,
             // 云端存档数回写（v1.56）：整树计数 + 写回 app_setting，两件都是平台侧的事
             remoteCounts = AndroidRemoteCounts(b, SqlDelightCloudConfigStore(db.appSettingQueries)),
+            // 回收站清扫（v1.57）：`_trash/` 里归档满 90 天的条目，一天最多扫一次
+            trashSweeper = AndroidTrashSweeper(b, SqlDelightCloudConfigStore(db.appSettingQueries)),
         )
     }
 

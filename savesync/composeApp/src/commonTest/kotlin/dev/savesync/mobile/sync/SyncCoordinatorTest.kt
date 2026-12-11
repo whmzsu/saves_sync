@@ -53,6 +53,20 @@ class SyncCoordinatorTest {
         }
     }
 
+    /** 回收站清扫端口：只记"扫了几次、记下的时刻"，好验证一天只扫一次。 */
+    private class FakeSweeper(var at: Long = 0L, var ok: Boolean = true) : TrashSweeper {
+        var calls = 0
+        var writtenAt = 0L
+        override suspend fun lastSweptAt(): Long = at
+        override suspend fun sweep(now: Long): Boolean {
+            calls++
+            if (!ok) return false
+            writtenAt = now
+            at = now
+            return true
+        }
+    }
+
     private class FakeState : SyncStateStore {
         val rows = mutableMapOf<String, SyncStateSnapshot>()
         val skipped = mutableListOf<Long>()
@@ -113,6 +127,8 @@ class SyncCoordinatorTest {
         val reconcileResult: ReconcileResult = ReconcileResult(uploaded = 1),
         /** 上次测量云端份数的时刻（v1.56）；0 = 从没量过。 */
         val measuredAt: Long = 0L,
+        /** 回收站清扫端口（v1.57）；null = 这套夹具不管它。 */
+        val sweeper: FakeSweeper? = null,
     ) {
         val clock = FakeClock(now)
         val state = FakeState()
@@ -191,6 +207,7 @@ class SyncCoordinatorTest {
             configProvider = { config },
             rootHealth = rootHealth,
             remoteCounts = counts,
+            trashSweeper = sweeper,
         )
 
         init {
@@ -501,6 +518,41 @@ class SyncCoordinatorTest {
         f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
 
         assertEquals(1, f.counts.refreshCalls, "另一台设备传过档本机看不见，只能定期重数")
+    }
+
+    // ---------------------------------------------------------------- 回收站清扫（v1.57）
+
+    @Test
+    fun `全量同步后清一次回收站 并记下时刻`() = runBlocking {
+        val sweeper = FakeSweeper()
+        val f = Fixture(changed = true, sweeper = sweeper)
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(1, sweeper.calls)
+        assertEquals(fNow(), sweeper.writtenAt, "记的必须是这一轮结束的时刻，不是开始时刻")
+    }
+
+    @Test
+    fun `一天之内不重复扫回收站`() = runBlocking {
+        val sweeper = FakeSweeper(at = fNow() - 60 * 60_000L)
+        val f = Fixture(changed = true, sweeper = sweeper)
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(0, sweeper.calls, "一小时前刚扫过，没必要每轮同步都按层级 PROPFIND 一遍")
+    }
+
+    @Test
+    fun `清扫失败不影响同步结果`() = runBlocking {
+        val sweeper = FakeSweeper(ok = false)
+        val f = Fixture(changed = true, sweeper = sweeper)
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(1, sweeper.calls)
+        assertTrue(r.remoteChecked)
+        assertTrue(
+            f.state.rows["*"]!!.lastSuccessAt != null,
+            "家务（回收站）失败不能把一轮上传下载都成功的同步标成失败",
+        )
     }
 }
 

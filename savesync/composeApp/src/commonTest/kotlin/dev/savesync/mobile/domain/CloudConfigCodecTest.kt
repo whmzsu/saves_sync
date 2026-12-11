@@ -22,6 +22,7 @@ class CloudConfigCodecTest {
         conditionalWrite = true,
         remoteCount = 37,
         connectedAt = 1_797_000_000_000L,
+        trashSweptAt = 1_797_000_123_456L,
     )
 
     @Test
@@ -59,7 +60,15 @@ class CloudConfigCodecTest {
     fun `编码结果不含密码 也不含明文凭据`() {
         val map = CloudConfigCodec.toMap(config)
         assertTrue(map.values.none { it.contains("password", ignoreCase = true) })
-        assertEquals(12, map.size)
+        assertEquals(13, map.size)
+    }
+
+    @Test
+    fun `缺清扫时间时回落为 0 而不是拖垮配置`() {
+        // 老版本装过 App 的用户，库里没有这个键：必须当成"从没扫过"，而不是解析失败丢掉整份配置
+        val map = CloudConfigCodec.toMap(config).toMutableMap()
+        map.remove("cloud.trashSweptAt")
+        assertEquals(0L, CloudConfigCodec.fromMap(map)!!.trashSweptAt)
     }
 
     @Test
