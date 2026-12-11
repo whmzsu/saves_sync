@@ -48,7 +48,9 @@ class CloudConfigControllerTest {
         c.selectPreset("jianguoyun")
         assertEquals("https://dav.jianguoyun.com/dav/", c.state.value.url)
         c.selectPreset("other")
-        assertEquals("", c.state.value.url)
+        // WebDAV 也给骨架：改占位符比从零打一条 URL 强，未替换的 <地址> 会让测试连接失败，
+        // 不会变成一条被悄悄保存的假配置
+        assertEquals("https://<地址>/", c.state.value.url)
     }
 
     @Test

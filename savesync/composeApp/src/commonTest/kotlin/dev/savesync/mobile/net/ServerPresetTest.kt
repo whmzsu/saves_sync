@@ -24,7 +24,8 @@ class ServerPresetTest {
         assertEquals("https://<地址>:5006/", ServerPresets.synology.urlTemplate)
         assertEquals("https://dav.jianguoyun.com/dav/", ServerPresets.jianguoyun.urlTemplate)
         assertEquals("http://<地址>:5244/dav/", ServerPresets.alist.urlTemplate)
-        assertEquals("", ServerPresets.other.urlTemplate)
+        // 通用 WebDAV：只预填到 host，路径留给用户（各家不同，猜错就是必然 404）
+        assertEquals("https://<地址>/", ServerPresets.other.urlTemplate)
     }
 
     @Test
@@ -44,6 +45,14 @@ class ServerPresetTest {
         )
         assertEquals("https://cloud.example.com/remote.php/dav/files/alice/", filled)
         assertTrue('<' !in filled && '>' !in filled)
+    }
+
+    @Test
+    fun `通用 WebDAV 填完主机就是可用地址`() {
+        val filled = ServerPresets.fill(ServerPresets.other.urlTemplate, mapOf("地址" to "nas.example.com:dav"))
+        // 占位符替换不能把用户填的路径吞掉，也不能留下尖括号
+        assertEquals("https://nas.example.com:dav/", filled)
+        assertTrue('<' !in filled)
     }
 
     @Test

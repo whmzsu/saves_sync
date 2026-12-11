@@ -52,7 +52,9 @@ class CloudConfigController(
 
     fun selectPreset(id: String) {
         val preset = ServerPresets.byId(id)
-        // 选中即预填模板；"其他"模板为空 → 清空地址让用户自己填
+        // 选中即预填模板：连"WebDAV（自己填地址）"也给一个 https://<地址>/ 的骨架，
+        // 让用户改占位符而不是从零打一整条 URL（未替换的 <地址> 会导致测试连接失败，
+        // 所以预填不会变成一条被悄悄保存的假配置）
         state.value = state.value.copy(presetId = id, url = preset.urlTemplate, report = null, message = "")
     }
 
