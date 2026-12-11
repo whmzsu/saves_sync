@@ -69,9 +69,10 @@ android {
         targetSdk = 29
         // 版本号（v1.50 起跟上功能节奏）：0.1.x 是 M0–M9 自用阶段，
         // 0.2.0 = 云端版本保留 + 坏版本隔离这一批；0.3.0 = 模拟器整链验收修的那批
-        // （Android 10 及以下启动即崩、恢复时 OOM、地址/文案几处），versionCode 每次发版必须 +1
-        versionCode = 3
-        versionName = "0.3.0"
+        // （Android 10 及以下启动即崩、恢复时 OOM、地址/文案几处）；0.3.1 = 扫描页"没找到目录"
+        // 说清找过哪儿（只改文案 + 一个可选 SPI，不动数据），versionCode 每次发版必须 +1
+        versionCode = 4
+        versionName = "0.3.1"
     }
 
     signingConfigs {

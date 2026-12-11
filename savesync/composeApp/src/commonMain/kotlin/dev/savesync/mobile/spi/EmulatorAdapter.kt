@@ -43,6 +43,23 @@ interface EmulatorAdapter {
     /** L3：定位该实例的存档根目录，返回候选绑定（可能多个，**不猜**）。 */
     suspend fun locate(instance: EmulatorInstance): List<RootBinding>
 
+    /**
+     * 可选（v1.52）：[locate] 会去探查的位置——仅供"一个都没找到"时告诉用户找过哪儿。
+     *
+     * 为什么必须有：换机用户第一次打开扫描页，看到的是"没有找到存档目录"。
+     * 而他刚在模拟器里存过档——分不清是"我还没存过"还是"存到别处去了"（SD 卡、
+     * 改过 `savefile_directory`、双开空间）。不给位置清单，这句话对他没有信息量。
+     *
+     * **只报位置，不建目录**：创建目录是模拟器自己的事，替用户 `mkdirs` 出来的空目录
+     * 一旦被绑上，下一轮巡检会把它读成"存档全没了"（M0 那个毁档形态）。
+     *
+     * 实现必须与 [locate] 共用同一批常量（同一份 hint 列表 / 同一份配置解析），
+     * 否则会变成第二份真相：界面说"找过 A"，实际找的是 B。
+     *
+     * 默认空表 = 不报。自定义目录本来就由用户指定，没有"预期位置"可讲。
+     */
+    suspend fun candidatePaths(instance: EmulatorInstance): List<String> = emptyList()
+
     /** 该 root 下有哪些同步单元。 */
     suspend fun identify(binding: RootBinding): List<SaveSlot>
 

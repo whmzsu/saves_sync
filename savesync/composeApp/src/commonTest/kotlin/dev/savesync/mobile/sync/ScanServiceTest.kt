@@ -124,6 +124,38 @@ class ScanServiceTest {
     }
 
     @Test
+    fun `一个根都没找到时带出找过的位置`() = runBlocking<Unit> {
+        // 换机用户第一次进扫描页就是这个状态：模拟器装了，但一次都没存过档
+        val fs = fsWith()
+        val adapter = FakeScanAdapter(id = "ppsspp", roots = emptyList(), hints = listOf(root, rootB))
+        val (svc, _, _) = service(fs, adapter)
+
+        val e = svc.scan().emulators.single()
+
+        assertTrue(e.roots.isEmpty())
+        assertEquals(listOf(root, rootB), e.candidatePaths, "界面靠它说清'我找过哪儿'")
+        assertTrue(fs.files.keys.none { it.startsWith(root) }, "只报位置，绝不顺手把目录建出来")
+    }
+
+    @Test
+    fun `已经找到根就不列找过的位置`() = runBlocking<Unit> {
+        // 探到根时界面逐条展示路径与证据，再补一串"我也找过这些"只是噪音
+        val fs = fsWith("$root/SAVEDATA/ULJM05440")
+        val adapter = FakeScanAdapter(
+            id = "ppsspp",
+            roots = listOf(binding("ppsspp", path = root, capability = RootCapability.UNKNOWN)),
+            slots = listOf(slot("$root/SAVEDATA/ULJM05440", "psp:ULJM05440")),
+            hints = listOf(root, rootB),
+        )
+        val (svc, _, _) = service(fs, adapter)
+
+        val e = svc.scan().emulators.single()
+
+        assertEquals(1, e.roots.size)
+        assertTrue(e.candidatePaths.isEmpty())
+    }
+
+    @Test
     fun `单模拟器单根有存档才自动确认`() = runBlocking<Unit> {
         val fs = fsWith("$root/SAVEDATA/ULJM05440")
         val withSave = FakeScanAdapter(
@@ -742,6 +774,8 @@ private class FakeScanAdapter(
     override val id: String,
     private val roots: List<RootBinding>,
     private val slots: List<SaveSlot> = emptyList(),
+    /** 一个根都没找到时 `candidatePaths` 报出来的位置（v1.52）。 */
+    private val hints: List<String> = emptyList(),
 ) : EmulatorAdapter {
 
     override val packageNames = listOf("fake.$id")
@@ -751,6 +785,8 @@ private class FakeScanAdapter(
     )
 
     override suspend fun locate(instance: EmulatorInstance): List<RootBinding> = roots
+
+    override suspend fun candidatePaths(instance: EmulatorInstance): List<String> = hints
 
     override suspend fun identify(binding: RootBinding): List<SaveSlot> =
         if (binding.capability != RootCapability.READ_WRITE) emptyList() else slots

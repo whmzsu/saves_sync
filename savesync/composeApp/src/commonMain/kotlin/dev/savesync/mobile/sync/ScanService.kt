@@ -73,6 +73,13 @@ data class EmulatorScan(
     val packageName: String?,
     val versionName: String?,
     val roots: List<RootCandidate>,
+    /**
+     * 适配器 `locate` 会去探查的位置（v1.52）。
+     *
+     * 只在一个候选都没有时给界面用：把"没有找到存档目录"换成"我找过这些位置"，
+     * 用户才能分辨"还没存过档"与"存到别处去了"。**只是位置，绝不据此建目录。**
+     */
+    val candidatePaths: List<String> = emptyList(),
     /** `discover` / `locate` 抛异常时的原因；此时 [roots] 通常为空。 */
     val error: String? = null,
 ) {
@@ -175,7 +182,14 @@ class ScanService(
             val instances = try {
                 adapter.discover()
             } catch (t: Throwable) {
-                out += EmulatorScan(adapter.id, adapter.id, null, null, emptyList(), t.message ?: "发现失败")
+                out += EmulatorScan(
+                    adapterId = adapter.id,
+                    displayName = adapter.id,
+                    packageName = null,
+                    versionName = null,
+                    roots = emptyList(),
+                    error = t.message ?: "发现失败",
+                )
                 continue
             }
             for (instance in instances) {
@@ -192,6 +206,17 @@ class ScanService(
                     packageName = instance.packageName,
                     versionName = instance.versionName,
                     roots = candidates,
+                    // 只有"一个都没找到"才需要这份清单：探到根的时候界面会逐条展示路径与证据，
+                    // 再多列一串"我也找过这些"只是噪音。求值也限定在这个条件下（会读 cfg 文件）。
+                    candidatePaths = if (candidates.isEmpty()) {
+                        try {
+                            adapter.candidatePaths(instance).distinct()
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    },
                 )
             }
         }

@@ -197,6 +197,34 @@ class RetroArchAdapterTest {
     }
 
     @Test
+    fun `一个根都没找到时报出两个根的默认位置`() = runBlocking<Unit> {
+        // 新机：RetroArch 装了但从没启动过，saves/ 与 states/ 都还不存在
+        val fs = MemoryFs()
+        val a = adapter(fs)
+        val instance = a.discover().single()
+
+        assertTrue(a.locate(instance).isEmpty())
+        assertEquals(listOf(saves, states), a.candidatePaths(instance))
+        assertTrue(fs.files.keys.none { it.startsWith("$home/RetroArch") }, "只报位置，不建目录")
+    }
+
+    @Test
+    fun `配置里写死的路径排在 hint 前面`() = runBlocking<Unit> {
+        // 存档被指到别处（SD 卡 / 自定目录）正是"我存过档却找不到"的主因
+        val custom = "$home/MySaves"
+        val fs = MemoryFs().writeText(
+            "$home/Android/data/$pkg/files/retroarch.cfg",
+            """savefile_directory = "$custom"""" + "\n",
+        )
+        val a = adapter(fs)
+
+        val paths = a.candidatePaths(a.discover().single())
+
+        assertEquals(custom, paths.first(), "配置里写的才是它真正会写的位置")
+        assertEquals(listOf(custom, saves, states), paths)
+    }
+
+    @Test
     fun `配置里的 savestate_directory 生效`() = runBlocking<Unit> {
         val custom = "$home/MyStates"
         val fs = MemoryFs()

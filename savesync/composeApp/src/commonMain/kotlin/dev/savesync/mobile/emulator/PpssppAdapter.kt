@@ -97,6 +97,18 @@ class PpssppAdapter(
         return rootSpec.hintDirs.mapNotNull { skeletonBinding(it) }
     }
 
+    /**
+     * 一个根都没找到时告诉用户"我找过哪儿"（v1.52）。
+     *
+     * 与 [locate] 同源：配置里读到的记忆棒路径在前，hintDirs 在后，同一份常量，
+     * 不另编一套——否则界面会说自己找了 A、实际找的是 B。
+     * 注意这里**只读不写**（`fs.kind` / 读 `memstick_dir.txt`，绝不 `mkdirs`）：空目录是模拟器自己该建的。
+     */
+    override suspend fun candidatePaths(instance: EmulatorInstance): List<String> {
+        val fromCfg = instance.packageName?.let { readMemstickDir(it) }?.path
+        return (listOfNotNull(fromCfg) + rootSpec.hintDirs.map { fs.canonical(it) }).distinct()
+    }
+
     override suspend fun detectedRoot(instance: EmulatorInstance, rootKey: String): RootBinding? {
         if (rootKey != ROOT_KEY) return null
         val pkg = instance.packageName ?: return null

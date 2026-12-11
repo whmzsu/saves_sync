@@ -109,6 +109,25 @@ class RetroArchAdapter(
         }
     }
 
+    /**
+     * 一个根都没找到时告诉用户"我找过哪儿"（v1.52）。
+     *
+     * 与 [locate] 同源：每个根先报配置里写的路径（`savefile_directory` / `savestate_directory`），
+     * 再报 hint 目录。判据与 [bindingFromCfg] 保持一致——`default` / `:` / 相对路径都不算"位置"，
+     * 那是 RA 自己在用它内置默认值，写出来只会误导。
+     *
+     * 只读不建：这些目录该由 RA 第一次存档时自己建出来。
+     */
+    override suspend fun candidatePaths(instance: EmulatorInstance): List<String> {
+        val cfgText = instance.packageName?.let { fs.readText(cfgPath(it), MAX_CFG_BYTES) }
+        return plans.flatMap { plan ->
+            val fromCfg = cfgText?.let { keyValue(it, plan.cfgKey) }
+                ?.takeIf { it.startsWith("/") }
+                ?.let { fs.canonical(it) }
+            listOfNotNull(fromCfg) + plan.spec.hintDirs.map { fs.canonical(it) }
+        }.distinct()
+    }
+
     override suspend fun detectedRoot(instance: EmulatorInstance, rootKey: String): RootBinding? {
         val plan = plans.firstOrNull { it.spec.key == rootKey } ?: return null
         val pkg = instance.packageName ?: return null

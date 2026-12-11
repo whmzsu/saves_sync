@@ -284,12 +284,7 @@ private fun EmulatorCard(
             }
 
             if (e.roots.isEmpty() && e.error == null) {
-                Text(
-                    "没有找到存档目录。先在模拟器里存一次档，或手动指定目录。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+                NoRootsHint(e)
             }
 
             e.roots.forEach { c ->
@@ -304,6 +299,59 @@ private fun EmulatorCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * 一个根都没找到时的说明（v1.52）。
+ *
+ * 换机用户第一次打开扫描页就是这一屏，而他**刚在模拟器里存过档**。原来只有一句
+ * "先在模拟器里存一次档，或手动指定目录"，两个问题：
+ *
+ * 1. 不说找过哪儿，用户分不清"还没存过"和"存到别处去了"（SD 卡 / 改过 path / 双开空间）。
+ *    所以把适配器实际探查过的位置原样列出来——这是他自己核对得动的唯一依据。
+ * 2. "或手动指定目录"在那张卡上**没有任何按钮**（v1.35 起添加弹窗固定为"整目录"模式），
+ *    等于许诺了一个当场做不到的动作。改成指路到真能用的「添加自定义」。
+ *
+ * 顺带说清"目录由模拟器自己建"：我们**不替用户 mkdirs**——替用户建出来的空目录一旦绑上，
+ * 下一轮巡检会读成"存档全没了"（M0 那个毁档形态）。
+ */
+@Composable
+private fun NoRootsHint(e: EmulatorScan) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text("还没有存档目录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "先启动 ${e.displayName} 玩一下、在游戏内存档；目录由它自己建出来，然后点下面的「重新扫描」。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            // 真机实测（AVD API 29）：PPSSPP 第一次启动会弹存储权限，拒绝就一个目录都建不出来，
+            // 而用户此时看到的正是"还没有存档目录"——不说这一句，他会以为是我们扫错了
+            "首次启动如果问存储权限，要允许，否则它写不出存档。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (e.candidatePaths.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "找过这些位置：",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            e.candidatePaths.forEach {
+                // 绝对路径全文，不缩写：SD 卡 / 双开空间下短路径会指向不同的目录却同名（v1.38）
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "存档在 SD 卡或改过路径？回主页用「添加自定义」把那个目录整个接进来。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

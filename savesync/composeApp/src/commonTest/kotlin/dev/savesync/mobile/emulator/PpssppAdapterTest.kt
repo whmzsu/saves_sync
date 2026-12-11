@@ -63,6 +63,34 @@ class PpssppAdapterTest {
     }
 
     @Test
+    fun `一个根都没找到时报出找过的位置且不建目录`() = runBlocking<Unit> {
+        // 换机用户第一次打开扫描页：PPSSPP 装了但一次都没启动过，一个目录都没有
+        val fs = MemoryFs()
+        val a = adapter(fs)
+        val instance = a.discover().single()
+
+        assertTrue(a.locate(instance).isEmpty(), "没有骨架就认不出根")
+        val paths = a.candidatePaths(instance)
+
+        // 顺序即扫描顺序：`ppsspp/PSP` 是 Android 10+ 的实际落点，排第一（v1.47）
+        assertEquals("$home/ppsspp/PSP", paths.first())
+        assertEquals(4, paths.size)
+        assertTrue(fs.files.keys.none { it.startsWith("$home/") }, "只报位置，不替模拟器建目录")
+    }
+
+    @Test
+    fun `配置里有记忆棒路径时 报的第一条是它`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .writeText("/data/data/$pkg/files/memstick_dir.txt", "/storage/emulated/0/Download/PSP\n")
+
+        val a = adapter(fs)
+        val paths = a.candidatePaths(a.discover().single())
+
+        assertEquals("$home/Download/PSP", paths.first(), "配置里写的路径最可信，先报它")
+        assertEquals(paths.size, paths.distinct().size, "配置路径与 hint 重合时不该重复列")
+    }
+
+    @Test
     fun `多个 hint 命中时全部返回 交给用户选`() = runBlocking<Unit> {
         val fs = MemoryFs()
             .mkdir("$psP/SAVEDATA").mkdir("$psP/PPSSPP_STATE")
