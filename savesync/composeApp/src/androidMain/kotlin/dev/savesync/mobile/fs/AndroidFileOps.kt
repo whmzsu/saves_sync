@@ -1,6 +1,7 @@
 package dev.savesync.mobile.fs
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
@@ -71,6 +72,32 @@ class AndroidFileOps : FileOps {
         false
     }
 
+    /** 流式复制：一次只在内存里放一块缓冲区，与文件大小无关。 */
+    override fun copyFile(from: String, to: String): Boolean {
+        val src = File(from)
+        if (!src.isFile) return false
+        var ok = false
+        try {
+            FileInputStream(src).use { input ->
+                FileOutputStream(File(to)).use { out ->
+                    val buf = ByteArray(FileOps.CHUNK)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n > 0) out.write(buf, 0, n)
+                    }
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            ok = true
+        } catch (_: Throwable) {
+            ok = false
+        }
+        if (!ok) delete(to)
+        return ok
+    }
+
     override fun list(path: String): List<FsEntry>? {
         val f = File(path)
         val children = try {
@@ -87,5 +114,96 @@ class AndroidFileOps : FileOps {
                 lastModified = it.lastModified(),
             )
         }
+    }
+
+    // ── 流式（v1.53）──────────────────────────────────────────────────────────
+
+    override suspend fun streamRead(
+        path: String,
+        chunkSize: Int,
+        onChunk: suspend (ByteArray, Int) -> Unit,
+    ): Boolean {
+        val input = try {
+            FileInputStream(File(path))
+        } catch (_: Throwable) {
+            return false
+        }
+        try {
+            // 缓冲区复用：整目录校验时它会被几百个文件共用，每文件新申请一次等于把
+            // "省下来的峰值"又还回去一部分
+            val buf = ByteArray(chunkSize)
+            while (true) {
+                val n = try {
+                    input.read(buf)
+                } catch (_: Throwable) {
+                    return false
+                }
+                if (n < 0) return true
+                if (n > 0) onChunk(buf, n) // 不 catch：上游（网络）的失败必须原样抛
+            }
+        } finally {
+            try {
+                input.close()
+            } catch (_: Throwable) {
+                // 关闭失败不影响已经读到的内容
+            }
+        }
+    }
+
+    override suspend fun streamWrite(path: String, onWrite: suspend (ChunkSink) -> Unit) {
+        val out = try {
+            FileOutputStream(File(path))
+        } catch (e: Throwable) {
+            throw IllegalStateException("写入失败：$path", e)
+        }
+        var done = false
+        try {
+            onWrite(object : ChunkSink {
+                override suspend fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    // 这里写失败就是磁盘的事（满 / 只读 / 路径没了），抛出去由上层归类
+                    out.write(bytes, offset, length)
+                }
+            })
+            out.flush()
+            // 与 writeBytes 一样强制落盘：恢复流程紧接着就要读回本地做二次校验，
+            // 只留在页缓存里的话，"读回来的"其实还是内存里那份，校验就失去了意义
+            out.fd.sync()
+            done = true
+        } finally {
+            try {
+                out.close()
+            } catch (_: Throwable) {
+                // 已经 sync 过，close 失败不影响数据的完整性
+            }
+            if (!done) delete(path)
+        }
+    }
+
+    /**
+     * 同目录下优先用 `renameTo`：原子，不会出现"目标存在但只有半截"。
+     * 跨文件系统（极少数，例如临时目录被放到另一个挂载点）时退回复制 + 删除；
+     * 源不是文件（例如目录）时直接失败——目录移动不是本方法要做的事。
+     */
+    override fun move(from: String, to: String): Boolean = try {
+        val src = File(from)
+        val dst = File(to)
+        if (!src.isFile) {
+            false
+        } else {
+            val parent = dst.parentFile
+            if (parent != null && !parent.isDirectory && !mkdirs(to.substringBeforeLast('/'))) {
+                false
+            } else {
+                if (dst.exists()) dst.delete()
+                if (src.renameTo(dst)) {
+                    true
+                } else {
+                    val bytes = src.readBytes()
+                    if (writeBytes(to, bytes)) src.delete() else false
+                }
+            }
+        }
+    } catch (_: Throwable) {
+        false
     }
 }

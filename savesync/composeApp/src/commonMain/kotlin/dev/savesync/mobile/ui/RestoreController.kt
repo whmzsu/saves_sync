@@ -152,7 +152,10 @@ class RestoreController(
             message = when {
                 outcome.downloaded == 0 && outcome.failed == 0 -> "没有恢复到任何存档"
                 outcome.clean -> "已恢复 ${outcome.downloaded} 个存档"
-                else -> "恢复了 ${outcome.downloaded} 个，${outcome.failed} 个失败"
+                // 说得出"为什么失败"：只报个数字，用户既没法判断要不要重试，也没法自己处理。
+                // 多条时只点第一条，剩下的在结果页里列全（PullOutcome.errors 本来就逐条保留）
+                else -> "恢复了 ${outcome.downloaded} 个，${outcome.failed} 个失败：" +
+                    (outcome.errors.firstOrNull() ?: "原因未记录")
             },
         )
         // 列表跟着事实走：不重扫的话，恢复完这一行还写着"本地没有"——

@@ -89,7 +89,7 @@ object SaveBackup {
         val ok = when (fs.kind(source)) {
             EntryKind.FILE -> {
                 ensureDirs(fs, dest.substringBeforeLast('/'))
-                fs.readBytes(source)?.let { fs.writeBytes(dest, it) } ?: false
+                fs.copyFile(source, dest)
             }
             // 半份备份比没有备份更坏：它叫 `<名字>.bak-<戳>`，用户会当成"能退回的那一份"。
             // 拷贝中途失败就清掉残骸，让调用方按"没备份成"处理。
@@ -117,7 +117,7 @@ object SaveBackup {
         return when (fs.kind(backup)) {
             EntryKind.FILE -> {
                 ensureDirs(fs, dest.substringBeforeLast('/', ""))
-                fs.readBytes(backup)?.let { fs.writeBytes(dest, it) } ?: false
+                fs.copyFile(backup, dest)
             }
             EntryKind.DIRECTORY -> {
                 // 目标位置成了文件（槽位类型变过）：先删掉，否则目录建不出来
@@ -199,7 +199,7 @@ object SaveBackup {
         for (e in entries) {
             val dest = "$to/${e.name}"
             ok = if (e.isDirectory) copyTree(fs, e.path, dest)
-            else fs.readBytes(e.path)?.let { fs.writeBytes(dest, it) } ?: false
+            else fs.copyFile(e.path, dest)
             if (!ok) return false
         }
         return true
@@ -219,7 +219,7 @@ object SaveBackup {
                 mergeTree(fs, e.path, dest)
             } else {
                 when (fs.kind(dest)) {
-                    EntryKind.MISSING -> fs.readBytes(e.path)?.let { fs.writeBytes(dest, it) } ?: false
+                    EntryKind.MISSING -> fs.copyFile(e.path, dest)
                     // 目标已有同名：保留目标那份
                     else -> true
                 }

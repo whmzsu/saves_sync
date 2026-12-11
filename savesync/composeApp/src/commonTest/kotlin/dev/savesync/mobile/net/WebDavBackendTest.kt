@@ -19,6 +19,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.test.runTest
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -162,6 +163,23 @@ class WebDavBackendTest {
         assertTrue(dav.files.keys.none { it.endsWith(DavProtocol.VERSION_SUFFIX) }, "坏文件要删掉")
     }
 
+    @Test
+    fun `upload 大文件时 checksum 覆盖全部字节 不只看第一块`() = runTest {
+        // v1.53：上传改成"边读边发"，分块边界一旦处理错，checksum 只会算进第一块，
+        // 而服务端收到的字节数是对的——这种组合不会报错，只会让下一轮判成"云端有更新"，
+        // 所以必须同时断言"哈希是整个内容的"和"服务端收到的字节数一致"
+        val big = Random(99).nextBytes(FileOps.CHUNK * 2 + 333)
+        val dav = FakeDav()
+        val b = backend(dav, fsWith("/local/big", big))
+
+        val checksum = b.upload(slot(big), ResourceRef.FsPath("/local/big")).getOrThrow()
+
+        assertEquals(sha256(big), checksum)
+        val stored = dav.files.keys.single { it.endsWith(DavProtocol.VERSION_SUFFIX) }
+        assertTrue(stored.contains(checksum.take(8)), "版本名里要带完整内容的 8 位：$stored")
+        assertTrue(dav.files.getValue(stored).contentEquals(big))
+    }
+
     // ---------------------------------------------------------------- download
 
     @Test
@@ -195,6 +213,10 @@ class WebDavBackendTest {
         b.download(remote, ResourceRef.FsPath("/local/$slotPath")).getOrThrow()
 
         assertTrue(fs.files.getValue("/local/$slotPath").contentEquals(content))
+        // v1.53 先写 `<目标>.part-xxx` 再改名，成功路径上不能留下它
+        assertTrue(fs.files.keys.none { it.contains(".part-") }, "临时文件必须已经改名：${fs.files.keys}")
+        // 流式 GET 走的是 prepareRequest，它不会自动补基地址——用错就把请求发到 localhost:80
+        assertEquals(setOf("192.168.1.68"), dav.hosts.toSet(), "下载请求必须打到配置里的主机")
     }
 
     @Test
@@ -378,10 +400,14 @@ class WebDavBackendTest {
             while (cur.isNotEmpty() && dirs.add(cur)) cur = cur.substringBeforeLast('/', "")
         }
 
+        /** 每次请求实际解析到的 host：钉住"站内路径必须补上基地址"（v1.53 踩过 localhost:80）。 */
+        val hosts = mutableListOf<String>()
+
         fun engine() = MockEngine { req ->
             val rawPath = req.url.encodedPath
             val path = decode(rawPath)
             log += "${req.method.value} $path"
+            hosts += req.url.host
 
             when {
                 unauthorized -> respondError(HttpStatusCode.Unauthorized)

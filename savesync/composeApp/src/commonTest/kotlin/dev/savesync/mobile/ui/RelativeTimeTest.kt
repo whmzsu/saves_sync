@@ -127,6 +127,38 @@ class RelativeTimeTest {
     }
 
     @Test
+    fun `失败之后又有成功同步 就不再说云盘连不上`() {
+        // v1.53 真机撞到：400MB 上传超时失败过一次，之后单模拟器同步成功，
+        // 横幅却还写着"上次同步 刚刚 · 云盘连不上"——把"刚刚成功"和"连不上"拼在一句里
+        val s = RhythmText.of(
+            RhythmText.Input(
+                now = now, autoSyncEnabled = true, periodMinutes = 10,
+                lastFullSuccessAt = now - 3 * hour,
+                lastSingleName = "PPSSPP", lastSingleAt = now - min,
+                lastResult = "FAILED",
+                errorMessage = "Request timeout has expired [request_timeout=10000 ms]",
+                lastFailedAt = now - 40 * min,
+            )
+        )
+        assertTrue(!s.contains("云盘连不上"), s)
+        assertTrue(s.contains("PPSSPP 已同步"), s)
+    }
+
+    @Test
+    fun `失败比最近一次成功更新时仍然报连不上`() {
+        val s = RhythmText.of(
+            RhythmText.Input(
+                now = now, autoSyncEnabled = true, periodMinutes = 10,
+                lastFullSuccessAt = now - 3 * hour,
+                lastResult = "FAILED",
+                errorMessage = "GET /save-sync → HTTP 503",
+                lastFailedAt = now - 2 * min,
+            )
+        )
+        assertTrue(s.contains("云盘连不上"), s)
+    }
+
+    @Test
     fun `只跑过单模拟器且从没全量`() {
         val s = RhythmText.of(
             RhythmText.Input(

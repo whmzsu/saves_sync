@@ -106,10 +106,16 @@ class MemoryStateStore : SyncStateStore {
         rows["*"] = get("*").copy(lastRemoteCheckAt = at)
     }
     override suspend fun markSuccess(emulatorId: String, at: Long, attemptAt: Long) {
-        rows[emulatorId] = get(emulatorId).copy(lastSuccessAt = at, lastAttemptAt = attemptAt, lastResult = "OK")
+        // updatedAt 跟着写：真实现（SQL）每次变更都会写它，节奏带靠它判断"这次失败是否已被后来的成功推翻"
+        rows[emulatorId] = get(emulatorId).copy(
+            lastSuccessAt = at, lastAttemptAt = attemptAt, lastResult = "OK", updatedAt = at,
+        )
     }
     override suspend fun markFailure(emulatorId: String, attemptAt: Long, code: String, message: String, at: Long) {
-        rows[emulatorId] = get(emulatorId).copy(lastAttemptAt = attemptAt, lastResult = "FAILED", lastErrorCode = code)
+        rows[emulatorId] = get(emulatorId).copy(
+            lastAttemptAt = attemptAt, lastResult = "FAILED", lastErrorCode = code,
+            lastErrorMessage = message, updatedAt = at,
+        )
     }
     override suspend fun markSkipped(at: Long) {
         rows["*"] = get("*").copy(lastResult = "SKIPPED")

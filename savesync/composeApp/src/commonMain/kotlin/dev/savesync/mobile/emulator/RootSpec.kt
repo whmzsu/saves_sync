@@ -93,11 +93,13 @@ internal object AdapterIo {
         return out
     }
 
-    /** 单文件复制；父目录不存在时先建（只建一级，与 `FileOps.mkdirs` 的语义一致）。 */
+    /**
+     * 单文件复制；父目录不存在时先建（只建一级，与 `FileOps.mkdirs` 的语义一致）。
+     * v1.53 起走 [FileOps.copyFile]，由平台实现流式搬运——写回路径上不再整块读文件。
+     */
     fun copyFile(fs: FileOps, from: String, to: String): Boolean {
-        val bytes = fs.readBytes(from) ?: return false
         fs.mkdirs(to.substringBeforeLast('/', ""))
-        return fs.writeBytes(to, bytes)
+        return fs.copyFile(from, to)
     }
 
     /** 用户可见的短路径：去掉公共存储前缀，UI 的「唯一锚点」不许显示成 `emulated/0`（§3.5）。 */

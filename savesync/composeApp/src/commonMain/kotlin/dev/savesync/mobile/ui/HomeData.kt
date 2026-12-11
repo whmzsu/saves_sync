@@ -119,6 +119,8 @@ data class HomeData(
     val lastSingleAt: Long? = null,
     val lastResult: String = "NEVER",
     val lastErrorMessage: String? = null,
+    /** 上次全量失败的时刻（`sync_state['*'].updatedAt`）；只有 [lastResult] 为 FAILED 时有意义。 */
+    val lastFailedAt: Long? = null,
     val pendingTotal: Int = 0,
     val loading: Boolean = false,
     val error: String? = null,
@@ -161,6 +163,7 @@ data class HomeData(
             lastSingleAt = lastSingleAt,
             lastResult = lastResult,
             errorMessage = lastErrorMessage,
+            lastFailedAt = lastFailedAt,
         )
     )
 }
@@ -268,6 +271,8 @@ class HomeRepository(
             lastSingleAt = if (singleIsNewer) single?.second else null,
             lastResult = global.lastResult,
             lastErrorMessage = global.lastErrorMessage,
+            // 只有"当前状态是失败"时这个时刻才有意义（成功之后它就是旧账）
+            lastFailedAt = if (global.lastResult == "FAILED") global.updatedAt.takeIf { it > 0L } else null,
             pendingTotal = rows.sumOf { it.pendingCount },
         )
     }

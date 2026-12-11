@@ -334,7 +334,7 @@ class DavRemoteReconciler(
      * 再算一次只是把大文件读两遍。目录槽位相反：**没有任何一层**校验过聚合值，
      * 所以必须在这里补上，否则"少文件"会被当成一次成功的下载。
      */
-    private fun verifyDownloaded(slot: SaveSlot, tmp: String, remote: RemoteSlot) {
+    private suspend fun verifyDownloaded(slot: SaveSlot, tmp: String, remote: RemoteSlot) {
         if (slot.kind != SlotKind.DIRECTORY) return
         val actual = SlotHasher.directory(fs, tmp)
             ?: throw IllegalStateException("下载下来的目录读不出来：${slot.relativePath}")

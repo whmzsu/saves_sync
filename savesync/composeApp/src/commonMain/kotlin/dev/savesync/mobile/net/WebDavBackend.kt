@@ -13,16 +13,22 @@ import dev.savesync.mobile.spi.BackendCapabilities
 import dev.savesync.mobile.spi.RemoteEnumerator
 import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.spi.StorageBackend
-import dev.savesync.mobile.util.sha256Hex
+import dev.savesync.mobile.util.Sha256Digest
 import io.ktor.client.HttpClient
-import io.ktor.client.call.body
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
+import io.ktor.http.content.OutgoingContent
 import io.ktor.util.encodeBase64
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
 import kotlin.random.Random
 
 data class DavConfig(
@@ -173,18 +179,22 @@ class WebDavBackend(
         ensureDirs(dir)
 
         if (slot.kind == SlotKind.DIRECTORY) {
-            val files = collectLocalDirectory(data)
-            if (files.isEmpty()) throw DavException(0, "PUT", dir, "目录型槽位里没有可上传的文件")
-            // 与巡检共用 SlotHasher.aggregate：两边各写一份公式必然漂移，
+            val leaves = collectLocalDirectory(data)
+            if (leaves.isEmpty()) throw DavException(0, "PUT", dir, "目录型槽位里没有可上传的文件")
+            // 与巡检共用 SlotHasher.aggregateHashes：两边各写一份公式必然漂移，
             // 漂移的后果是每轮都判"改了"、把整库反复重传（v1.17）
-            checksum = SlotHasher.aggregate(files)
+            checksum = SlotHasher.aggregateHashes(leaves.map { it.rel to it.sha256 })
             versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.DIRECTORY, platformOf(slot))
-            uploadDirectory(dir, versionKey, files)
+            uploadDirectory(dir, versionKey, leaves)
         } else {
-            val bytes = readLocal(data) ?: throw DavException(0, "PUT", dir, "不支持的本地引用：$data")
-            checksum = sha256Hex(bytes)
+            val path = (data as? ResourceRef.FsPath)?.path
+                ?: throw DavException(0, "PUT", dir, "不支持的本地引用：$data")
+            // 一次流式读拿到哈希与大小；改造前这里先 readBytes 再 hash，峰值 = 2 份文件
+            val facts = SlotHasher.facts(fs, path)
+                ?: throw DavException(0, "PUT", dir, "本地文件读不到：$path")
+            checksum = facts.sha256
             versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.FILE, platformOf(slot))
-            uploadFile(dir, versionKey, bytes)
+            uploadFile(dir, versionKey, path, facts.size)
         }
 
         slotOf[versionKey] = slot.game.gameId to slot.relativePath
@@ -200,36 +210,44 @@ class WebDavBackend(
     private fun platformOf(slot: SaveSlot): String? =
         if (slot.saveKind == SaveKind.STATE) profile.tag(slot.variant)?.encoded else null
 
-    private suspend fun uploadFile(dir: String, versionKey: String, bytes: ByteArray) {
+    private suspend fun uploadFile(dir: String, versionKey: String, localPath: String, size: Long) {
         val finalPath = "$dir/${DavProtocol.esc(versionKey)}"
         if (caps().atomicWrite) {
             val tmp = "$dir/${DavProtocol.TMP_PREFIX}${randomToken()}"
-            putOrThrow(tmp, bytes)
             try {
+                putFileOrThrow(tmp, localPath, size)
                 moveOrThrow(tmp, finalPath)
             } catch (e: Throwable) {
-                // 半成品不留在正式目录里；删不掉也不影响正确性（list 会忽略 .tmp-）
+                // 半成品不留在正式目录里。上传中途超时 / 断网都会走到这里——
+                // 改造前只包住了 MOVE，PUT 自己失败时留下的 .tmp- 会一直堆在服务端
                 request("DELETE", tmp)
                 throw e
             }
         } else {
             // 无 MOVE 的服务端：直接 PUT 到唯一名。因为文件名唯一，不会覆盖已有版本；
             // 最坏是留下一个损坏的新版本，下载时 checksum 校验会丢弃它（§8.6）
-            putOrThrow(finalPath, bytes)
+            putFileOrThrow(finalPath, localPath, size)
         }
-        verifySize(finalPath, bytes.size.toLong())
+        verifySize(finalPath, size)
     }
 
-    private suspend fun uploadDirectory(dir: String, versionKey: String, files: List<Pair<String, ByteArray>>) {
+    private suspend fun uploadDirectory(dir: String, versionKey: String, leaves: List<SlotHasher.Leaf>) {
         val tmpDir = "$dir/${DavProtocol.TMP_PREFIX}${randomToken()}"
         mkcolOrThrow(tmpDir)
-        for ((rel, bytes) in files) {
-            val target = tmpDir + "/" + DavProtocol.escPath(rel)
-            ensureDirs(target.substringBeforeLast('/'))
-            putOrThrow(target, bytes)
+        try {
+            for (leaf in leaves) {
+                val target = tmpDir + "/" + DavProtocol.escPath(leaf.rel)
+                ensureDirs(target.substringBeforeLast('/'))
+                putFileOrThrow(target, leaf.path, leaf.size)
+            }
+            val finalDir = "$dir/${DavProtocol.esc(versionKey)}"
+            moveOrThrow(tmpDir, finalDir)
+        } catch (e: Throwable) {
+            // 整目录失败时这里可能已经躺了几百 MB。删不掉也不影响正确性（list 会忽略 .tmp-），
+            // 但每次重试都留一份，服务端迟早被垃圾塞满——所以尽力删，且只在失败路径上删
+            request("DELETE", tmpDir)
+            throw e
         }
-        val finalDir = "$dir/${DavProtocol.esc(versionKey)}"
-        moveOrThrow(tmpDir, finalDir)
     }
 
     // ------------------------------------------------------------ download
@@ -263,13 +281,54 @@ class WebDavBackend(
                     .removePrefix(DavProtocol.percentDecode(basePath))
                     .trimStart('/')
                 if (rel.isEmpty()) continue
-                val bytes = getOrThrow(e.path).body<ByteArray>()
                 val dest = "$destRoot/$rel"
                 fs.mkdirs(dest.substringBeforeLast('/'))
-                if (!fs.writeBytes(dest, bytes)) throw DavException(0, "GET", e.path, "写本地失败：$dest")
+                // 目录型版本没有逐文件的 checksum 可比（远端只给整目录聚合值），
+                // 所以这里只搬字节、不校验；聚合校验由调用方在写回本地之前用
+                // SlotHasher.directory（v1.53 起也是流式的）补上
+                downloadToFile(e.path, dest)
                 fetched += rel
             }
         }
+    }
+
+    /**
+     * 流式 `GET`：响应体在 [HttpStatement.execute] 的块里被直接落盘并计算哈希。
+     *
+     * **必须用 `prepareRequest(...).execute { }`，不能先 `request()` 再 `bodyAsChannel()`。**
+     * 后者会把整个响应体在后台读进内存（实测 400MB 的存档直接把堆顶到 425MB 后 OOM），
+     * 前者才是 Ktor 的流式入口——差别不在读法，而在"响应体归谁管"。
+     *
+     * @return `(内容 sha256, 字节数)`。哈希在这里顺手算掉，调用方不必再读一遍文件。
+     */
+    private suspend fun downloadToFile(path: String, dest: String): Pair<String, Long> {
+        val digest = Sha256Digest()
+        var size = 0L
+        // 注意必须过 url()：这里的 path 是站内路径，直接丢给 prepareRequest 会被当成
+        // 相对 URL 解析成 localhost:80（实测报 "Failed to connect to localhost/127.0.0.1:80"）
+        val statement = http.prepareRequest(url(path)) {
+            method = HttpMethod("GET")
+            header("Authorization", auth)
+        }
+        statement.execute { resp ->
+            if (resp.status.value !in 200..299) {
+                throw DavException(resp.status.value, "GET", path, resp.bodyAsText())
+            }
+            fs.streamWrite(dest) { sink ->
+                val channel = resp.bodyAsChannel()
+                val buf = ByteArray(FileOps.CHUNK)
+                while (true) {
+                    val n = channel.readAvailable(buf, 0, buf.size)
+                    if (n < 0) break
+                    if (n > 0) {
+                        digest.update(buf, 0, n)
+                        sink.write(buf, 0, n)
+                        size += n
+                    }
+                }
+            }
+        }
+        return digest.hex() to size
     }
 
 
@@ -293,14 +352,27 @@ class WebDavBackend(
         }
 
         val url = DavProtocol.versionUrl(gameId, slotPath, remote.versionKey)
-        val bytes = getOrThrow(url).body<ByteArray>()
-        val actual = sha256Hex(bytes)
+        val path = (target as ResourceRef.FsPath).path
+        // 先写同目录的临时名，校验通过才改名到目标：
+        // 与改造前"整块拿到内存里比对、不合格就不写"是同一个保证——
+        // 校验失败时目标文件一个字节都不动，但堆里也不再需要整份内容
+        val part = "$path.part-${randomToken()}"
+        val (actual, _) = try {
+            downloadToFile(url, part)
+        } catch (e: Throwable) {
+            fs.delete(part)
+            throw e
+        }
+
         if (!actual.startsWith(remote.checksum)) {
             // 不写本地、不覆盖：这一版的内容不是它声称的那一份（见 CorruptRemoteVersionException）
+            fs.delete(part)
             throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, actual.take(8))
         }
-        val path = (target as ResourceRef.FsPath).path
-        if (!fs.writeBytes(path, bytes)) throw DavException(0, "GET", url, "写本地失败：$path")
+        if (!fs.move(part, path)) {
+            fs.delete(part)
+            throw DavException(0, "GET", url, "写本地失败：$path")
+        }
         target
     }
 
@@ -405,13 +477,30 @@ class WebDavBackend(
         if (resp.status.value !in 200..299) throw DavException(resp.status.value, "PUT", path, resp.bodyAsText())
     }
 
-    private suspend fun getOrThrow(path: String): HttpResponse {
-        val resp = http.request(url(path)) {
-            method = HttpMethod("GET")
-            header("Authorization", auth)
+    /**
+     * 流式 `PUT`：内容从本地文件按块读出直接喂给请求体，堆上只有一块 `CHUNK` 大小的缓冲。
+     *
+     * 为什么要"先算再传"（本地读两遍）：`versionKey` 里带内容哈希，上传前就必须知道它。
+     * 用一次多读本地换掉一份常驻内存是划算的——本地读是内存带宽，网络才是瓶颈。
+     */
+    private suspend fun putFileOrThrow(path: String, localPath: String, size: Long) {
+        val content = object : OutgoingContent.WriteChannelContent() {
+            override val contentType = ContentType.Application.OctetStream
+            override val contentLength: Long = size
+
+            override suspend fun writeTo(channel: ByteWriteChannel) {
+                val ok = fs.streamRead(localPath) { buf, len -> channel.writeFully(buf, 0, len) }
+                // 读到一半失败必须让请求中断：否则服务端会收到一个"短一点但返回 200"的版本，
+                // 而它的名字里还写着完整内容的哈希
+                if (!ok) throw IllegalStateException("读本地失败：$localPath")
+            }
         }
-        if (resp.status.value !in 200..299) throw DavException(resp.status.value, "GET", path, resp.bodyAsText())
-        return resp
+        val resp = http.request(url(path)) {
+            method = HttpMethod("PUT")
+            header("Authorization", auth)
+            setBody(content)
+        }
+        if (resp.status.value !in 200..299) throw DavException(resp.status.value, "PUT", path, resp.bodyAsText())
     }
 
     /** `MOVE`：只发 `Destination`，**不发 `Overwrite`**——Alist 对这个头的语义是反的（§8.6 第 3 条）。 */
@@ -464,15 +553,10 @@ class WebDavBackend(
         }
     }
 
-    private fun readLocal(ref: ResourceRef): ByteArray? = when (ref) {
-        is ResourceRef.FsPath -> fs.readBytes(ref.path)
-        is ResourceRef.AndroidUri -> null
-    }
-
-    /** 目录型槽位：递归收集 `(相对路径, 内容)`，与巡检共用 [SlotHasher.collect]。 */
-    private fun collectLocalDirectory(ref: ResourceRef): List<Pair<String, ByteArray>> {
+    /** 目录型槽位：递归收集文件事实（相对路径 + 哈希 + 大小），与巡检共用 [SlotHasher.collectLeaves]。 */
+    private suspend fun collectLocalDirectory(ref: ResourceRef): List<SlotHasher.Leaf> {
         val root = (ref as? ResourceRef.FsPath)?.path ?: return emptyList()
-        return SlotHasher.collect(fs, root) ?: emptyList()
+        return SlotHasher.collectLeaves(fs, root) ?: emptyList()
     }
 
     private fun randomToken(): String = Random.nextLong().toULong().toString(16)

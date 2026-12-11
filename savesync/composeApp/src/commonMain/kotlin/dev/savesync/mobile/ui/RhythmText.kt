@@ -22,6 +22,14 @@ object RhythmText {
         val lastSingleAt: Long? = null,
         val lastResult: String = "NEVER",
         val errorMessage: String? = null,
+        /**
+         * 那次失败发生的时刻（`sync_state['*'].updatedAt`）；`null` = 不知道。
+         *
+         * 用来挡一件事：**失败之后又有一次成功的单模拟器同步**时，不能再说"云盘连不上"。
+         * 那一刻云盘明明连得上——横幅却把"刚刚同步成功"和"连不上"拼在同一句里（v1.53 实测撞到）。
+         * 不知道时刻时保持旧行为（该报还是报），宁可多提醒也不瞒着。
+         */
+        val lastFailedAt: Long? = null,
     )
 
     /** 超过这个时长就提醒"存档可能不是最新的"（UI §4.2 陈旧态）。 */
@@ -40,7 +48,10 @@ object RhythmText {
             return "上次同步 $agoAny · 自动同步已关闭"
         }
 
-        if (i.lastResult == "FAILED" && isUnreachable(i.errorMessage)) {
+        // 失败必须比最近一次成功更新才说"连不上"：失败之后又同步成功过，
+        // 说明链路是通的，再说"连不上"就是在描述一个已经过去、且已被推翻的状态
+        val failureIsNewest = i.lastFailedAt == null || lastAny == null || i.lastFailedAt >= lastAny
+        if (i.lastResult == "FAILED" && failureIsNewest && isUnreachable(i.errorMessage)) {
             return "⚠ 上次同步 $agoAny · 云盘连不上"
         }
 

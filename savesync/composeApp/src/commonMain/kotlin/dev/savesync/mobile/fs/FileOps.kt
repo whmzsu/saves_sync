@@ -6,8 +6,9 @@ package dev.savesync.mobile.fs
  * 为什么另开一个接口而不是塞进三个 SPI：SPI 签名已冻结（§16.2 第 2 条），
  * 而文件操作不是"模拟器 / 存储 / 平台"三者的能力，是引擎自己要走的路。
  *
- * **所有方法都不抛异常**，用返回值表达失败。原因见 §6.6：安卓上"无权限"经常表现为
- * 静默失败（`list` 返回空、写入丢字节），异常反而不是可靠的信号源。
+ * **除 `streamRead` / `streamWrite` 外所有方法都不抛异常**，用返回值表达失败。原因见 §6.6：
+ * 安卓上"无权限"经常表现为静默失败（`list` 返回空、写入丢字节），异常反而不是可靠的信号源。
+ * 那两个流式方法例外，因为它们的失败可能来自**上游**（网络），压成布尔会丢掉"到底哪一步坏了"。
  */
 interface FileOps {
 
@@ -26,6 +27,22 @@ interface FileOps {
 
     fun delete(path: String): Boolean
 
+    /**
+     * 单文件复制（保留源）。父目录由调用方负责建。
+     *
+     * 放在这里而不是各处 `readBytes` + `writeBytes`，是因为"备份/写回"要做的是
+     * **搬运**而不是**读内容**：后者要求整份文件先驻留内存，一个 200MB 的即时存档
+     * 会让备份这一步直接 OOM（而备份失败就等于不能覆盖）。平台实现应为流式。
+     *
+     * 失败时删除写了一半的目标文件并返回 `false`。
+     */
+    fun copyFile(from: String, to: String): Boolean {
+        val bytes = readBytes(from) ?: return false
+        if (writeBytes(to, bytes)) return true
+        delete(to)
+        return false
+    }
+
     /** `null` = 目录不可读（**不是**"目录为空"）。这个区分是无权限场景的唯一线索。 */
     fun list(path: String): List<FsEntry>?
 
@@ -35,9 +52,98 @@ interface FileOps {
         return bytes.decodeToString()
     }
 
+    // ── 流式（v1.53）──────────────────────────────────────────────────────────
+    //
+    // 加这两个方法的原因只有一条：`readBytes` / `writeBytes` 的峰值与文件大小成正比。
+    // 校验和上传下载都不需要"看见整份内容"，只需要按序过一遍，所以不该为此申请一块
+    // 与文件同样大的堆。androidMain 的实现是真流式；下面两个默认实现退化成整块读写，
+    // 只给测试替身用（它们的数据量在 KB 级，不值得为此各写一份）。
+
+    /**
+     * 分块读。返回 `false` = 打不开或读失败（与 `readBytes` 的 `null` 同义）。
+     *
+     * **这是本接口唯一会把异常抛出去的方法**，而且来自 [onChunk] 而不是文件本身：
+     * 上传时 `onChunk` 是往网络通道写，那里的失败必须原样上抛（否则断网会被当成
+     * "文件读不出来"，错误提示指错方向）。文件侧的失败仍然只用 `false` 表达。
+     *
+     * 调用方不得持有 [bytes]：同一块缓冲区会被反复复用。
+     */
+    suspend fun streamRead(
+        path: String,
+        chunkSize: Int = CHUNK,
+        onChunk: suspend (ByteArray, Int) -> Unit,
+    ): Boolean {
+        val bytes = readBytes(path) ?: return false
+        var off = 0
+        while (off < bytes.size) {
+            val n = minOf(chunkSize, bytes.size - off)
+            // 回调约定是"从下标 0 起的 n 个字节"，所以这里要切一段出来
+            onChunk(bytes.copyOfRange(off, off + n), n)
+            off += n
+        }
+        return true
+    }
+
+    /**
+     * 分块写：**覆盖**目标文件，[onWrite] 正常返回即代表写完（内部 flush + sync）。
+     *
+     * 失败**抛异常**，返回前删除半成品——半成品留在盘上比没有更糟，下一轮巡检会把它
+     * 当成一份合法的、只是"内容变少了"的存档。不用布尔表达失败也是为了保真：
+     * 下载时 [onWrite] 会从网络通道取数据，"磁盘写不进"和"网络断了"必须是两种错误，
+     * 压成一个 `false` 就只能给用户一句含糊的"写入失败"。
+     */
+    suspend fun streamWrite(path: String, onWrite: suspend (ChunkSink) -> Unit) {
+        val parts = ArrayList<ByteArray>()
+        try {
+            onWrite(object : ChunkSink {
+                override suspend fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    parts += bytes.copyOfRange(offset, offset + length)
+                }
+            })
+        } catch (e: Throwable) {
+            delete(path)
+            throw e
+        }
+        if (!writeBytes(path, join(parts))) {
+            delete(path)
+            throw IllegalStateException("写入失败：$path")
+        }
+    }
+
+    /**
+     * 改名/移动。**目标存在时覆盖**（下载先写临时名、校验通过再改名到这里）。
+     * 默认实现是"读-写-删"，平台实现应优先用原子改名（同目录下 `rename` 不会出现半截文件）。
+     */
+    fun move(from: String, to: String): Boolean {
+        if (from == to) return kind(from) == EntryKind.FILE
+        val bytes = readBytes(from) ?: return false
+        if (!writeBytes(to, bytes)) return false
+        delete(from)
+        return true
+    }
+
     companion object {
         const val DEFAULT_TEXT_LIMIT: Int = 64 * 1024
+
+        /** 流式读的块大小。定在 64 KiB：太小则系统调用占比高，太大则单块就吃掉可观堆。 */
+        const val CHUNK: Int = 64 * 1024
     }
+}
+
+/** [FileOps.streamWrite] 的写入端。只在这一个回调里有效，不要缓存。 */
+interface ChunkSink {
+    suspend fun write(bytes: ByteArray, offset: Int, length: Int)
+}
+
+/** 默认 [FileOps.streamWrite] 用：把分块拼回一整块（仅测试替身会走到这里）。 */
+private fun join(parts: List<ByteArray>): ByteArray {
+    val all = ByteArray(parts.sumOf { it.size })
+    var at = 0
+    for (p in parts) {
+        p.copyInto(all, at)
+        at += p.size
+    }
+    return all
 }
 
 enum class EntryKind {

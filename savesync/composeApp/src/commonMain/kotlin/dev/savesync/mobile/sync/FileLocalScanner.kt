@@ -123,8 +123,8 @@ class FileLocalScanner(
             cause = cause,
         )
 
-    /** 便宜路径：三项元数据都对得上就复用快照 checksum，否则真读一遍。 */
-    private fun checksumOf(slot: SaveSlot, prior: LocalSnapshotRecord?): String? {
+    /** 便宜路径：三项元数据都对得上就复用快照 checksum，否则真读一遍（v1.53 起是流式读）。 */
+    private suspend fun checksumOf(slot: SaveSlot, prior: LocalSnapshotRecord?): String? {
         if (prior != null && prior.checksum.isNotEmpty() &&
             prior.sizeBytes == slot.sizeBytes &&
             prior.modifiedAt == slot.modifiedAt &&

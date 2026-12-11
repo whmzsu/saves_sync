@@ -344,7 +344,7 @@ class CloudPullService(
         return adapter.packageNames.firstNotNullOfOrNull { installed[it] }
     }
 
-    private fun localStateOf(localPath: String, kind: SlotKind, remote: RemoteSlot): LocalPresence =
+    private suspend fun localStateOf(localPath: String, kind: SlotKind, remote: RemoteSlot): LocalPresence =
         when (fs.kind(localPath)) {
             EntryKind.MISSING -> LocalPresence.MISSING
             EntryKind.UNREADABLE -> LocalPresence.UNREADABLE
@@ -486,7 +486,7 @@ class CloudPullService(
      * 目录型版本的下载校验（v1.50）：与上传时同一个聚合公式。
      * 文件型不重算——`WebDavBackend.download` 已经 hash 过整串字节。
      */
-    private fun verifyDownloadedTemp(kind: SlotKind, tmp: String, remote: RemoteSlot) {
+    private suspend fun verifyDownloadedTemp(kind: SlotKind, tmp: String, remote: RemoteSlot) {
         if (kind != SlotKind.DIRECTORY) return
         val actual = SlotHasher.directory(fs, tmp)
             ?: throw IllegalStateException("下载下来的目录读不出来（云端版本可能损坏）")
@@ -502,10 +502,17 @@ class CloudPullService(
         return t
     }
 
-    private fun sizeOf(slot: SaveSlot): Long = when (slot.kind) {
-        SlotKind.FILE -> fs.readBytes((slot.localRef as ResourceRef.FsPath).path)?.size?.toLong() ?: 0L
-        SlotKind.DIRECTORY -> SlotHasher.collect(fs, (slot.localRef as ResourceRef.FsPath).path)
-            ?.sumOf { it.second.size.toLong() } ?: 0L
+    private suspend fun sizeOf(slot: SaveSlot): Long = when (slot.kind) {
+        // 列父目录取 size：不必为了一个数字把内容读一遍
+        SlotKind.FILE -> {
+            val path = (slot.localRef as ResourceRef.FsPath).path
+            fs.list(path.substringBeforeLast('/'))
+                ?.firstOrNull { it.name == path.substringAfterLast('/') }?.size ?: 0L
+        }
+        // v1.53：只求大小就别把内容读进来。原实现走 SlotHasher.collect（含内容），
+        // 恢复完一个大目录再算一次体积，等于又申请了一整份内存
+        SlotKind.DIRECTORY -> SlotHasher.collectLeaves(fs, (slot.localRef as ResourceRef.FsPath).path)
+            ?.sumOf { it.size } ?: 0L
     }
 
     private fun join(root: String, relative: String) = root.trimEnd('/') + "/" + relative.trimStart('/')

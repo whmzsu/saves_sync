@@ -191,6 +191,21 @@ class HomeRepositoryTest {
     }
 
     @Test
+    fun `失败之后单模拟器同步成功 主页不再说云盘连不上`() = runBlocking<Unit> {
+        // 全量失败 → 之后单模拟器同步成功。链路显然通着，横幅不能还挂"云盘连不上"
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply {
+            markSuccess("*", now - 3 * 60 * min, now - 3 * 60 * min)
+            markFailure("*", now - 30 * min, "RECONCILE_FAILED", "Request timeout has expired", now - 30 * min)
+            markSuccess("ppsspp", now - min, now - min)
+        }
+        val data = repo(b, states, cloud = cfg()).load()
+        val rhythm = data.rhythm(now)
+        assertTrue(!rhythm.contains("云盘连不上"), rhythm)
+        assertTrue(rhythm.contains("PPSSPP"), rhythm)
+    }
+
+    @Test
     fun `只读根不算存档且为灰`() = runBlocking<Unit> {
         val b = MemoryBindingStore().apply {
             activate(binding("ppsspp", path = "/psp", capability = RootCapability.READ_ONLY))

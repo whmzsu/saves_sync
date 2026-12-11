@@ -72,6 +72,7 @@ import dev.savesync.mobile.sync.PullOutcome
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -195,9 +196,15 @@ class MainActivity : ComponentActivity() {
         val stateStore = SqlDelightSyncStateStore(database)
         val http = HttpClient(OkHttp) {
             install(HttpTimeout) {
-                requestTimeoutMillis = 10_000
+                // v1.53：**不能给整个请求设上限**。原来 requestTimeoutMillis = 10s，
+                // 意味着"任何一次上传/下载只要超过 10 秒就失败"——一个 400MB 的存档目录
+                // 在局域网上也传不完（实测就是这么炸的），而慢速移动网络下 10MB 的即时存档
+                // 同样传不完。这条限制会让流式化失去意义：能传了，但传不完。
+                // Ktor 不接受 0：无限要写成 INFINITE_TIMEOUT_MS（写成 0 会当场抛，App 起不来）
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
                 connectTimeoutMillis = 8_000
-                socketTimeoutMillis = 10_000
+                // 空闲 30 秒没有任何字节往来才算断线：足够容忍慢速链路，也不会让卡死的连接挂一整天
+                socketTimeoutMillis = 30_000
             }
         }
 
