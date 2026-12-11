@@ -137,7 +137,8 @@ fun CloudConfigScreen(
                 value = form.url,
                 onValueChange = { controller.editUrl(it) },
                 label = { Text("WebDAV 地址") },
-                placeholder = { Text("https://.../dav/") },
+                // 骨架放在 placeholder 里：它只是提示，不会被当成已填好的值（v1.51）
+                placeholder = { Text(preset.urlTemplate) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )

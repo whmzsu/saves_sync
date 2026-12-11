@@ -41,16 +41,16 @@ class CloudConfigControllerTest {
     ) to saved
 
     @Test
-    fun `选预设预填地址模板`() = runTest {
+    fun `选预设 只有在地址完全确定时才预填`() = runTest {
         val (c, _) = controller()
         c.selectPreset("nextcloud")
-        assertEquals("https://<域名>/remote.php/dav/files/<用户名>/", c.state.value.url)
+        // 模板里有 <域名>/<用户名>，只作 placeholder（写进值会让输入插进模板中间）
+        assertEquals("", c.state.value.url)
         c.selectPreset("jianguoyun")
+        // 坚果云地址是死的，预填省一次手打，也不存在"看起来填好了"的坑
         assertEquals("https://dav.jianguoyun.com/dav/", c.state.value.url)
         c.selectPreset("other")
-        // WebDAV 也给骨架：改占位符比从零打一条 URL 强，未替换的 <地址> 会让测试连接失败，
-        // 不会变成一条被悄悄保存的假配置
-        assertEquals("https://<地址>/", c.state.value.url)
+        assertEquals("", c.state.value.url)
     }
 
     @Test

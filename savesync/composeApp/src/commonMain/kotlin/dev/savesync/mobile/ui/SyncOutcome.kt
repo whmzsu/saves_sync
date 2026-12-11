@@ -58,5 +58,9 @@ data class SyncOutcome(
 
     val isClean: Boolean
         get() = ran && changed == 0 && keptBoth == 0 && pendingDelete == 0 &&
-            failed == 0 && blocked == 0 && !nothingChecked && !noRoots
+            // deferred 也必须为 0：那表示"有存档这轮压根没判"（读不到、延后）。
+            // 把它算进"已是最新"就等于说"看过的都是最新"，而没看过的那些一个字都没提
+            // —— M17 从零验收实测：刚写完的存档读不到 → deferred=1 → 页面显示"本机已是最新"，
+            // 下面却孤零零一个「立即重试」，用户完全不知道发生了什么。
+            failed == 0 && deferred == 0 && blocked == 0 && !nothingChecked && !noRoots
 }

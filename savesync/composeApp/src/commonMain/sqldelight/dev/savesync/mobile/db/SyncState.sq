@@ -22,9 +22,9 @@ SELECT * FROM sync_state WHERE emulatorId = ?;
 selectAll:
 SELECT * FROM sync_state;
 
+-- `INSERT OR IGNORE`（`ON CONFLICT ... DO NOTHING` 需要 SQLite 3.24+，API 29 是 3.22）
 ensureRow:
-INSERT INTO sync_state(emulatorId, updatedAt) VALUES (?, ?)
-ON CONFLICT(emulatorId) DO NOTHING;
+INSERT OR IGNORE INTO sync_state(emulatorId, updatedAt) VALUES (?, ?);
 
 markLocalCheck:
 UPDATE sync_state SET lastLocalCheckAt = ?, updatedAt = ? WHERE emulatorId = ?;

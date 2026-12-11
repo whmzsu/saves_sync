@@ -16,13 +16,20 @@
          不透明明文会直接 UnknownServiceException。UI 侧仍提示"建议 HTTPS"（密码是明文传输）。 -->
 
     <!-- targetSdk 30+ 才需要包可见性声明；29 不受限，这里不写 queries，避免误导 -->
+
+    <!-- largeHeap（v1.51）：下载/恢复目前会把整个存档读进内存（`body<ByteArray>()`），
+         校验又把文件读第二遍算 sha256，峰值 ≈ 3 倍文件大小。真机堆 256MB 无碍，
+         低端机（168MB）遇上几十 MB 的即时存档就会 OOM —— M17 在 16MB 堆的 AVD 上实测，
+         恢复 20 个存档时直接 OutOfMemoryError。这里要的是 heapsize 上限（通常是 512MB）。
+         根本解法仍是把下载与校验改成流式（待办里的 SlotHasher 流式化）。 -->
     <application
         android:allowBackup="false"
         android:label="存档同步"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:largeHeap="true">
 
         <activity
             android:name=".MainActivity"

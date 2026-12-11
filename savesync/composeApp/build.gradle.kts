@@ -68,9 +68,10 @@ android {
         // 架构定稿：targetSdk 29 + requestLegacyExternalStorage（§6.1 / §13）
         targetSdk = 29
         // 版本号（v1.50 起跟上功能节奏）：0.1.x 是 M0–M9 自用阶段，
-        // 0.2.0 = 云端版本保留 + 坏版本隔离这一批，versionCode 每次发版必须 +1
-        versionCode = 2
-        versionName = "0.2.0"
+        // 0.2.0 = 云端版本保留 + 坏版本隔离这一批；0.3.0 = 模拟器整链验收修的那批
+        // （Android 10 及以下启动即崩、恢复时 OOM、地址/文案几处），versionCode 每次发版必须 +1
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     signingConfigs {
@@ -123,7 +124,10 @@ sqldelight {
     databases {
         create("SaveSyncDb") {
             packageName.set("dev.savesync.mobile.db")
-            // 默认方言不支持 UPSERT（ON CONFLICT ... DO UPDATE），显式指定 3.24+
+            // 方言锁在 3.18，这是**刻意的**：Android 10 及以下（API ≤ 29）系统自带的 SQLite 是 3.22，
+            // 用 3.24 方言写 `ON CONFLICT ... DO UPDATE` 会编译通过、装到这类机器上第一次写库就崩
+            // （`near "ON": syntax error`，整机启动即挂）。低版本方言让编译器替真机把关：
+            // 高版本语法在 build 阶段就报错，而不是等到用户装上才发现。
             dialect(libs.sqldelight.sqlite.dialect)
             // v1 是首版 schema，暂无 .sqm；首次变更表结构时再加迁移文件并打开 verifyMigrations
         }

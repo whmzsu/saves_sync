@@ -32,21 +32,27 @@ SELECT * FROM root_binding WHERE emulatorId = ?;
 selectActive:
 SELECT * FROM root_binding WHERE emulatorId = ? AND rootKey = ? AND state = 'ACTIVE';
 
-upsert:
-INSERT INTO root_binding(
+-- `createdAt` 是这个目录**第一次被确认**的时间，重新绑定不许刷新它；
+-- 所以不能用 INSERT OR REPLACE（整行重写会把它改掉），
+-- 也不用 `ON CONFLICT ... DO UPDATE`（SQLite 3.24+，Android 10 及以下是 3.22）。
+ensureRow:
+INSERT OR IGNORE INTO root_binding(
     emulatorId, rootKey, path, displayPath, state, source, capability,
     validatedAt, validatedUptime, note, customLabel, createdAt
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(emulatorId, rootKey, path) DO UPDATE SET
-    -- 重新激活必须把 SUPERSEDED 拉回 ACTIVE：否则"改回原来的目录"会写成功却仍然是死行
-    state = 'ACTIVE',
-    displayPath = excluded.displayPath,
-    source = excluded.source,
-    capability = excluded.capability,
-    validatedAt = excluded.validatedAt,
-    validatedUptime = excluded.validatedUptime,
-    note = excluded.note,
-    customLabel = excluded.customLabel;
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- 重新激活必须把 SUPERSEDED 拉回 ACTIVE：否则"改回原来的目录"会写成功却仍然是死行
+refresh:
+UPDATE root_binding
+SET state = 'ACTIVE',
+    displayPath = ?,
+    source = ?,
+    capability = ?,
+    validatedAt = ?,
+    validatedUptime = ?,
+    note = ?,
+    customLabel = ?
+WHERE emulatorId = ? AND rootKey = ? AND path = ?;
 
 
 -- 切换时先把这个 rootKey 下其他 ACTIVE 行降级（同一 rootKey 只允许一条 ACTIVE）

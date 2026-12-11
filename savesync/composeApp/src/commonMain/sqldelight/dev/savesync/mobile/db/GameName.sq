@@ -16,13 +16,10 @@ SELECT * FROM game_name WHERE gameId = ?;
 selectAll:
 SELECT * FROM game_name;
 
+-- 全列覆盖：`INSERT OR REPLACE`（API 29 的 SQLite 3.22 不认 `ON CONFLICT ... DO UPDATE`）
 upsert:
-INSERT INTO game_name(gameId, displayName, platform, iconPath, resolvedAt)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(gameId) DO UPDATE SET
-    displayName = excluded.displayName,
-    iconPath = excluded.iconPath,
-    resolvedAt = excluded.resolvedAt;
+INSERT OR REPLACE INTO game_name(gameId, displayName, platform, iconPath, resolvedAt)
+VALUES (?, ?, ?, ?, ?);
 
 clearAll:
 DELETE FROM game_name;

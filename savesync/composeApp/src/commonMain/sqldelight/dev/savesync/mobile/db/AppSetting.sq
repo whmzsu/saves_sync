@@ -13,9 +13,11 @@ SELECT value FROM app_setting WHERE key = ?;
 selectAll:
 SELECT * FROM app_setting;
 
+-- 不用 `ON CONFLICT ... DO UPDATE`：那是 SQLite 3.24+ 的语法，
+-- 而 Android 10 及以下（API ≤ 29）自带 3.22，会在**第一次写设置时**抛
+-- `near "ON": syntax error`，整机启动就崩。全列覆盖用 `INSERT OR REPLACE` 等价。
 put:
-INSERT INTO app_setting(key, value) VALUES (?, ?)
-ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+INSERT OR REPLACE INTO app_setting(key, value) VALUES (?, ?);
 
 delete:
 DELETE FROM app_setting WHERE key = ?;

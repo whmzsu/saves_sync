@@ -256,7 +256,9 @@ private fun EmulatorCard(
                     Text(e.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     if (e.versionName != null) {
                         Text(
-                            "v${e.versionName}",
+                            // 有的模拟器 versionName 自带 v（PPSSPP 是 "v1.20.4"），再拼就成了 "vv1.20.4"
+                            if (e.versionName!!.startsWith("v", ignoreCase = true)) e.versionName!!
+                            else "v${e.versionName}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

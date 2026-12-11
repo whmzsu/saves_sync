@@ -33,7 +33,9 @@ class SqlDelightRootBindingStore(
         // 同一 rootKey 只留一条 ACTIVE：两条会让 SyncScope 把同一个目录扫两遍
         q.transaction {
             q.supersedeOthers(binding.emulatorId, binding.rootKey, binding.path)
-            q.upsert(
+            // 两步：`createdAt` 是"第一次被确认"的时间，整行重写会刷新它；
+            // 而 `ON CONFLICT DO UPDATE` 要 SQLite 3.24+，Android 10 及以下只有 3.22
+            q.ensureRow(
                 emulatorId = binding.emulatorId,
                 rootKey = binding.rootKey,
                 path = binding.path,
@@ -46,6 +48,18 @@ class SqlDelightRootBindingStore(
                 note = binding.note,
                 customLabel = binding.customLabel,
                 createdAt = now(),
+            )
+            q.refresh(
+                displayPath = binding.displayPath,
+                source = binding.source.name,
+                capability = binding.capability.name,
+                validatedAt = binding.validatedAt,
+                validatedUptime = binding.validatedUptime,
+                note = binding.note,
+                customLabel = binding.customLabel,
+                emulatorId = binding.emulatorId,
+                rootKey = binding.rootKey,
+                path = binding.path,
             )
         }
     }

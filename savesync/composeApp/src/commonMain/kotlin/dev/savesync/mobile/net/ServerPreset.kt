@@ -18,7 +18,17 @@ data class ServerPreset(
     val hint: String,
     /** 密码框下方的额外提示（如坚果云必须用应用密码）。 */
     val passwordHint: String? = null,
-)
+) {
+    /**
+     * 选中预设时**真正写进地址框**的值（v1.51）。
+     *
+     * 模板含 `<...>` 占位符时留空，让模板只作 placeholder：把 `https://<地址>/` 写进值，
+     * 用户直接打字/粘贴会把内容插在模板中间（`https://<地址>//http://host:8080/`），
+     * 而且不点全选根本删不干净（M17 从零验收踩到）。
+     * 完全确定的地址（坚果云）才预填——那个确实省一次手打，也不存在"看起来填好了其实是模板"的坑。
+     */
+    val prefill: String get() = if ('<' in urlTemplate) "" else urlTemplate
+}
 
 object ServerPresets {
 

@@ -37,12 +37,12 @@ ORDER BY gameId, slotPath;
 selectByGame:
 SELECT * FROM save_version WHERE gameId = ? ORDER BY uploadedAt DESC;
 
+-- `INSERT OR IGNORE`（`ON CONFLICT ... DO NOTHING` 需要 SQLite 3.24+，API 29 是 3.22）
 insert:
-INSERT INTO save_version(
+INSERT OR IGNORE INTO save_version(
     versionKey, gameId, slotPath, checksum, uploadedAt, deviceId,
     conflictGroup, state, deletedAt, slotKind
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(versionKey) DO NOTHING;
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- 版本淘汰：每台设备只清自己产生的旧版本（§8.5），这里只做单游戏维度
 deleteOldVersions:

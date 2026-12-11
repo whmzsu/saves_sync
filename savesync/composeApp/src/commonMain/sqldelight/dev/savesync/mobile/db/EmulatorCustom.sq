@@ -14,9 +14,13 @@ SELECT * FROM emulator_custom;
 selectById:
 SELECT * FROM emulator_custom WHERE id = ?;
 
+-- createdAt 是「首次创建」，重新保存不许刷新它，所以不能用 INSERT OR REPLACE（整行重写会把它改掉）；
+-- 也不用 `ON CONFLICT ... DO UPDATE`（SQLite 3.24+，API 29 是 3.22）。两步：没有就插，有就只改 yaml。
+insertOrIgnore:
+INSERT OR IGNORE INTO emulator_custom(id, yamlText, createdAt) VALUES (?, ?, ?);
+
 put:
-INSERT INTO emulator_custom(id, yamlText, createdAt) VALUES (?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET yamlText = excluded.yamlText;
+UPDATE emulator_custom SET yamlText = ? WHERE id = ?;
 
 delete:
 DELETE FROM emulator_custom WHERE id = ?;

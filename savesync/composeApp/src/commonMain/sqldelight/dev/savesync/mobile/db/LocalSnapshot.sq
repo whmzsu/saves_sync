@@ -27,16 +27,19 @@ SELECT * FROM local_snapshot;
 selectByRoot:
 SELECT * FROM local_snapshot WHERE rootPath = ?;
 
-upsert:
-INSERT INTO local_snapshot(
+-- 关键：**不覆盖 `localDeletedAt`**（"用户在本机删过"的意图记录，§5.2.1），也不动 `slotKind`。
+-- 因此既不能用 INSERT OR REPLACE（整行重写会把 localDeletedAt 变 NULL = 意图丢失），
+-- 也不能用 `ON CONFLICT ... DO UPDATE`（SQLite 3.24+，Android 10 及以下是 3.22）。
+-- 两步：行不存在才插，存在就只刷快照字段。
+ensureRow:
+INSERT OR IGNORE INTO local_snapshot(
     gameId, slotPath, checksum, sizeBytes, modifiedAt, slotKind, rootPath, localDeletedAt, sampledAt
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(gameId, slotPath) DO UPDATE SET
-    checksum = excluded.checksum,
-    sizeBytes = excluded.sizeBytes,
-    modifiedAt = excluded.modifiedAt,
-    rootPath = excluded.rootPath,
-    sampledAt = excluded.sampledAt;
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+refresh:
+UPDATE local_snapshot
+SET checksum = ?, sizeBytes = ?, modifiedAt = ?, rootPath = ?, sampledAt = ?
+WHERE gameId = ? AND slotPath = ?;
 
 markLocalDeleted:
 UPDATE local_snapshot SET localDeletedAt = ?, sampledAt = ? WHERE gameId = ? AND slotPath = ?;

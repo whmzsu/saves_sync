@@ -39,6 +39,20 @@ object DavProtocol {
      * 直接 404（M3 真机实测，两个 RetroArch 存档全部失败）。百分号编码是否被服务端二次解码
      * 也没有统一标准，所以干脆不依赖它——路径段只用"文件名安全字符 + 短 hash"。
      */
+    /**
+     * 地址归一化（v1.51）。
+     *
+     * 用户完全可能把应用自己的命名空间一起粘进来：`https://host/save-sync/v1/`。
+     * 我们随后会在它下面再拼一次 [ROOT]，请求就打到 `/save-sync/v1/save-sync/v1` → 404，
+     * 而预检只会说"路径不存在，请检查地址里的目录名和末尾斜杠"——人被指向错误的方向
+     * （M17 从零验收实测踩到）。所以先剥掉一次，再统一补末尾斜杠。
+     */
+    fun normalizeBase(raw: String): String {
+        val t = raw.trim().trimEnd('/')
+        val stripped = if (t.endsWith(ROOT)) t.dropLast(ROOT.length) else t
+        return if (stripped.isEmpty()) "" else "$stripped/"
+    }
+
     fun esc(value: String): String {
         val sb = StringBuilder(value.length + 9)
         var replaced = false

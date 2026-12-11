@@ -26,17 +26,31 @@ class SqlDelightLocalSnapshotStore(private val db: SaveSyncDb) : LocalSnapshotSt
         q.selectAll().executeAsList().map { it.toRecord() }
 
     override suspend fun upsert(record: LocalSnapshotRecord) {
-        q.upsert(
-            gameId = record.gameId,
-            slotPath = record.slotPath,
-            checksum = record.checksum,
-            sizeBytes = record.sizeBytes,
-            modifiedAt = record.modifiedAt,
-            slotKind = record.slotKind.name,
-            rootPath = record.rootPath,
-            localDeletedAt = record.localDeletedAt,
-            sampledAt = record.sampledAt,
-        )
+        // 两步而不是一条 upsert：`localDeletedAt` 是"用户在本机删过"的意图记录，
+        // 整行重写（REPLACE）会把它抹成 NULL，而 `ON CONFLICT DO UPDATE` 要 SQLite 3.24+
+        // （Android 10 及以下是 3.22）。先插后改，语义与老实现一致：意图字段只由专门的更新动。
+        q.transaction {
+            q.ensureRow(
+                gameId = record.gameId,
+                slotPath = record.slotPath,
+                checksum = record.checksum,
+                sizeBytes = record.sizeBytes,
+                modifiedAt = record.modifiedAt,
+                slotKind = record.slotKind.name,
+                rootPath = record.rootPath,
+                localDeletedAt = record.localDeletedAt,
+                sampledAt = record.sampledAt,
+            )
+            q.refresh(
+                checksum = record.checksum,
+                sizeBytes = record.sizeBytes,
+                modifiedAt = record.modifiedAt,
+                rootPath = record.rootPath,
+                sampledAt = record.sampledAt,
+                gameId = record.gameId,
+                slotPath = record.slotPath,
+            )
+        }
     }
 
     override suspend fun markLocalDeleted(gameId: String, slotPath: String, at: Long) {

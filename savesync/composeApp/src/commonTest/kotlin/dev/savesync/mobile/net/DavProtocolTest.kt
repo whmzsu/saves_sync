@@ -118,4 +118,29 @@ class DavProtocolTest {
         assertEquals(33, parsed?.platform?.osSdk)
         assertNull(parsed?.platform?.variant)
     }
+
+    @Test
+    fun `地址归一化 补末尾斜杠`() {
+        assertEquals("http://192.168.1.68:8080/", DavProtocol.normalizeBase("http://192.168.1.68:8080"))
+        assertEquals("http://192.168.1.68:8080/", DavProtocol.normalizeBase("  http://192.168.1.68:8080/  "))
+        assertEquals("https://dav.jianguoyun.com/dav/", DavProtocol.normalizeBase("https://dav.jianguoyun.com/dav/"))
+    }
+
+    @Test
+    fun `地址归一化 剥掉用户粘进来的应用命名空间`() {
+        // 用户把完整地址连同 /save-sync/v1 一起粘进来：不剥就会拼成 /save-sync/v1/save-sync/v1 → 404，
+        // 而预检只会说"路径不存在，检查末尾斜杠"（M17 从零验收实测）
+        assertEquals("http://192.168.1.68:8080/", DavProtocol.normalizeBase("http://192.168.1.68:8080/save-sync/v1/"))
+        assertEquals("http://192.168.1.68:8080/", DavProtocol.normalizeBase("http://192.168.1.68:8080/save-sync/v1"))
+        // 只剥一次：再多一层就说明用户填的不是本应用的命名空间，原样保留比乱猜安全
+        assertEquals(
+            "http://h/save-sync/v1/",
+            DavProtocol.normalizeBase("http://h/save-sync/v1/save-sync/v1/"),
+        )
+    }
+
+    @Test
+    fun `地址归一化 空值仍然是空`() {
+        assertEquals("", DavProtocol.normalizeBase("   "))
+    }
 }

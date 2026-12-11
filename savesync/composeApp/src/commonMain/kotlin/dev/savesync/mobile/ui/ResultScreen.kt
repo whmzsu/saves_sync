@@ -106,11 +106,22 @@ fun ResultScreen(
                 }
 
                 outcome.isClean -> {
-                    Text("已是最新", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    // v1.51：「已是最新」只对**本机现有的存档**成立。对账的输入是"本地扫到的槽位"，
+                    // 云端有、本机从未出现过的存档不在它的视野里（换新设备、清过应用数据、换过目录都是这样）。
+                    // 之前这里直接写"没有需要同步的存档"，M17 从零验收里就变成了假话：
+                    // 本地 2 个存档、云端 22 个，结果页仍然说"已是最新"。
+                    Text("本机已是最新", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "没有需要同步的存档。",
+                        "本机上的存档都已经和云端一致。",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "云端如果还有本机没有的存档（换了设备、清过数据、换过目录都会这样），" +
+                            "这里不显示也不会自动拉回来——用主页的「从云端恢复」取回。",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     QuarantineNote(outcome.quarantined)
@@ -150,9 +161,9 @@ fun ResultScreen(
                     if (outcome.deferred > 0) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "${outcome.deferred} 个存档正在写入，已延后到下一轮。",
+                            "${outcome.deferred} 个存档正在写入或暂时读不到，已延后；点「立即重试」可再来一次。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
                     if (outcome.failed > 0) {
