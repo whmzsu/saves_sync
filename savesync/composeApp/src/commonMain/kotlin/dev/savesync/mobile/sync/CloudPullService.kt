@@ -21,6 +21,7 @@ import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.net.CorruptRemoteVersionException
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.PackageInventory
 import dev.savesync.mobile.spi.RemoteSlotRef
@@ -407,6 +408,9 @@ class CloudPullService(
 
         val tmp = prepareTemp(ref.slotKind)
         backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+        // 目录型版本没有逐字节校验（文件型由 backend.download 做），必须在**覆盖本地之前**补上：
+        // 恢复一次坏版本会把本地好档换成垃圾，之后只能靠 .bak 回退
+        verifyDownloadedTemp(ref.slotKind, tmp, remote)
 
         // 目标父目录可能还不存在（新设备上第一次恢复 `saves/snes9x/`）。
         // 不能靠适配器建：`mkdirs` 在安卓上只建最后一级，父缺了会静默失败。
@@ -446,7 +450,8 @@ class CloudPullService(
         val full = SlotHasher.checksumOf(fs, slot)
             ?: throw IllegalStateException("写回后读不到：${item.localPath}")
         if (SlotHasher.short(full) != SlotHasher.short(remote.checksum)) {
-            throw IllegalStateException("写回后 checksum 不符（期望 ${remote.checksum}，实际 ${SlotHasher.short(full)}）")
+            // 写回这一步自己改了内容（极少见，但写回逻辑最复杂）：按"这一版不能用"处理
+            throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, SlotHasher.short(full))
         }
 
         snapshots.upsert(
@@ -476,6 +481,19 @@ class CloudPullService(
     }
 
     // ── 工具 ────────────────────────────────────────────────────────────────────
+
+    /**
+     * 目录型版本的下载校验（v1.50）：与上传时同一个聚合公式。
+     * 文件型不重算——`WebDavBackend.download` 已经 hash 过整串字节。
+     */
+    private fun verifyDownloadedTemp(kind: SlotKind, tmp: String, remote: RemoteSlot) {
+        if (kind != SlotKind.DIRECTORY) return
+        val actual = SlotHasher.directory(fs, tmp)
+            ?: throw IllegalStateException("下载下来的目录读不出来（云端版本可能损坏）")
+        if (SlotHasher.short(actual) != SlotHasher.short(remote.checksum)) {
+            throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, SlotHasher.short(actual))
+        }
+    }
 
     private fun prepareTemp(kind: SlotKind): String {
         fs.mkdirs(tempDir)

@@ -51,8 +51,10 @@ android {
         minSdk = 24
         // 架构定稿：targetSdk 29 + requestLegacyExternalStorage（§6.1 / §13）
         targetSdk = 29
-        versionCode = 1
-        versionName = "0.1.0"
+        // 版本号（v1.50 起跟上功能节奏）：0.1.x 是 M0–M9 自用阶段，
+        // 0.2.0 = 云端版本保留 + 坏版本隔离这一批，versionCode 每次发版必须 +1
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {

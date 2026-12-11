@@ -40,6 +40,27 @@ class DavException(
 ) : Exception("$method $path → HTTP $status" + (serverMessage?.take(200)?.let { " ($it)" } ?: ""))
 
 /**
+ * 云端版本的**内容**与它自己的文件名对不上（v1.50）。
+ *
+ * `versionKey` 里带着上传时算出的 checksum 前 8 位，下载后重算不一致，只有三种可能：
+ * 上传时断了半截、服务端存坏了、或者有人手工动过这个文件。**三种情况下这一版都不是
+ * 用户当初那个存档**——它不构成"云端有更新"，也不可能被写回成一个能读的档。
+ *
+ * 所以这是一个**独立的异常类型**，而不是一句 `DavException` 文案：调用方需要认出它、
+ * 把这一版隔离掉，而不是每轮重试同一份垃圾、让那个存档永久卡在"同步失败"。
+ */
+class CorruptRemoteVersionException(
+    val versionKey: String,
+    /** 文件名里写的（8 位）。 */
+    val expectedShort: String,
+    /** 下载后重算的（8 位）。 */
+    val actualShort: String,
+) : Exception(
+    "云端版本校验失败（checksum 与内容不符）：文件名记的是 $expectedShort…，实际内容是 $actualShort…" +
+        "（$versionKey）。这一版可能在上传时损坏，不是你的存档"
+)
+
+/**
  * WebDAV 实现（架构 §8.4 + §8.6 四条硬约束）。
  *
  * 三条必须写死在代码里、不能做成"配置"的东西：
@@ -275,7 +296,8 @@ class WebDavBackend(
         val bytes = getOrThrow(url).body<ByteArray>()
         val actual = sha256Hex(bytes)
         if (!actual.startsWith(remote.checksum)) {
-            throw DavException(0, "GET", url, "checksum 不匹配（远端版本可能损坏）：期望 ${remote.checksum}… 实际 ${actual.take(8)}…")
+            // 不写本地、不覆盖：这一版的内容不是它声称的那一份（见 CorruptRemoteVersionException）
+            throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, actual.take(8))
         }
         val path = (target as ResourceRef.FsPath).path
         if (!fs.writeBytes(path, bytes)) throw DavException(0, "GET", url, "写本地失败：$path")

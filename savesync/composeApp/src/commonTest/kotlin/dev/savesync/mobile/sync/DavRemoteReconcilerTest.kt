@@ -300,4 +300,117 @@ class DavRemoteReconcilerTest {
         assertEquals(20, r.pendingDelete, "批量消失只记待办，不逐个处理（§5.2.1 熔断 2）")
         assertEquals(0, f.backend.remote.values.sumOf { it.size })
     }
+
+    // ── 坏版本隔离（v1.50）──────────────────────────────────────────────────────
+
+    @Test
+    fun `云端最新版本坏了 隔离后按上一版判 本轮不算失败`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b) // 上传 base=hello
+        // 另一台设备传了一版，但那一版在云端是坏的
+        // 时间必须比刚才那次上传**更新**，否则它根本不是"最新版本"，三向合并不会判 DOWNLOAD
+        f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "another".encodeToByteArray(), 1_700_000_600_000L)
+        f.backend.remote.values.single().maxByOrNull { it.uploadedAt }!!.let { f.backend.corrupt += it.versionKey }
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.quarantined, "坏版本必须被隔离")
+        assertEquals(0, r.failed, "隔离后再判一次成功，就不能报失败——否则用户以为档没了")
+        assertEquals(0, r.downloaded, "隔离后远端退回 base，本地没变就不用下载")
+        assertEquals(
+            listOf("hello"),
+            f.backend.remote.values.single().map { it.bytes.decodeToString() },
+            "坏版本应已离开正式目录（进 _trash），正式目录只剩好的那版",
+        )
+        assertEquals("hello", f.fs.readBytes(f.abs)!!.decodeToString(), "本地存档一个字节都不许动")
+    }
+
+    @Test
+    fun `只剩坏版本时 隔离后重新上传本地`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b) // base=hello，云端一版
+        // 把云端那版换成"坏的一版"：内容变了、名字也变了（下载必然校验失败）
+        f.backend.remote.values.single().clear()
+        f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "broken".encodeToByteArray(), 1_700_000_500_000L)
+        f.backend.corrupt += f.backend.remote.values.single().single().versionKey
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.quarantined)
+        assertEquals(0, r.failed)
+        // 隔离后云端空 → base 有、本地在、远端没了 → 保守重传（§5.2 #2 的邻居分支）
+        assertEquals(1, r.uploaded, "云端被清空后要把本地重新传上去，否则这台机器永远没备份")
+        assertEquals("hello", f.backend.remote.values.single().single().bytes.decodeToString())
+    }
+
+    @Test
+    fun `坏版本归档失败时如实报失败 不假装处理过`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b)
+        f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "another".encodeToByteArray(), 1_700_000_600_000L)
+        f.backend.corrupt += f.backend.remote.values.single().maxByOrNull { it.uploadedAt }!!.versionKey
+        f.backend.archiveError = "MOVE 403"
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.failed, "归档没成功，这一版还在远端，下一轮还会撞上——必须报出来")
+        assertEquals(0, r.quarantined, "没进回收站就不能说隔离了")
+        assertTrue(r.errorMessage!!.contains("校验失败"), "原因要指向校验失败：${r.errorMessage}")
+    }
+
+    @Test
+    fun `坏版本超过上限 停下来报原因 不再无限清理`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b)
+        repeat(4) { i ->
+            f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "bad$i".encodeToByteArray(), 1_700_000_600_000L + i)
+        }
+        f.backend.corrupt += f.backend.remote.values.single()
+            .filter { it.bytes.decodeToString().startsWith("bad") }
+            .map { it.versionKey }
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(3, r.quarantined, "一轮最多隔离 3 个（MAX_QUARANTINE_PER_SLOT）")
+        assertEquals(1, r.failed, "还剩一版坏的没处理，本轮不算成功")
+        assertEquals(2, f.backend.remote.values.single().size, "云端留下：好的那版 + 没来得及处理的那版坏")
+    }
+
+    @Test
+    fun `目录型版本下载上来聚合对不上 也按坏版本处理`() = runBlocking {
+        val fs = MemoryFs().mkdir(root)
+        fs.write("$root/SAVEDATA/A/DATA.BIN", "hello".encodeToByteArray(), 1_699_999_990_000L)
+        val slot = fileSlot(
+            "ppsspp", "psp:A", "SAVEDATA/A", "$root/SAVEDATA/A",
+            5, 1_699_999_990_000L, kind = SlotKind.DIRECTORY,
+        )
+        val adapter = FakeAdapter("ppsspp", slots = listOf(slot), fs = fs)
+        val backend = FakeDavBackend(fs)
+        val snapshots = MemorySnapshotStore()
+        val versions = MemoryVersionStore()
+        // base = 本地这一版，否则冷启动会走 KEEP_BOTH（不上不下，永远碰不到下载）
+        val localAgg = SlotHasher.directory(fs, "$root/SAVEDATA/A")!!
+        versions.insert(version("v-base", "psp:A", "SAVEDATA/A", localAgg, 1_699_999_995_000L, slotKind = SlotKind.DIRECTORY))
+        // 云端那一版的内容是 "old"，但文件名里写的是另一个 checksum：
+        // `downloadTree` 照样搬得下来，只有聚合复核能发现"这版不是它说的那一版"
+        backend.seedDirectory("psp:A", "SAVEDATA/A", mapOf("DATA.BIN" to "old".encodeToByteArray()), 1_700_000_000_000L)
+        val stored = backend.remote.values.single().single()
+        backend.remote.values.single()[0] = stored.copy(checksumFull = "0".repeat(64))
+
+        val reconciler = DavRemoteReconciler(
+            adapters = FakeRegistry(listOf(adapter)),
+            backend = backend,
+            fs = fs,
+            snapshots = snapshots,
+            versions = versions,
+            clock = clock,
+            deviceId = "dev1",
+            tempDir = temp,
+        )
+        val r = reconciler.reconcile(binding("ppsspp", path = root))
+
+        assertEquals(1, r.quarantined, "下载后聚合值不符，必须当成坏版本隔离，不能写回本地")
+        assertEquals(0, r.failed)
+        assertEquals("hello", fs.readBytes("$root/SAVEDATA/A/DATA.BIN")!!.decodeToString(), "本地没被坏版本覆盖")
+    }
 }

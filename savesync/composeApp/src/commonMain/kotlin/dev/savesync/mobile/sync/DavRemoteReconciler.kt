@@ -20,6 +20,7 @@ import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.net.CorruptRemoteVersionException
 import dev.savesync.mobile.spi.StorageBackend
 
 /**
@@ -153,11 +154,16 @@ class DavRemoteReconciler(
 
     // ── 单个存在槽位 ────────────────────────────────────────────────────────────
 
+    /**
+     * @param quarantineBudget 本轮还允许隔离几个坏版本（v1.50）。
+     *   正常一两次就够；给上限是为了挡住"云端几十版全是垃圾"时无限来回。
+     */
     private suspend fun reconcileOne(
         adapter: dev.savesync.mobile.spi.EmulatorAdapter,
         binding: RootBinding,
         slot: SaveSlot,
         now: Long,
+        quarantineBudget: Int = MAX_QUARANTINE_PER_SLOT,
     ): ReconcileResult {
         val localCk = SlotHasher.checksumOf(fs, slot)
             ?: return ReconcileResult(deferred = 1) // 读不到：本轮不判，延后
@@ -187,8 +193,25 @@ class DavRemoteReconciler(
 
             SyncDecision.DOWNLOAD -> {
                 if (remoteLatest == null) return ReconcileResult(failed = 1, errorMessage = "判定 DOWNLOAD 但远端版本为空")
-                downloadInto(adapter, binding, slot, remoteLatest, now)
-                ReconcileResult(downloaded = 1)
+                try {
+                    downloadInto(adapter, binding, slot, remoteLatest, now)
+                    ReconcileResult(downloaded = 1)
+                } catch (corrupt: CorruptRemoteVersionException) {
+                    // 坏版本没有出口的话，这个存档会**永久**停在"同步失败"：每轮都选中同一版、
+                    // 每轮都在同一个字节上失败，用户既不知道该删哪个文件，也没法让同步过去。
+                    // 处理方式：把这一版移进 `_trash/`（服务端 90 天可回滚，不是 DELETE），
+                    // 然后**立刻重新判一次**——上一版成为最新，绝大多数情况下这一轮就恢复正常。
+                    if (quarantineBudget <= 0) {
+                        return ReconcileResult(
+                            failed = 1,
+                            errorMessage = "云端连续多个版本校验失败，已移入回收站；本轮先跳过这个存档（本地存档未改动）",
+                        )
+                    }
+                    // 归档没成功就不能继续：否则下一轮还会选中同一版，等于什么都没做
+                    if (backend.archive(remoteLatest).isFailure) throw corrupt
+                    val retry = reconcileOne(adapter, binding, slot, now, quarantineBudget - 1)
+                    retry.copy(quarantined = retry.quarantined + 1)
+                }
             }
 
             SyncDecision.KEEP_BOTH -> {
@@ -260,6 +283,10 @@ class DavRemoteReconciler(
     ) {
         val tmp = prepareTemp(slot.kind)
         backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+        // 校验放在**写回之前**（v1.50）：文件槽位由 backend.download 逐字节校验，
+        // 目录槽位没有等价的单点检查——`downloadTree` 少搬一个文件也算"成功"。
+        // 一旦写回本地才发现不对，覆盖已经发生，只能靠 .bak 挽回
+        verifyDownloaded(slot, tmp, remote)
 
         // 写回前备份本地（§5.4 第 4 步）。**本地存在但备份失败 → 中止**：
         // 覆盖是唯一不可逆的动作，宁可这一轮同步不上，也不能把没备份的档盖掉
@@ -300,8 +327,23 @@ class DavRemoteReconciler(
         )
     }
 
-    private suspend fun keepBoth(slot: SaveSlot, remote: RemoteSlot?, localCk: String, now: Long) {
-        val gameId = slot.game.gameId
+    /**
+     * 目录槽位的下载校验（v1.50）：与 [SlotHasher.aggregate] 同一个公式。
+     *
+     * 文件槽位不在这里重算——`WebDavBackend.download` 已经把整个字节流 hash 过一遍，
+     * 再算一次只是把大文件读两遍。目录槽位相反：**没有任何一层**校验过聚合值，
+     * 所以必须在这里补上，否则"少文件"会被当成一次成功的下载。
+     */
+    private fun verifyDownloaded(slot: SaveSlot, tmp: String, remote: RemoteSlot) {
+        if (slot.kind != SlotKind.DIRECTORY) return
+        val actual = SlotHasher.directory(fs, tmp)
+            ?: throw IllegalStateException("下载下来的目录读不出来：${slot.relativePath}")
+        if (SlotHasher.short(actual) != SlotHasher.short(remote.checksum)) {
+            throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, SlotHasher.short(actual))
+        }
+    }
+
+    private suspend fun keepBoth(slot: SaveSlot, remote: RemoteSlot?, localCk: String, now: Long) {        val gameId = slot.game.gameId
         val slotPath = slot.relativePath
         val group = "cg:$gameId|$slotPath|$now"
 
@@ -447,11 +489,21 @@ class DavRemoteReconciler(
         failed = failed + other.failed,
         errorMessage = other.errorMessage ?: errorMessage,
         pruned = pruned + other.pruned,
+        quarantined = quarantined + other.quarantined,
     )
 
     private companion object {
         const val MAX_DISAPPEAR_BATCH = 10
         const val MAX_DISAPPEAR_RATIO = 0.30
+
+        /**
+         * 一个槽位一轮最多隔离几个坏版本（v1.50）。
+         *
+         * 3 个足够：真正的坏版本通常是"上传时断了一次"，不会连续三版都是垃圾。
+         * 而云端若真有几十版全坏，逐个归档等于把整轮同步拖成一次大清理——
+         * 此时报一句"连续多个版本校验失败"比闷头删十分钟更有用。
+         */
+        const val MAX_QUARANTINE_PER_SLOT = 3
 
         /**
          * 全新根一次能接受的"存档"上限。

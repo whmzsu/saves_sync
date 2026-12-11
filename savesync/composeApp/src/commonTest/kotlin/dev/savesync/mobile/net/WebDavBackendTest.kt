@@ -176,6 +176,8 @@ class WebDavBackendTest {
         val r = b.download(remote, ResourceRef.FsPath("/local/$slotPath"))
 
         assertTrue(r.isFailure)
+        // v1.50：必须是这个类型——上层靠它区分"这一版坏了"（隔离掉）和"网络出错"（下轮重试）
+        assertTrue(r.exceptionOrNull() is CorruptRemoteVersionException, "应抛 CorruptRemoteVersionException")
         assertTrue(fs.files.isEmpty(), "校验不过就不许写本地")
     }
 

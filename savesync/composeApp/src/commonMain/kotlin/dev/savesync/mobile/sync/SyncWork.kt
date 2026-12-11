@@ -111,6 +111,14 @@ data class ReconcileResult(
      * 会表现为"每轮都在删版本"，这个计数是唯一能提前发现它的地方。
      */
     val pruned: Int = 0,
+    /**
+     * 被隔离的坏版本数（v1.50）：云端版本的内容与它文件名里的 checksum 不符。
+     *
+     * 与 [pruned] 分开、也**不算失败**：这一版已经被移进 `_trash/`（可回滚），
+     * 同一个槽位当轮就重新按上一版判过了。但它必须进结果页——
+     * 用户有权知道"云端有一版是坏的"，否则他只会看到一次莫名其妙的下载。
+     */
+    val quarantined: Int = 0,
 )
 
 interface RemoteReconciler {

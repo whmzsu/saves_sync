@@ -434,6 +434,7 @@ class MainActivity : ComponentActivity() {
             blocked = c?.blocked ?: 0,
             blockedReason = c?.blockedReason,
             scannedRoots = r.scannedRoots,
+            quarantined = c?.quarantined ?: 0,
             uncheckedRoots = r.uncheckedRoots,
             uncheckedReason = r.uncheckedReason,
             note = r.note,

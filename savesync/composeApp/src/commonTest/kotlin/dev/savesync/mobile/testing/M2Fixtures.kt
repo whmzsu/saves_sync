@@ -368,6 +368,13 @@ class FakeDavBackend(
     var listError: String? = null
     var uploadError: String? = null
     var downloadError: String? = null
+    var archiveError: String? = null
+
+    /**
+     * 被标成"内容与文件名不符"的版本（v1.50）。真实后端下载后重算 hash 才会发现，
+     * 这里直接按 versionKey 打标——测的是上层怎么处理这个事实，不是 hash 本身。
+     */
+    val corrupt = mutableSetOf<String>()
     private var seq = 0
 
     data class Stored(
@@ -454,6 +461,11 @@ class FakeDavBackend(
         target: dev.savesync.mobile.domain.ResourceRef,
     ): Result<dev.savesync.mobile.domain.ResourceRef> {
         downloadError?.let { return Result.failure(IllegalStateException(it)) }
+        if (remote.versionKey in corrupt) {
+            return Result.failure(
+                dev.savesync.mobile.net.CorruptRemoteVersionException(remote.versionKey, remote.checksum, "deadbeef")
+            )
+        }
         val stored = this.remote.values.flatten().firstOrNull { it.versionKey == remote.versionKey }
             ?: return Result.failure(IllegalStateException("找不到版本 ${remote.versionKey}"))
         val to = (target as dev.savesync.mobile.domain.ResourceRef.FsPath).path
@@ -470,6 +482,7 @@ class FakeDavBackend(
     }
 
     override suspend fun archive(remote: dev.savesync.mobile.domain.RemoteSlot): Result<Unit> {
+        archiveError?.let { return Result.failure(IllegalStateException(it)) }
         for (versionsInSlot in this.remote.values) {
             versionsInSlot.removeAll { it.versionKey == remote.versionKey }
         }

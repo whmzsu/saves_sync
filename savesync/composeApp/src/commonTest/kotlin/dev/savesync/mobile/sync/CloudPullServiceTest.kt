@@ -429,6 +429,36 @@ class CloudPullServiceTest {
     }
 
     @Test
+    fun `pull 目录版本聚合不符则失败且不写本地`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.DIRECTORY)))
+        val members = mapOf("DATA.BIN" to "D".encodeToByteArray())
+        val aggregate = dev.savesync.mobile.fs.SlotHasher.aggregate(members.entries.map { it.key to it.value })
+        k.backend.remote["psp:ULJM05440\nSAVEDATA/ULJM05440"] = mutableListOf(
+            FakeDavBackend.Stored(
+                versionKey = "v20260101T000000Z-other-abcd1234",
+                // 名字里是另一个 checksum：模拟"这一版在云端缺了文件"
+                checksumFull = "deadbeef" + aggregate.drop(8),
+                uploadedAt = 1_000L,
+                deviceId = "other",
+                bytes = ByteArray(0),
+                isDir = true,
+                members = members,
+            )
+        )
+
+        val plan = k.service.plan().getOrThrow()
+        val outcome = k.service.pull(plan, plan.defaultSelection)
+
+        assertEquals(1, outcome.failed, "目录版本没有逐字节校验，聚合不符必须在写回前拦下")
+        assertTrue(outcome.errors.single().contains("checksum"), outcome.errors.single())
+        assertNull(
+            k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440/DATA.BIN"),
+            "坏版本一个字节都不许落到本地（写回前就该失败）",
+        )
+        assertNull(k.versions.latest("psp:ULJM05440", "SAVEDATA/ULJM05440"))
+    }
+
+    @Test
     fun `pull 成功后发布本机清单`() = runTest {
         val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
         seedFile(k)

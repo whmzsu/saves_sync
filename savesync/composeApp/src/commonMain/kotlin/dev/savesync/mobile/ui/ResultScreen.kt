@@ -113,6 +113,7 @@ fun ResultScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    QuarantineNote(outcome.quarantined)
                     // 部分目录没读到，不能一句"已是最新"盖过去
                     if (outcome.uncheckedRoots > 0) {
                         Spacer(Modifier.height(8.dp))
@@ -145,6 +146,7 @@ fun ResultScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    QuarantineNote(outcome.quarantined)
                     if (outcome.deferred > 0) {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -187,4 +189,23 @@ private fun summary(o: SyncOutcome): String {
     if (o.keptBoth > 0) parts += "合并 ${o.keptBoth} 个"
     if (parts.isEmpty()) parts += "检查了 ${o.scannedRoots} 个目录"
     return parts.joinToString(" · ")
+}
+
+/**
+ * 坏版本提示（v1.50）。
+ *
+ * 只出现"隔离了几个"，不复述技术细节：用户需要知道的是**这件事发生过、本地没被覆盖、
+ * 云端还能捞回来**，而不是 checksum 算法。"已是最新"和"同步完成"两个分支都要显示，
+ * 因为隔离完那台机器往往就是"没有别的差异"。
+ */
+@Composable
+private fun QuarantineNote(count: Int) {
+    if (count <= 0) return
+    Spacer(Modifier.height(8.dp))
+    Text(
+        "云端有 $count 个版本的校验值与内容不符（多半是上传时没传完），已移入云端回收站；" +
+            "同步已按上一版继续，本地存档没有改动。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.tertiary,
+    )
 }

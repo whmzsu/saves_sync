@@ -20,6 +20,13 @@ data class SyncOutcome(
     val blocked: Int = 0,
     val blockedReason: String? = null,
     val scannedRoots: Int = 0,
+    /**
+     * 本轮隔离掉的坏版本数（v1.50）：云端版本的内容与文件名里的 checksum 对不上，
+     * 已移入云端回收站并当轮按上一版重新判过。
+     *
+     * 不算失败，但也不能藏起来——"已是最新"配上一句"顺便清掉一版坏的"才是实话。
+     */
+    val quarantined: Int = 0,
     /** 本轮没读到内容的目录数（不可达 / 不可写 / 未知适配器）。 */
     val uncheckedRoots: Int = 0,
     /** 第一条原因，原样展示给用户。 */

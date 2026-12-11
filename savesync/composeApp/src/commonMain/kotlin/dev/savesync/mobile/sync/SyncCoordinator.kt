@@ -261,6 +261,8 @@ class SyncCoordinator(
                 errorMessage = r.errorMessage ?: aggregate.errorMessage,
                 blocked = aggregate.blocked + r.blocked,
                 blockedReason = r.blockedReason ?: aggregate.blockedReason,
+                pruned = aggregate.pruned + r.pruned,
+                quarantined = aggregate.quarantined + r.quarantined,
             )
             remoteChecked = true
         }
