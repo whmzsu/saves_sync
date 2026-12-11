@@ -46,7 +46,9 @@ object SaveBackup {
                 ensureDirs(fs, dest.substringBeforeLast('/'))
                 fs.readBytes(source)?.let { fs.writeBytes(dest, it) } ?: false
             }
-            EntryKind.DIRECTORY -> copyTree(fs, source, dest)
+            // 半份备份比没有备份更坏：它叫 `<名字>.bak-<戳>`，用户会当成"能退回的那一份"。
+            // 拷贝中途失败就清掉残骸，让调用方按"没备份成"处理。
+            EntryKind.DIRECTORY -> copyTree(fs, source, dest).also { if (!it) deleteTree(fs, dest) }
             EntryKind.MISSING, EntryKind.UNREADABLE -> false
         }
         if (!ok) return null
@@ -57,8 +59,12 @@ object SaveBackup {
     /**
      * 只保留同一槽位最近 [KEEP] 份。
      *
-     * 这里会调 `fs.delete`，但删的**只可能是自己刚写的备份**：名字严格匹配
+     * 这里会删文件，但删的**只可能是自己刚写的备份**：名字严格匹配
      * `<文件名>.bak-<数字>`，用户的存档不在这个命名空间里。
+     *
+     * 必须走 [deleteTree] 而不是 `fs.delete`：目录槽位（PPSSPP 的 `SAVEDATA/<id>/`、
+     * 整目录自定义根）的备份**本身是目录**，安卓的 `File.delete()` 删不掉非空目录——
+     * 会静默失败，于是 `KEEP=3` 对目录槽位就是一句空话，旧备份无限累积。
      */    private fun prune(fs: FileOps, base: String, rel: String) {
         val parent = "$base/${rel.substringBeforeLast('/', "")}".trimEnd('/')
         val prefix = rel.substringAfterLast('/') + ".bak-"
@@ -67,7 +73,15 @@ object SaveBackup {
         // 时间戳是毫秒，长度随年代变化，按数值排而不是字典序
         mine.sortedByDescending { it.name.removePrefix(prefix).toLongOrNull() ?: 0L }
             .drop(KEEP)
-            .forEach { fs.delete(it.path) }
+            .forEach { deleteTree(fs, it.path) }
+    }
+
+    /** 递归删除。`File.delete()` 只删空目录，备份目录必须先把子项清掉。 */
+    private fun deleteTree(fs: FileOps, path: String): Boolean {
+        if (fs.kind(path) == EntryKind.DIRECTORY) {
+            for (e in fs.list(path).orEmpty()) deleteTree(fs, e.path)
+        }
+        return fs.delete(path)
     }
 
     /** `FileOps.mkdirs` 在安卓只建最后一级，这里逐级建（M2 踩过的坑）。 */

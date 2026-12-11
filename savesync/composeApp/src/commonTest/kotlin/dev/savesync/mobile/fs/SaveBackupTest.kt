@@ -62,6 +62,28 @@ class SaveBackupTest {
     }
 
     @Test
+    fun `目录槽位的旧备份也真的删掉 不给自己攒垃圾`() {
+        // 安卓 File.delete() 删不掉非空目录：这里如果只用 fs.delete，旧备份会静静地留着，
+        // 用户看到的是"越用越占地方"，而代码里写着 KEEP=3。
+        val fs = MemoryFs()
+            .mkdir("/root/SAVEDATA/G1/sub")
+            .write("/root/SAVEDATA/G1/a.bin", "A".encodeToByteArray())
+            .write("/root/SAVEDATA/G1/sub/b.bin", "B".encodeToByteArray())
+
+        for (stamp in 1L..4L) SaveBackup.of(fs, "/root/SAVEDATA/G1", "/root", "SAVEDATA/G1", stamp)
+
+        val kept = fs.dirs.filter { it.startsWith("/root/.savesync-bak/SAVEDATA/") }
+            .map { it.removePrefix("/root/.savesync-bak/SAVEDATA/") }
+            .toSet()
+        assertTrue("G1.bak-1" !in kept, "最旧那份应被清掉，实际留下：$kept")
+        assertTrue("G1.bak-2" in kept && "G1.bak-4" in kept, "最近三份要在：$kept")
+        assertTrue(
+            fs.dirs.none { it.startsWith("/root/.savesync-bak/SAVEDATA/G1.bak-1/") },
+            "删目录要连子目录一起删，不能留空壳",
+        )
+    }
+
+    @Test
     fun `备份根可以是被同步目录之外的位置`() {
         // 整目录自定义根的用法：根目录本身会被整体上传，备份必须落在别处
         val fs = MemoryFs()

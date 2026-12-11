@@ -74,8 +74,19 @@ class MemoryFs : FileOps {
 
     override fun readBytes(path: String): ByteArray? = files[path]
 
-    override fun delete(path: String): Boolean =
-        files.remove(path) != null || dirs.remove(path)
+    /**
+     * 与安卓一致：**非空目录删不掉**（`File.delete()` 不是 `rm -rf`）。
+     * 之前这里只要目录在集合里就移除，等于让假文件系统比真机宽容——
+     * `SaveBackup` 的"旧备份清理"就是这样被测试放过的。
+     */
+    override fun delete(path: String): Boolean {
+        files.remove(path)?.let { return true }
+        if (!dirs.contains(path)) return false
+        val prefix = "$path/"
+        val nonEmpty = files.keys.any { it.startsWith(prefix) } || dirs.any { it != path && it.startsWith(prefix) }
+        if (nonEmpty) return false
+        return dirs.remove(path)
+    }
 
     override fun list(path: String): List<FsEntry>? {
         if (!dirs.contains(path)) return null
