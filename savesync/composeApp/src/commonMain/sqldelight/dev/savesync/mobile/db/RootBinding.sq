@@ -59,6 +59,13 @@ supersedeOne:
 UPDATE root_binding SET state = 'SUPERSEDED'
 WHERE emulatorId = ? AND rootKey = ? AND path = ?;
 
+-- 主页「移除这个模拟器」（v1.37）：它名下所有 ACTIVE 行一起降级。
+-- 不 DELETE：删除要连带丢掉"这个目录曾经确认过"的事实，重加回来会多一轮探针；
+-- 而 SUPERSEDED 行本来就不参与扫描与同步。
+supersedeByEmulator:
+UPDATE root_binding SET state = 'SUPERSEDED'
+WHERE emulatorId = ? AND state = 'ACTIVE';
+
 upsertVerified:
 UPDATE root_binding
 SET capability = ?, validatedAt = ?, validatedUptime = ?, note = ?

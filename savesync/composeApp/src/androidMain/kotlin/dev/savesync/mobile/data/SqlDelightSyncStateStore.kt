@@ -3,6 +3,8 @@ package dev.savesync.mobile.data
 import dev.savesync.mobile.db.SaveSyncDb
 import dev.savesync.mobile.sync.SyncStateSnapshot
 import dev.savesync.mobile.sync.SyncStateStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * `sync_state` 的 SQLDelight 落地（架构 §9.1.1）。
@@ -77,6 +79,10 @@ class SqlDelightSyncStateStore(private val db: SaveSyncDb) : SyncStateStore {
     override suspend fun setPending(emulatorId: String, count: Int, at: Long) {
         ensureRow(emulatorId, at)
         q.clearPending(count.toLong(), at, emulatorId)
+    }
+
+    override suspend fun forget(emulatorId: String) = withContext(Dispatchers.IO) {
+        q.deleteByEmulator(emulatorId)
     }
 
     private companion object {

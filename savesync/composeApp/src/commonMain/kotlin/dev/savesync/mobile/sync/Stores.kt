@@ -78,6 +78,15 @@ interface RootBindingWriter {
     suspend fun supersede(emulatorId: String, rootKey: String, path: String)
 
     /**
+     * 用户从主页「移除这个模拟器」（v1.37）：把它名下所有 ACTIVE 行一起降级。
+     *
+     * 只动本机的绑定：本地存档文件不删、云端版本不删。移除之后这个 `emulatorId`
+     * 不再出现在 `activeAll()` 里——主页卡片消失、名字（自定义目录）随之释放，
+     * 重新添加同一个名字就能重新对上云端那批版本。
+     */
+    suspend fun deactivate(emulatorId: String)
+
+    /**
      * 只把探针结论写回（v1.21 启动重验用）：**不改 `state`，不动别的行**。
      *
      * 与 [activate] 的区别是语义，不是实现细节：`activate` 的意思是"以后用它"，

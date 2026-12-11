@@ -247,6 +247,13 @@ class MainActivity : ComponentActivity() {
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },
             setPeriodMinutes = { settingsStore.setPeriodMinutes(it) },
             setEmulatorEnabled = { id, enabled -> settingsStore.setEmulatorEnabled(id, enabled) },
+            // 移除只动绑定与同步状态：本地文件与云端版本都不碰（界面上那句确认文案是这么承诺的）
+            removeEmulator = { id ->
+                withContext(Dispatchers.IO) {
+                    bindingStore.deactivate(id)
+                    stateStore.forget(id)
+                }
+            },
             appVersion = appVersionName(),
             runSync = { scope -> runSyncWith(
                 TriggerSource.T4A_MANUAL_ALL.takeIf { scope == SyncScope.All } ?: TriggerSource.T4B_MANUAL_SINGLE,

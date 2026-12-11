@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.sync.AdapterRegistry
 import dev.savesync.mobile.sync.Clock
+import dev.savesync.mobile.sync.EmulatorNames
 import dev.savesync.mobile.sync.LocalSnapshotStore
 import dev.savesync.mobile.sync.RootBindingStore
 import dev.savesync.mobile.sync.SettingsStore
@@ -131,7 +132,7 @@ class HomeRepository(
     private val cloud: suspend () -> CloudConfig?,
     private val clock: Clock,
     /** 允许测试注入固定的显示名映射。 */
-    private val nameOf: (String) -> String = ::defaultName,
+    private val nameOf: (String) -> String = EmulatorNames::of,
 ) {
 
     suspend fun load(): HomeData {
@@ -164,11 +165,11 @@ class HomeRepository(
             EmulatorRow(
                 emulatorId = emulatorId,
                 // 自定义目录优先用用户起的名字；没起名退回目录名。
-                // 不能落到 defaultName(emulatorId)——那会显示成 "Custom:ab12cd34" 这种乱码
+                // 不能落到 EmulatorNames 的兜底——那会显示成 "Custom:ab12cd34" 这种乱码
                 displayName = group.first().customLabel?.takeIf { it.isNotBlank() }
                     ?: if (WholeDirAdapter.isCustomEmulatorId(emulatorId)) {
                         val p = group.first().displayPath.ifBlank { group.first().path }
-                        p.trimEnd('/').substringAfterLast('/').ifBlank { "自定义目录" }
+                        p.trimEnd('/').substringAfterLast('/').ifBlank { EmulatorNames.CUSTOM_FALLBACK }
                     } else {
                         nameOf(emulatorId)
                     },
@@ -225,11 +226,5 @@ class HomeRepository(
 
     private companion object {
         const val SYNC_ALL = "*"
-
-        fun defaultName(emulatorId: String): String = when (emulatorId) {
-            "ppsspp" -> "PPSSPP"
-            "retroarch" -> "RetroArch"
-            else -> emulatorId.replaceFirstChar { it.uppercase() }
-        }
     }
 }

@@ -211,6 +211,13 @@ fun App(container: AppContainer, startAt: String? = null) {
                         editTarget = EditTarget(adapterId, path, name)
                         screen = Screen.EditRoot
                     },
+                    // 移除不改页：撤完就地刷新，卡片消失本身就是反馈（不弹"已移除"的假成功页）
+                    onRemove = { row ->
+                        scope.launch {
+                            container.removeEmulator(row.emulatorId)
+                            refresh()
+                        }
+                    },
                     onRestore = { screen = Screen.Restore },
                     onSyncAll = { startSync(SyncScope.All, "手动同步") },
                     onSyncOne = { id -> startSync(SyncScope.Emulator(id), "手动同步") },
@@ -370,10 +377,19 @@ private fun initialScreen(name: String?): Screen = when {
     else -> Screen.Home
 }
 
-/** `addCustom` / `addCustom:<名字>` 的解析；不是这个入口就返回 null。 */
+/**
+ * `addCustom[:名字[@路径]]` 的解析；不是这个入口就返回 null。
+ *
+ * 路径用 `@` 分隔：国产 ROM 上 `input text` 会被输入法吞字（实测开头几个字符必丢），
+ * 想截一张"路径重叠被拒"的图，就得让入口自己把路径带进去。
+ */
 private fun initialCustom(name: String?): CustomOpen? {
     if (name?.startsWith("addCustom") != true) return null
-    return CustomOpen(name = name.substringAfter(':', "").ifBlank { null })
+    val rest = name.substringAfter(':', "")
+    return CustomOpen(
+        name = rest.substringBefore('@').ifBlank { null },
+        path = rest.substringAfter('@', "").ifBlank { null },
+    )
 }
 
 /** 「打开手动指定目录弹窗」的一次请求；字段全空 = 从零开始添加。 */

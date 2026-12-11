@@ -39,6 +39,15 @@ interface SyncStateStore {
     suspend fun markClockSkew(at: Long, code: String)
 
     suspend fun setPending(emulatorId: String, count: Int, at: Long)
+
+    /**
+     * 移除模拟器时清掉它的同步状态（v1.37）。
+     *
+     * 不清的话，重新添加同一个模拟器会**带着上一份的历史**回来：卡片上挂着"上次失败"的红点、
+     * 或者一个早已不成立的"3 个待上传"。历史说的是那个已经不存在的目录，留着就是假话。
+     * 默认空实现：单测里的假存储不需要为它存在。
+     */
+    suspend fun forget(emulatorId: String) {}
 }
 
 /** 从 `sync_state` 一行读出的、判定所需的最小投影。 */

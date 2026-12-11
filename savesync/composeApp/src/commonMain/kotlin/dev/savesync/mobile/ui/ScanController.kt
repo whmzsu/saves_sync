@@ -2,6 +2,7 @@ package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.emulator.WholeDirAdapter
+import dev.savesync.mobile.sync.ConfirmOutcome
 import dev.savesync.mobile.sync.CustomProbeResult
 import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.RootCandidate
@@ -95,13 +96,18 @@ data class ScanUiState(
     /** 「手动指定目录」弹窗（v1.24）。 */
     val custom: CustomRootUiState = CustomRootUiState(),
 ) {
-    val selectableCount: Int get() = report?.usableCount ?: 0
+    /** 能勾选的根数：探针通过**且**路径不与已确认的目录重叠。 */
+    val selectableCount: Int get() = report?.emulators?.sumOf { it.usableRoots.size } ?: 0
     val selectedCount: Int get() = selected.size
 }
 
 class ScanController(
     private val scanner: suspend () -> ScanReport,
-    private val confirmer: suspend (List<RootBinding>) -> Int,
+    /**
+     * 落库。返回 [ConfirmOutcome] 而不是条数（v1.37）：被拒的条目必须带着原因回来，
+     * 否则"勾了 2 个、只写了 1 个"在界面上完全看不出来。
+     */
+    private val confirmer: suspend (List<RootBinding>) -> ConfirmOutcome = { ConfirmOutcome() },
     /** 可手动指定目录的类型；空 = 这个构建不支持（老装配处不用改）。 */
     private val customTypes: () -> List<CustomRootType> = { emptyList() },
     /**
@@ -158,10 +164,10 @@ class ScanController(
         // §4.6 简化路径：单模拟器单路径且可信 → 直接确认，但必须告诉用户"已替你确认"
         val auto = report.autoConfirm
         if (auto != null) {
-            val n = runCatching { confirmer(listOf(auto)) }.getOrDefault(0)
-            if (n > 0) {
+            val r = runCatching { confirmer(listOf(auto)) }.getOrNull()
+            if (r != null && r.saved > 0) {
                 _state.value = _state.value.copy(
-                    autoConfirmed = n,
+                    autoConfirmed = r.saved,
                     message = "已自动确认 1 个目录（只找到一个可信路径），可取消后重新选择",
                 )
             }
@@ -207,16 +213,32 @@ class ScanController(
         }
 
         _state.value = current.copy(saving = true, message = null)
-        val written = runCatching { confirmer(chosen) }.getOrElse {
+        val result = runCatching { confirmer(chosen) }.getOrElse {
             _state.value = _state.value.copy(saving = false, message = it.message ?: "保存失败")
             return false
         }
         _state.value = _state.value.copy(
             saving = false,
-            saved = written > 0,
-            message = if (written > 0) "已启用 $written 个目录" else "没有目录被保存（探针均未通过）",
+            saved = result.saved > 0,
+            message = confirmMessage(result),
         )
-        return written > 0
+        return result.saved > 0
+    }
+
+    /**
+     * 保存结果的文案。
+     *
+     * 被拒的条目必须点名：只说"已启用 1 个目录"会让用户以为自己勾的两个都好了，
+     * 少的那条从此静默不同步。所以有拒绝时把第一条原因原样带出来（它已经是人话）。
+     */
+    private fun confirmMessage(r: ConfirmOutcome): String {
+        val first = r.refused.firstOrNull()?.reason
+        return when {
+            r.saved > 0 && r.refused.isEmpty() -> "已启用 ${r.saved} 个目录"
+            r.saved > 0 -> "已启用 ${r.saved} 个目录；另有 ${r.refused.size} 个没保存：$first"
+            first != null -> first
+            else -> "没有目录被保存（探针均未通过）"
+        }
     }
 
     /** 供 UI 显示"已启用"：本次扫描里已经 ACTIVE 的根。 */
@@ -402,15 +424,19 @@ class ScanController(
             return false
         }
         _state.value = _state.value.copy(custom = c.copy(saving = true, refused = null))
-        val written = runCatching { confirmer(listOf(binding)) }.getOrElse {
+        val result = runCatching { confirmer(listOf(binding)) }.getOrElse {
             _state.value = _state.value.copy(
                 custom = _state.value.custom.copy(saving = false, refused = it.message ?: "保存失败"),
             )
             return false
         }
-        if (written <= 0) {
+        if (result.saved <= 0) {
+            // 原因来自服务层（路径重叠会走到这里）：原样展示，别用一句"探针没通过"盖掉真相
             _state.value = _state.value.copy(
-                custom = _state.value.custom.copy(saving = false, refused = "没有保存：探针没通过"),
+                custom = _state.value.custom.copy(
+                    saving = false,
+                    refused = result.refused.firstOrNull()?.reason ?: "没有保存：探针没通过",
+                ),
             )
             return false
         }

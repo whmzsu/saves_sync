@@ -180,7 +180,7 @@ object M3SelfTest {
 
         // ── ② 确认：写 root_binding（ACTIVE + READ_WRITE + 校验时间）───────────
         val written = scanService.confirm(listOfNotNull(candidate?.binding))
-        check("确认：写入 1 条绑定", written == 1, "written=$written")
+        check("确认：写入 1 条绑定", written.saved == 1, "written=${written.saved} ${written.refused.map { it.reason }}")
         val active = bindingStore.activeByEmulator(EMU)
         check("确认：root_binding 有 ACTIVE 行", active.size == 1, "size=${active.size}")
         check("确认：capability=READ_WRITE", active.singleOrNull()?.capability == RootCapability.READ_WRITE)

@@ -314,12 +314,13 @@ private fun RootRow(
     localDayIndex: (Long) -> Long,
     onToggle: () -> Unit,
 ) {
-    val clickable = if (c.usable) Modifier.clickable(onClick = onToggle) else Modifier
+    // 探针没通过 / 路径与别人重叠，都不给勾：勾了也存不进去，而"勾上了却没保存"是最容易被忽略的假象
+    val clickable = if (c.selectable) Modifier.clickable(onClick = onToggle) else Modifier
     Row(
         modifier = Modifier.fillMaxWidth().then(clickable).padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = c.usable)
+        Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = c.selectable)
         Column(modifier = Modifier.weight(1f)) {
             // 路径全文是用户判断对错的唯一锚点：不缩写（UI §4.2 第二条）
             Text(c.binding.displayPath.ifEmpty { c.binding.path }, style = MaterialTheme.typography.bodyMedium)
@@ -338,6 +339,10 @@ private fun RootRow(
             }
             c.warning?.let {
                 Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+            // 路径重叠（v1.37）：整条理由都说出来（谁占了、会怎样），用户才知道该换哪个目录
+            c.conflict?.let {
+                Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             if (c.alreadyActive) {
                 Text(

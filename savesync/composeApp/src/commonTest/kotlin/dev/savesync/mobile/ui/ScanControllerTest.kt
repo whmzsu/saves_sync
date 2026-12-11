@@ -3,9 +3,11 @@ package dev.savesync.mobile.ui
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.sync.ConfirmOutcome
 import dev.savesync.mobile.sync.CustomProbeResult
 import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.EmulatorScan
+import dev.savesync.mobile.sync.RefusedBinding
 import dev.savesync.mobile.sync.RootCandidate
 import dev.savesync.mobile.sync.RootEvidence
 import dev.savesync.mobile.sync.ScanReport
@@ -26,6 +28,7 @@ class ScanControllerTest {
         saveCount: Int = 1,
         alreadyActive: Boolean = false,
         source: RootSource = RootSource.DEFAULT,
+        conflict: String? = null,
     ): RootCandidate {
         val b = RootBinding(
             emulatorId = "ppsspp",
@@ -40,6 +43,7 @@ class ScanControllerTest {
             evidence = RootEvidence(saveCount = saveCount),
             validationMessage = if (usable) null else "目录不可写",
             alreadyActive = alreadyActive,
+            conflict = conflict,
         )
     }
 
@@ -54,7 +58,7 @@ class ScanControllerTest {
     fun `默认全选可用根 不可用根不选`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { scanOf(candidate("/a"), candidate("/b", usable = false)) },
-            confirmer = { 0 },
+            confirmer = { ConfirmOutcome() },
         )
         c.start()
         val s = c.state.value
@@ -68,7 +72,7 @@ class ScanControllerTest {
         var confirmed: List<RootBinding> = emptyList()
         val c = ScanController(
             scanner = { scanOf(candidate("/only")) },
-            confirmer = { confirmed = it; it.size },
+            confirmer = { confirmed = it; ConfirmOutcome(it.size) },
         )
         c.start()
         val s = c.state.value
@@ -83,7 +87,7 @@ class ScanControllerTest {
         var calls = 0
         val c = ScanController(
             scanner = { scanOf(candidate("/a"), candidate("/b")) },
-            confirmer = { calls++; it.size },
+            confirmer = { calls++; ConfirmOutcome(it.size) },
         )
         c.start()
         assertEquals(0, c.state.value.autoConfirmed)
@@ -93,7 +97,7 @@ class ScanControllerTest {
     @Test
     fun `取消与重新选中`() = runBlocking<Unit> {
         val a = candidate("/a")
-        val c = ScanController(scanner = { scanOf(a) }, confirmer = { 0 })
+        val c = ScanController(scanner = { scanOf(a) }, confirmer = { ConfirmOutcome() })
         c.start()
         val key = ScanController.keyOf(a.binding)
         c.toggle(a.binding)
@@ -105,7 +109,7 @@ class ScanControllerTest {
     @Test
     fun `不可用根点选无效`() = runBlocking<Unit> {
         val bad = candidate("/bad", usable = false)
-        val c = ScanController(scanner = { scanOf(bad) }, confirmer = { 0 })
+        val c = ScanController(scanner = { scanOf(bad) }, confirmer = { ConfirmOutcome() })
         c.start()
         c.toggle(bad.binding)
         assertTrue(c.state.value.selected.isEmpty())
@@ -118,7 +122,7 @@ class ScanControllerTest {
         var submitted: List<RootBinding> = emptyList()
         val c = ScanController(
             scanner = { scanOf(a, b) },
-            confirmer = { submitted = it; it.size },
+            confirmer = { submitted = it; ConfirmOutcome(it.size) },
         )
         c.start()
         c.toggle(b.binding)
@@ -133,7 +137,7 @@ class ScanControllerTest {
         val a = candidate("/a")
         val b = candidate("/b")
         var calls = 0
-        val c = ScanController(scanner = { scanOf(a, b) }, confirmer = { calls++; it.size })
+        val c = ScanController(scanner = { scanOf(a, b) }, confirmer = { calls++; ConfirmOutcome(it.size) })
         c.start()
         c.toggle(a.binding)
         c.toggle(b.binding)
@@ -159,12 +163,49 @@ class ScanControllerTest {
     fun `扫描异常落到 error 不留在 loading`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { throw IllegalStateException("没有权限") },
-            confirmer = { 0 },
+            confirmer = { ConfirmOutcome() },
         )
         c.start()
         val s = c.state.value
         assertFalse(s.loading)
         assertEquals("没有权限", s.error)
+    }
+
+    // ── 路径重叠（v1.37）────────────────────────────────────────────────────────
+
+    /**
+     * 与已确认目录重叠的根**连勾都不给勾**：它探针是通的，长相和"可以用的根"一模一样，
+     * 一旦允许勾选、又在保存时被拒，用户只会看到"我勾了它，怎么没生效"。
+     */
+    @Test
+    fun `路径重叠的根默认不选且点不动`() = runBlocking<Unit> {
+        val ok = candidate("/a")
+        val bad = candidate("/a/sub", conflict = "这个目录在「PPSSPP」的存档目录里面（/a）")
+        val c = ScanController(
+            scanner = { scanOf(ok, bad) },
+            confirmer = { ConfirmOutcome(it.size) },
+        )
+        c.start()
+
+        assertEquals(1, c.state.value.selectedCount, "只有不重叠的那个进默认选中")
+        c.toggle(bad.binding)
+        assertEquals(1, c.state.value.selectedCount, "重叠的根点了也不能选中")
+    }
+
+    /** 有被拒条目时不能说"已启用 N 个"就完事——少的那条去哪了必须当面说。 */
+    @Test
+    fun `保存被拒时把服务端给的原因展示出来`() = runBlocking<Unit> {
+        val a = candidate("/a")
+        val reason = "这个目录已经是「小霸王」的存档目录（/a）。同一个目录挂两次…"
+        val c = ScanController(
+            scanner = { scanOf(a) },
+            confirmer = { ConfirmOutcome(saved = 0, refused = listOf(RefusedBinding(it.first(), reason))) },
+        )
+        c.start()
+
+        assertFalse(c.save())
+        assertEquals(reason, c.state.value.message)
+        assertFalse(c.state.value.saved)
     }
 
     // ── 手动指定目录（v1.24）───────────────────────────────────────────────────
@@ -181,7 +222,7 @@ class ScanControllerTest {
         var written = -1
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { written = it.size; it.size },
+            confirmer = { written = it.size; ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> error("不该被调用：用户还没点检查") },
         )
@@ -198,7 +239,7 @@ class ScanControllerTest {
         val written = mutableListOf<RootBinding>()
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { written += it; it.size },
+            confirmer = { written += it; ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> CustomProbeResult.Probed(probed, types.first()) },
         )
@@ -222,7 +263,7 @@ class ScanControllerTest {
     fun `换类型清掉上一次的探针结论`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> CustomProbeResult.Probed(candidate("/a"), types.first()) },
         )
@@ -249,7 +290,7 @@ class ScanControllerTest {
     fun `扫描回来不会关掉已打开的弹窗`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { scanOf(candidate("/a")) },
-            confirmer = { 0 },
+            confirmer = { ConfirmOutcome() },
             customTypes = { types },
         )
         c.openCustom("ppsspp", "/storage/emulated/0/Documents/PSP")
@@ -264,7 +305,7 @@ class ScanControllerTest {
     @Test
     fun `路径被拒绝时说明原因且不能确认`() = runBlocking<Unit> {        val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> CustomProbeResult.Refused("/storage/emulated/0/MyPSP 不存在") },
         )
@@ -284,7 +325,7 @@ class ScanControllerTest {
         var probed = 0
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> probed++; CustomProbeResult.Probed(candidate("/x"), types.last()) },
         )
@@ -302,7 +343,7 @@ class ScanControllerTest {
         val written = mutableListOf<RootBinding>()
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { written += it; it.size },
+            confirmer = { written += it; ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, name, _ ->
                 // 探针按名字派生身份（与 ScanService 一致），这里模拟同样的结果
@@ -338,7 +379,7 @@ class ScanControllerTest {
         var probed = 0
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> probed++; CustomProbeResult.Probed(candidate("/x"), types.last()) },
             customNames = { listOf("小霸王", "GBA") },
@@ -361,7 +402,7 @@ class ScanControllerTest {
     fun `改名字后不再报重名并恢复可检查`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customNames = { listOf("小霸王") },
         )
@@ -383,7 +424,7 @@ class ScanControllerTest {
     fun `修改已存在的自定义目录时不算重名`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customNames = { listOf("小霸王", "GBA") },
         )
@@ -399,7 +440,7 @@ class ScanControllerTest {
     fun `改名会清掉旧探针结论`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, name, _ ->
                 CustomProbeResult.Probed(
@@ -429,7 +470,7 @@ class ScanControllerTest {
     fun `选中目录填入路径且清掉旧探针结论`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             customProber = { _, _, _, _ -> CustomProbeResult.Probed(candidate("/old"), types.first()) },
             pickDirectory = { "/storage/emulated/0/ppsspp/PSP" },
@@ -453,7 +494,7 @@ class ScanControllerTest {
     fun `选择器取消或不支持时保留手填路径并给说明`() = runBlocking<Unit> {
         val c = ScanController(
             scanner = { ScanReport(emptyList(), 0) },
-            confirmer = { it.size },
+            confirmer = { ConfirmOutcome(it.size) },
             customTypes = { types },
             pickDirectory = { null },
         )

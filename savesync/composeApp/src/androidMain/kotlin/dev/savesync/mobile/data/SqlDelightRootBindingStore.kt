@@ -55,6 +55,10 @@ class SqlDelightRootBindingStore(
             q.supersedeOne(emulatorId, rootKey, path)
         }
 
+    override suspend fun deactivate(emulatorId: String) = withContext(Dispatchers.IO) {
+        q.supersedeByEmulator(emulatorId)
+    }
+
     override suspend fun updateProbe(binding: RootBinding) = withContext(Dispatchers.IO) {
         // upsertVerified 只更新探针四列，不碰 state / displayPath / source
         q.upsertVerified(

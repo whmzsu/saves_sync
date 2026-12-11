@@ -176,7 +176,7 @@ object M4SelfTest {
         val candidate = report.emulators.firstOrNull()?.roots?.firstOrNull()
         check("扫描：候选根可写", candidate?.usable == true, candidate?.validationMessage ?: "")
         val written = scanService.confirm(listOfNotNull(candidate?.binding))
-        check("确认：写入 1 条绑定", written == 1, "written=$written")
+        check("确认：写入 1 条绑定", written.saved == 1, "written=${written.saved} ${written.refused.map { it.reason }}")
 
         // ── ② 上传一次，让云端有东西可恢复 ────────────────────────────────────
         val config = SyncConfig(autoSyncEnabled = true, deviceId = deviceId)

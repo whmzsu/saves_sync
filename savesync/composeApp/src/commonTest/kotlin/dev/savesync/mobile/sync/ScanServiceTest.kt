@@ -219,7 +219,7 @@ class ScanServiceTest {
         val usable = report.emulators.single().usableRoots
         assertEquals(1, usable.size)
         val written = svc.confirm(usable.map { it.binding })
-        assertEquals(1, written)
+        assertEquals(1, written.saved, "被拒的只有不可用那条：${written.refused.map { it.reason }}")
         assertEquals(listOf(root), store.activeAll().map { it.path })
         assertTrue(store.activeAll().single().capability == RootCapability.READ_WRITE)
         assertEquals(BindingState.SUPERSEDED, store.stateOf(rootB))
@@ -599,6 +599,120 @@ class ScanServiceTest {
 
         assertTrue(r is CustomProbeResult.Probed)
         assertEquals("custom:超任", (r as CustomProbeResult.Probed).candidate.binding.emulatorId)
+    }
+
+    // ── 路径不许重叠（v1.37）────────────────────────────────────────────────────
+
+    /**
+     * 父目录与子目录同时挂进来，同一批文件会被传两遍（云端两份内容相同、键不同），
+     * 恢复时互相覆盖——而界面上两条都写着"已同步"。所以新增时就要拒。
+     */
+    @Test
+    fun `自定义目录：子目录落进已有目录里就拒绝 且不做探针`() = runBlocking<Unit> {
+        val parent = "/storage/emulated/0/PSP"
+        val child = "$parent/SAVEDATA"
+        val fs = fsWith(parent, child)
+        val store = MemoryBindingStore().apply { activate(customBinding(parent, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, child, "超任") as CustomProbeResult.Refused
+
+        assertTrue(r.reason.contains("里面"), "要说清是嵌在别人的目录里：${r.reason}")
+        assertTrue(r.reason.contains("「小霸王」"), "还要点名是谁占的：${r.reason}")
+    }
+
+    @Test
+    fun `自定义目录：同一目录换个名字也不行`() = runBlocking<Unit> {
+        val dir = "/storage/emulated/0/PSP"
+        val fs = fsWith(dir)
+        val store = MemoryBindingStore().apply { activate(customBinding(dir, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, dir, "超任") as CustomProbeResult.Refused
+
+        assertTrue(r.reason.contains("已经是"), r.reason)
+        assertTrue(r.reason.contains("「小霸王」"), r.reason)
+    }
+
+    /**
+     * 选一个更深的目录当新落点，是"改这一条"，不是"新增一条"。
+     * 判重必须放行，否则用户把自己的目录改到子目录里就再也改不动了。
+     */
+    @Test
+    fun `自定义目录：改自己那条到子目录不算重叠`() = runBlocking<Unit> {
+        val parent = "/storage/emulated/0/PSP"
+        val child = "$parent/sub"
+        val fs = fsWith(parent, child)
+        val store = MemoryBindingStore().apply { activate(customBinding(parent, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, child, "小霸王", allowDuplicateName = true)
+
+        assertTrue(r is CustomProbeResult.Probed, "同一条绑定换路径是「修改」：$r")
+    }
+
+    /**
+     * 落库这一层要能自己判：库里已有的绑定 + **同一批里刚接受的**都要比。
+     * 只跟库里比的话，一次勾中 `/PSP` 与 `/PSP/SAVEDATA` 会双双写进去——正好造成重叠。
+     */
+    @Test
+    fun `确认时同一批里的父子目录只写第一条`() = runBlocking<Unit> {
+        val parent = "/storage/emulated/0/PSP"
+        val child = "$parent/SAVEDATA"
+        val fs = fsWith(parent, child)
+        val (svc, store, _) = customService(fs)
+
+        val r = svc.confirm(
+            listOf(customBinding(parent, "小霸王"), customBinding(child, "超任")),
+        )
+
+        assertEquals(1, r.saved)
+        assertEquals(1, r.refused.size)
+        assertTrue(r.refused.single().reason.contains("里面"), r.refused.single().reason)
+        assertEquals(listOf(parent), store.activeAll().map { it.path }, "子目录不能落库")
+    }
+
+    /** 跨模拟器也要拦：PPSSPP 的根与一个嵌在里面的自定义目录同样是重叠。 */
+    @Test
+    fun `确认时内置根与嵌进去的自定义目录不能并存`() = runBlocking<Unit> {
+        val psp = "/storage/emulated/0/Documents/PSP"
+        val inner = "$psp/SAVEDATA"
+        val fs = fsWith(psp, inner)
+        val store = MemoryBindingStore().apply {
+            activate(binding("ppsspp", path = psp, capability = RootCapability.READ_WRITE))
+        }
+        val (svc, _, _) = customService(fs, store)
+
+        val r = svc.confirm(listOf(customBinding(inner, "小霸王")))
+
+        assertEquals(0, r.saved)
+        assertTrue(r.refused.single().reason.contains("PPSSPP"), r.refused.single().reason)
+    }
+
+    /**
+     * 移除（v1.37）之后名字必须真的空出来：名字的唯一性来自 ACTIVE 行，
+     * 降级之后 `activeAll()` 看不到它，判重与路径都得放行——否则"移除"只是个摆设，
+     * 用户想换个目录重来会被自己的旧名字挡住。
+     */
+    @Test
+    fun `移除之后同名可以重新添加`() = runBlocking<Unit> {
+        val a = "/storage/emulated/0/PSP"
+        val b = "/storage/emulated/0/PSP-backup"
+        val fs = fsWith(a, b)
+        val store = MemoryBindingStore().apply { activate(customBinding(a, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        assertTrue(
+            svc.probeCustomRoot(WholeDirAdapter.ID, b, "小霸王") is CustomProbeResult.Refused,
+            "先确认它本来是被名字挡住的",
+        )
+
+        store.deactivate("custom:小霸王")
+
+        assertTrue(
+            svc.probeCustomRoot(WholeDirAdapter.ID, b, "小霸王") is CustomProbeResult.Probed,
+            "移除后名字释放，重新添加应当通过",
+        )
     }
 }
 

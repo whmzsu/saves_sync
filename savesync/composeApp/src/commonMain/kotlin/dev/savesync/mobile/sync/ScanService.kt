@@ -37,9 +37,34 @@ data class RootCandidate(
      * 真正的存档根下面是 `SAVEDATA/`、`saves/` 或若干 core 目录，撑死几十个。
      */
     val broad: Boolean = false,
+    /**
+     * 路径与已确认的目录重叠（v1.37）：同一目录、或一父一子。
+     *
+     * 非空就是给用户看的拒绝理由（谁占了、会出什么事），它**禁止选中**——
+     * 重叠的两条绑定会让同一批文件被传两遍、恢复时互相覆盖，而界面上两条都写着"已同步"。
+     * 与 [warning] 的区别：warning 可以带着它保存，conflict 不行。
+     */
+    val conflict: String? = null,
 ) {
     val usable: Boolean get() = binding.capability == RootCapability.READ_WRITE
+
+    /** 可以勾选 / 可以落库：探针通过、且路径不与别人重叠。 */
+    val selectable: Boolean get() = usable && conflict == null
 }
+
+/**
+ * 一次确认落库的结果（v1.37）。
+ *
+ * 以前只返回条数，被拒的条目**一声不响地消失**：用户勾了两个目录、按了确认、
+ * 界面说"已启用 2 个"（其实只写了 1 个），少的那条再也不会同步。所以拒绝必须连原因一起回。
+ */
+data class ConfirmOutcome(
+    val saved: Int = 0,
+    /** 没写进去的条目与原因（探针未通过 / 路径重叠），UI 原样展示第一条。 */
+    val refused: List<RefusedBinding> = emptyList(),
+)
+
+data class RefusedBinding(val binding: RootBinding, val reason: String)
 
 /** 一个模拟器实例的扫描结果。 */
 data class EmulatorScan(
@@ -51,7 +76,13 @@ data class EmulatorScan(
     /** `discover` / `locate` 抛异常时的原因；此时 [roots] 通常为空。 */
     val error: String? = null,
 ) {
-    val usableRoots: List<RootCandidate> get() = roots.filter { it.usable }
+    /**
+     * 现在就能确认的根：探针通过且不与别人的目录重叠。
+     *
+     * 名字沿用 `usableRoots`（调用方多），但语义是"可落库"——冲突的根也 `usable`，
+     * 只是不该被写进去，所以这里一并剔掉。
+     */
+    val usableRoots: List<RootCandidate> get() = roots.filter { it.selectable }
 }
 
 /** 一次完整扫描。纯数据，可序列化给 UI 层持有。 */
@@ -75,7 +106,8 @@ data class ScanReport(
             val e = emulators.single()
             if (e.roots.size != 1) return null
             val c = e.roots.single()
-            if (!c.usable || c.alreadyActive) return null
+            // selectable 而不是 usable：与已确认目录重叠的根探针也能通过，但绝不能替用户确认它
+            if (!c.selectable || c.alreadyActive) return null
             // 目录宽得不像存档目录：一律要用户自己点，不替他决定
             if (c.broad) return null
             // 从模拟器配置里读到的路径最可信：即使当前 0 存档也可以直接确认
@@ -133,10 +165,10 @@ class ScanService(
 ) : RootHealthKeeper {
 
     suspend fun scan(): ScanReport {
-        val activeKeys = runCatching { store.activeAll() }
-            .getOrDefault(emptyList())
-            .map { keyOf(it) }
-            .toSet()
+        // 已确认的绑定：既用来标"已启用"，也用来判路径重叠（v1.37）——
+        // 同一批两次读库会有一瞬间的不一致，这里只读一次
+        val active = runCatching { store.activeAll() }.getOrDefault(emptyList())
+        val activeKeys = active.map { keyOf(it) }.toSet()
 
         val out = ArrayList<EmulatorScan>()
         for (adapter in adapters.all()) {
@@ -152,7 +184,8 @@ class ScanService(
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                val candidates = located.distinctBy { it.path }.map { probe(adapter, it, activeKeys) }
+                val candidates = located.distinctBy { it.path }
+                    .map { probe(adapter, it, activeKeys, active) }
                 out += EmulatorScan(
                     adapterId = adapter.id,
                     displayName = instance.displayName,
@@ -180,6 +213,8 @@ class ScanService(
      * 3. 自定义目录（`custom`）**新增时名字不许重**（v1.36）：名字是身份，重名会让旧的那条被
      *    `activate()` 静默取代。改已有那条的目录（[allowDuplicateName] = true）当然要放行——
      *    它与被取代的那条是同一个身份，放行才叫"改"，拦住就叫"永远改不了"。
+     * 4. **路径不许与已确认的目录重叠**（v1.37）：同一目录或一父一子都拒绝。这条对内置模拟器
+     *    的"手动指定目录"同样生效——重叠的后果与是谁加的无关。
      */
     suspend fun probeCustomRoot(
         adapterId: String,
@@ -208,10 +243,7 @@ class ScanService(
             EntryKind.UNREADABLE -> return CustomProbeResult.Refused("$path 存在但读不到（权限被收回）")
         }
 
-        val activeKeys = runCatching { store.activeAll() }
-            .getOrDefault(emptyList())
-            .map { keyOf(it) }
-            .toSet()
+        val active = runCatching { store.activeAll() }.getOrDefault(emptyList())
         // 自定义目录（v1.35）：身份是**用户起的名字**，不是路径——换机后目录多半换了落点，
         // 按路径当键会让云端旧版本对新机器完全失联。名字空则拒绝：没名字就没法跨设备对齐
         val custom = adapterId == WholeDirAdapter.ID
@@ -227,7 +259,7 @@ class ScanService(
             //
             // 判据只看名字，不比路径：同名 + 新路径正是"用户想再挂一个同名目录"，
             // 而那在语义上就是"把这一份存档换到别处去"——想保留原来的就别改名字。
-            val clash = store.activeAll().firstOrNull { b ->
+            val clash = active.firstOrNull { b ->
                 WholeDirAdapter.isCustomEmulatorId(b.emulatorId) &&
                     WholeDirAdapter.sameName(WholeDirAdapter.nameOf(b), label)
             }
@@ -251,21 +283,49 @@ class ScanService(
             source = RootSource.USER_SELECTED,
             customLabel = if (custom) label else null,
         )
-        return CustomProbeResult.Probed(probe(adapter, candidate, activeKeys), type)
+        // 路径判重在探针**之前**：重叠是路径本身的事实，不必先往用户存储里写一个探针文件；
+        // 而且这一步失败时，界面不该显示"探针通过"。
+        // 自己不与自己比：同 (emulatorId, rootKey) 的旧行正是这次要取代的那条。
+        PathOverlap.find(candidate, active)?.let {
+            return CustomProbeResult.Refused(PathOverlap.describe(it))
+        }
+        return CustomProbeResult.Probed(
+            probe(adapter, candidate, active.map { keyOf(it) }.toSet(), active),
+            type,
+        )
     }
 
     /**
      * 保存用户确认的根。**不可用的根直接丢弃**（探针失败还存进去 = 以后每次都同步失败）。
-     * 返回实际写入的条数，UI 用它区分"保存成功"与"全都不可用"。
+     *
+     * v1.37 起逐条判路径重叠：命中的不写、连原因一起回（[ConfirmOutcome.refused]）。
+     * 判据要**逐条累加**——同一批里选了 `/A` 和 `/A/B`，只跟库里已有的比是发现不了的，
+     * 两条会双双落库，正好造成重叠。
      */
-    suspend fun confirm(bindings: List<RootBinding>): Int {
-        var written = 0
-        for (b in bindings) {
-            if (b.capability != RootCapability.READ_WRITE) continue
-            writer.activate(b.copy(state = BindingState.ACTIVE))
-            written++
+    suspend fun confirm(bindings: List<RootBinding>): ConfirmOutcome {
+        // "已经占着"的集合：库里 ACTIVE 的行 + 本次已接受的，后面的条目要跟这两者都比
+        val accepted = ArrayList<RootBinding>().apply {
+            addAll(runCatching { store.activeAll() }.getOrDefault(emptyList()))
         }
-        return written
+        val refused = ArrayList<RefusedBinding>()
+        var saved = 0
+        for (b in bindings) {
+            if (b.capability != RootCapability.READ_WRITE) {
+                refused += RefusedBinding(b, b.note ?: "这个目录现在写不进去，先看探针结论")
+                continue
+            }
+            val clash = PathOverlap.find(b, accepted)
+            if (clash != null) {
+                refused += RefusedBinding(b, PathOverlap.describe(clash))
+                continue
+            }
+            writer.activate(b.copy(state = BindingState.ACTIVE))
+            // 写进去之后它就是"占着这个目录"的那条；同 emulatorId+rootKey 的旧行已被 activate 降级
+            accepted.removeAll { it.emulatorId == b.emulatorId && it.rootKey == b.rootKey }
+            accepted += b.copy(state = BindingState.ACTIVE)
+            saved++
+        }
+        return ConfirmOutcome(saved = saved, refused = refused)
     }
 
     /**
@@ -379,6 +439,8 @@ class ScanService(
         adapter: dev.savesync.mobile.spi.EmulatorAdapter,
         candidate: RootBinding,
         activeKeys: Set<String>,
+        /** 已确认的绑定：判路径重叠用（v1.37）。 */
+        active: List<RootBinding> = emptyList(),
     ): RootCandidate {
         val v = validator.validate(candidate.path, candidate.emulatorId)
         val binding = candidate.withValidation(
@@ -417,6 +479,8 @@ class ScanService(
             warning = listOfNotNull(v.warning, broadNote).joinToString("；").ifEmpty { null },
             alreadyActive = keyOf(binding) in activeKeys,
             broad = broad,
+            // 与已确认目录重叠：能探通、但一律不许选（v1.37）
+            conflict = PathOverlap.find(binding, active)?.let { PathOverlap.describe(it) },
         )
     }
 

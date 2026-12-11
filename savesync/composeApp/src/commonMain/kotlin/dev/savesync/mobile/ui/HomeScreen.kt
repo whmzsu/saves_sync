@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -27,11 +29,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.savesync.mobile.emulator.WholeDirAdapter
 
 /**
  * 主页（UI §4.2）：**启动即主页，不走向导**。
@@ -55,6 +63,13 @@ fun HomeScreen(
     onAddCustom: () -> Unit = {},
     /** 改某个模拟器的目录：带上它的 emulatorId、当前绝对路径、显示名，进独立的改目录页（v1.26）。 */
     onEditRoot: (String, String, String) -> Unit = { _, _, _ -> },
+    /**
+     * 移除某个模拟器（v1.37）：只撤本机绑定，本地存档与云端版本都不动。
+     *
+     * 每种模拟器都要有入口——以前只有「加」没有「减」，一个配错的目录会永远留在列表里，
+     * 自定义目录的名字还会被永久占住（名字即身份）。
+     */
+    onRemove: (EmulatorRow) -> Unit = {},
     /** 换机下拉（UI §4.9）：云端有、本机没有的存档。 */
     onRestore: () -> Unit = {},
     onSyncAll: () -> Unit = {},
@@ -62,6 +77,10 @@ fun HomeScreen(
     onToggleAuto: (Boolean) -> Unit = {},
     onSettings: () -> Unit = {},
 ) {
+    // 「移除」要先问一次：它是这一屏唯一会改变"同步哪些目录"的动作，误触的代价是
+    // "以为还在同步、其实早就没同步了"——这类失败最晚才被发现。
+    var pendingRemove by remember { mutableStateOf<EmulatorRow?>(null) }
+
     Scaffold(
         topBar = {
             Row(
@@ -162,6 +181,7 @@ fun HomeScreen(
                                 // 「改」= 改这个模拟器的存档目录（v1.26）。现在进独立页，只针对这一个模拟器，
                                 // 不再复用扫描页（那会在背景里列出一堆无关的模拟器）
                                 onEdit = { onEditRoot(row.emulatorId, row.absolutePath, row.displayName) },
+                                onRemove = { pendingRemove = row },
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -185,6 +205,66 @@ fun HomeScreen(
             }
         }
     }
+
+    pendingRemove?.let { row ->
+        RemoveDialog(
+            row = row,
+            onDismiss = { pendingRemove = null },
+            onConfirm = {
+                pendingRemove = null
+                onRemove(row)
+            },
+        )
+    }
+}
+
+/**
+ * 「移除这个模拟器」的确认框（v1.37）。
+ *
+ * 必须逐条说清**不动什么**：用户点"移除"时最怕的是"会不会把存档删了"。
+ * 三件事各自成立——本地文件不删、云端版本不删、只是这台设备不再同步它。
+ * 自定义目录还要多说一句名字被释放：名字即身份，用户靠这句话才敢放心重加。
+ */
+@Composable
+private fun RemoveDialog(row: EmulatorRow, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val custom = WholeDirAdapter.isCustomEmulatorId(row.emulatorId)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移除「${row.displayName}」？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    if (row.rootCount > 1) {
+                        "这台设备以后不再同步这 ${row.rootCount} 个目录。本地存档文件不会被删除，云端版本也都还在。"
+                    } else {
+                        "这台设备以后不再同步这个目录。本地存档文件不会被删除，云端版本也都还在。"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    row.path,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    if (custom) {
+                        "名字「${row.displayName}」会被释放，可以再用。想要回来：重新添加同名目录，" +
+                            "云端那批版本会重新对上。"
+                    } else {
+                        "想要回来：重新扫描并确认这个模拟器即可。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("移除", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 /**
@@ -396,6 +476,7 @@ private fun EmulatorRowCard(
     syncing: Boolean,
     onSyncOne: () -> Unit,
     onEdit: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -405,17 +486,29 @@ private fun EmulatorRowCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 标题可压缩：右侧「同步」「修改存档目录」文案较长，窄屏时让标题先让步、按钮不被挤掉
+                // 标题可压缩：右侧三个动作文案较长，窄屏时让标题先让步（超长名字省略，路径下面有全文）、
+                // 按钮不被挤掉。三个按钮统一收紧内边距，省下的宽度全给标题
                 Text(
                     row.displayName,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onSyncOne, enabled = !syncing && row.state != RowState.UNKNOWN) {
+                val dense = PaddingValues(horizontal = 6.dp)
+                TextButton(
+                    onClick = onSyncOne,
+                    enabled = !syncing && row.state != RowState.UNKNOWN,
+                    contentPadding = dense,
+                ) {
                     Text("同步")
                 }
-                TextButton(onClick = onEdit) { Text("修改存档目录") }
+                TextButton(onClick = onEdit, contentPadding = dense) { Text("修改存档目录") }
+                // 移除放在最后、用错误色：它是这一行唯一不可撤销的动作（撤了不会自动回来）
+                TextButton(onClick = onRemove, contentPadding = dense) {
+                    Text("移除", color = MaterialTheme.colorScheme.error)
+                }
             }
             // 路径全文：优先折行，不省略（UI §4.2 第二条）
             Text(

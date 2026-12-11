@@ -246,6 +246,11 @@ class MemoryBindingStore : RootBindingStore, RootBindingWriter {
         rows[key]?.let { rows[key] = it.copy(state = BindingState.SUPERSEDED) }
     }
 
+    override suspend fun deactivate(emulatorId: String) {
+        rows.keys.filter { rows.getValue(it).emulatorId == emulatorId }
+            .forEach { rows[it] = rows.getValue(it).copy(state = BindingState.SUPERSEDED) }
+    }
+
     override suspend fun updateProbe(binding: RootBinding) {
         val key = k(binding)
         val old = rows[key] ?: return

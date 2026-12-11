@@ -36,7 +36,7 @@ class AppContainer(
     val newScanController: () -> ScanController = {
         ScanController(
             scanner = { dev.savesync.mobile.sync.ScanReport(emptyList(), 0) },
-            confirmer = { 0 },
+            confirmer = { dev.savesync.mobile.sync.ConfirmOutcome() },
         )
     },
     val setAutoSync: suspend (Boolean) -> Unit = {},
@@ -44,6 +44,13 @@ class AppContainer(
     val setPeriodMinutes: suspend (Int) -> Unit = {},
     /** 设置页：单个模拟器的自动同步开关（故障隔离用，默认全开）。 */
     val setEmulatorEnabled: suspend (String, Boolean) -> Unit = { _, _ -> },
+    /**
+     * 主页「移除」（v1.37）：撤掉这个模拟器在本机的全部绑定。
+     *
+     * 只撤绑定：本地存档文件不删、云端版本不删。移除后主页不再出现这张卡片，
+     * 自定义目录的名字也随之释放（名字的唯一性来自 ACTIVE 行）。
+     */
+    val removeEmulator: suspend (String) -> Unit = {},
     /** 设置页「本机」里的版本号；空串 = 未注入，界面显示 "—" 而不是编一个。 */
     val appVersion: String = "",
     /** 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。 */
