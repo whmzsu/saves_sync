@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
+import dev.savesync.mobile.data.AndroidProcessProbe
 import dev.savesync.mobile.data.AndroidClock
 import dev.savesync.mobile.data.AndroidCredentialStore
 import dev.savesync.mobile.data.DatabaseFactory
@@ -50,6 +51,7 @@ import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.DavPreflight
 import dev.savesync.mobile.spi.CredentialStore
 import dev.savesync.mobile.sync.BackupPlace
+import dev.savesync.mobile.sync.BackupRestoreService
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsageService
 import dev.savesync.mobile.sync.CloudPullService
@@ -282,6 +284,19 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) { listFolderApps(row) }
             },
             openFolderWith = { row, app -> openFolderWith(row, app) },
+            // 本地还原：先用选中那份覆盖当前存档，覆盖前照例再备份一份（失败即中止）
+            restoreLocalBackup = { row, file ->
+                withContext(Dispatchers.IO) {
+                    BackupRestoreService(
+                        bindings = bindingStore,
+                        fs = base.fileOps(),
+                        appBackupRoot = filesDir.absolutePath + "/savesync-backup",
+                        clock = clock,
+                        adapters = base.adapterRegistry(),
+                        running = { pkg -> AndroidProcessProbe.isRunning(this@MainActivity, pkg) },
+                    ).restore(row.emulatorId, backupPath = file.path, keep = settingsStore.backupKeep())
+                }
+            },
             // 移除只动绑定与同步状态：本地文件与云端版本都不碰（界面上那句确认文案是这么承诺的）
             removeEmulator = { id ->
                 withContext(Dispatchers.IO) {

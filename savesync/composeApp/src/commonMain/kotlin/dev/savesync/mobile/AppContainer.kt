@@ -6,8 +6,11 @@ import dev.savesync.mobile.net.DavConfig
 import dev.savesync.mobile.net.DavPreflight
 import dev.savesync.mobile.net.PreflightReport
 import dev.savesync.mobile.spi.CredentialStore
+import dev.savesync.mobile.sync.BackupRestoreResult
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
+import dev.savesync.mobile.sync.BackupFile
+import dev.savesync.mobile.sync.RestoreRefusal
 import dev.savesync.mobile.ui.CloudConfigController
 import dev.savesync.mobile.ui.FolderApp
 import dev.savesync.mobile.ui.FolderApps
@@ -72,6 +75,15 @@ class AppContainer(
      * 因为"没打开"有好几种原因，混成一句"失败"用户没法排查。
      */
     val openFolderWith: suspend (BackupRow, FolderApp) -> OpenFolderResult = { _, _ -> OpenFolderResult.NO_APP },
+    /**
+     * 用某一份本地备份覆盖当前存档（v1.44）。
+     *
+     * 覆盖前会先把当前存档再备份一份；备份失败就中止，目标一个字节不动。
+     * 结果按 [BackupRestoreResult] 分类——"模拟器还开着"和"写了一半"要分开说。
+     */
+    val restoreLocalBackup: suspend (BackupRow, BackupFile) -> BackupRestoreResult = { _, _ ->
+        BackupRestoreResult.Refused(RestoreRefusal.NO_BINDING)
+    },
     /**
      * 主页「移除」（v1.37）：撤掉这个模拟器在本机的全部绑定。
      *

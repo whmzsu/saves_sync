@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.domain.CloudConfig
+import dev.savesync.mobile.sync.BackupFile
 import dev.savesync.mobile.sync.BackupPlace
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
@@ -79,6 +81,10 @@ fun SettingsScreen(
     folderPicker: FolderPicker? = null,
     onPickFolderApp: (FolderApp) -> Unit = {},
     onDismissFolderPicker: () -> Unit = {},
+    /** 本地还原（v1.44）：明细里点某一份的「还原」。确认在弹窗里做过，这里只管执行。 */
+    onRestoreLocal: (BackupRow, BackupFile) -> Unit = { _, _ -> },
+    /** 正在还原的那一份的路径；非 null 时按钮显示"还原中…"并禁用，防止连点两次。 */
+    restoringPath: String? = null,
 ) {
     Scaffold(
         topBar = {
@@ -106,7 +112,14 @@ fun SettingsScreen(
         ) {
             CloudSection(cloud, onOpenCloud)
             SyncSection(state, onToggleAuto, onPickPeriod)
-            BackupSection(backup, onPickBackupKeep, onOpenBackupFolder, formatBackupTime)
+            BackupSection(
+                usage = backup,
+                onPickKeep = onPickBackupKeep,
+                onOpenFolder = onOpenBackupFolder,
+                formatTime = formatBackupTime,
+                onRestoreLocal = onRestoreLocal,
+                restoringPath = restoringPath,
+            )
             EmulatorSection(state, onToggleEmulator)
             DeviceSection(deviceId, appVersion)
             Spacer(Modifier.height(8.dp))
@@ -319,11 +332,16 @@ private fun BackupSection(
     onPickKeep: (Int) -> Unit,
     onOpenFolder: (BackupRow) -> Unit,
     formatTime: (Long) -> String,
+    onRestoreLocal: (BackupRow, BackupFile) -> Unit,
+    restoringPath: String?,
 ) {
     // 点一行先给"明细"：一次能看到几份、各多大、什么时候的，比跳文件管理器再自己找更直接。
     // 目录本身已经叫 `savesync-bak`（v1.41 起不再隐藏），文件管理器里看得到、删得掉，
     // 明细弹窗里仍留了「用文件管理器打开」当第二条路
     var detail by remember { mutableStateOf<BackupRow?>(null) }
+
+    // 还原是覆盖动作：先关明细、再弹确认，不让两层对话框叠在一起（看着像出 bug）
+    var confirm by remember { mutableStateOf<Pair<BackupRow, BackupFile>?>(null) }
 
     SectionCard("备份") {
         Text(
@@ -408,10 +426,28 @@ private fun BackupSection(
         BackupDetailDialog(
             row = row,
             formatTime = formatTime,
+            restoringPath = restoringPath,
             onDismiss = { detail = null },
             onOpenFolder = {
                 detail = null
                 onOpenFolder(row)
+            },
+            onRestore = { file ->
+                detail = null
+                confirm = row to file
+            },
+        )
+    }
+
+    confirm?.let { (row, file) ->
+        LocalRestoreConfirmDialog(
+            row = row,
+            file = file,
+            formatTime = formatTime,
+            onDismiss = { confirm = null },
+            onConfirm = {
+                confirm = null
+                onRestoreLocal(row, file)
             },
         )
     }
@@ -427,8 +463,10 @@ private fun BackupSection(
 private fun BackupDetailDialog(
     row: BackupRow,
     formatTime: (Long) -> String,
+    restoringPath: String?,
     onDismiss: () -> Unit,
     onOpenFolder: () -> Unit,
+    onRestore: (BackupFile) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -456,23 +494,34 @@ private fun BackupDetailDialog(
                     ) {
                         shown.forEach { file ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    file.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(file.name, style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        // 时间戳是文件名的全部含义，直接翻成人话，不让人去数 13 位数字
+                                        formatTime(file.stamp).ifBlank { formatBackupStamp(file.stamp) },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Text(
                                     formatBytes(file.bytes),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                Spacer(Modifier.width(8.dp))
+                                val busy = restoringPath == file.path
+                                TextButton(
+                                    onClick = { onRestore(file) },
+                                    // 一次只还原一份：两份同时写同一个槽位，结果取决于谁先写完
+                                    enabled = restoringPath == null,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        if (busy) "还原中…" else "还原",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
                             }
-                            Text(
-                                // 时间戳是文件名的全部含义，直接翻成人话，不让人去数 13 位数字
-                                formatTime(file.stamp).ifBlank { formatBackupStamp(file.stamp) },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
                     if (row.files.size > shown.size) {
@@ -508,6 +557,57 @@ private fun BackupDetailDialog(
 
 /** 明细里最多列几条（再多就该去文件管理器了，弹窗里滚 50 行没有意义）。 */
 private const val MAX_DETAIL_ROWS = 20
+
+/**
+ * 用某一份备份覆盖当前存档前的确认（v1.44）。
+ *
+ * 这是本 App 里少见的"会改动用户文件"的按钮，所以三句话必须都在：
+ * ① 用哪一份、什么时候的；② 覆盖范围（同名覆盖、不删本地多出来的）；③ 失败会怎样。
+ * 最后一句红字是硬要求——模拟器开着时还原，等于白做，用户却会以为已经退回去了。
+ */
+@Composable
+private fun LocalRestoreConfirmDialog(
+    row: BackupRow,
+    file: BackupFile,
+    formatTime: (Long) -> String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("用这一份覆盖当前存档？") },
+        text = {
+            Column {
+                Text(file.name, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "${formatTime(file.stamp).ifBlank { formatBackupStamp(file.stamp) }} · " +
+                        formatBytes(file.bytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "会用这一份覆盖 ${row.displayName} 现在的存档。" +
+                        "同名文件覆盖，本地多出来的文件保留，不会被删。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "覆盖前会先把现在的存档再备份一份；备份失败就中止，一个字节都不动。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "先完全退出 ${row.displayName}：它还开着的话，退出时会把刚还原的存档覆盖回去。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("还原") } },
+    )
+}
 
 /**
  * `<毫秒时间戳>` → 人话。

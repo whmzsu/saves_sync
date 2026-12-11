@@ -13,8 +13,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.SyncScope
+import dev.savesync.mobile.sync.BackupRestoreResult
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
+import dev.savesync.mobile.sync.RestoreRefusal
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
 import dev.savesync.mobile.ui.EditRootScreen
@@ -256,6 +258,8 @@ fun App(container: AppContainer, startAt: String? = null) {
                     var folderNotice by remember(s) { mutableStateOf<FolderNotice?>(null) }
                     // v1.43：点备份目录先问"这台手机上有谁能打开它"，多于一个就摆出来让人选
                     var folderPicker by remember(s) { mutableStateOf<FolderPicker?>(null) }
+                    // v1.44：正在还原的那一份（按钮据此显示"还原中…"，同一时刻只还原一份）
+                    var restoringPath by remember(s) { mutableStateOf<String?>(null) }
                     val measureBackup: suspend () -> Unit = {
                         backup = runCatching { container.loadBackupUsage() }
                             .getOrElse { BackupUsage(error = it.message ?: "统计备份占用失败") }
@@ -370,6 +374,67 @@ fun App(container: AppContainer, startAt: String? = null) {
                         onDismissFolderPicker = { folderPicker = null },
                         folderNotice = folderNotice,
                         onDismissFolderNotice = { folderNotice = null },
+                        restoringPath = restoringPath,
+                        onRestoreLocal = { row, file ->
+                            scope.launch {
+                                restoringPath = file.path
+                                val result = container.restoreLocalBackup(row, file)
+                                restoringPath = null
+                                folderNotice = when (result) {
+                                    is BackupRestoreResult.Done -> FolderNotice(
+                                        title = "已还原",
+                                        text = buildString {
+                                            append("已把 ${file.name} 写回 ${result.target}。")
+                                            result.safetyBackup?.let {
+                                                append("\n\n覆盖前的存档也留了一份：")
+                                                append(it.substringAfterLast('/'))
+                                                append("。")
+                                            }
+                                            append("\n\n下次同步会把它当成本地新版本上传到云端。")
+                                        },
+                                        path = null,
+                                    )
+                                    is BackupRestoreResult.Refused -> when (result.cause) {
+                                        RestoreRefusal.RUNNING -> FolderNotice(
+                                            title = "先退出 ${row.displayName}",
+                                            text = "${row.displayName} 还开着。现在还原，它退出时会把刚写进去的" +
+                                                "存档覆盖回去，等于白做。完全退出后再点一次。",
+                                            path = null,
+                                        )
+                                        RestoreRefusal.NOT_FOUND -> FolderNotice(
+                                            title = "这份备份已经不在了",
+                                            text = "可能被清理掉或者手动删了。关掉这个弹窗再看一眼明细，还剩哪几份。",
+                                            path = null,
+                                        )
+                                        RestoreRefusal.NO_BINDING -> FolderNotice(
+                                            title = "找不到对应的存档目录",
+                                            text = "这个模拟器可能已经移除，或者改过存档目录。去主页确认一下它还在不在。",
+                                            path = null,
+                                        )
+                                        RestoreRefusal.UNSAFE -> FolderNotice(
+                                            title = "这份备份的路径对不上，没有还原",
+                                            text = "它不在这个模拟器的备份目录里，或者算出来的目标会跑到目录外面。" +
+                                                "为了安全，这次什么都没做。",
+                                            path = file.path,
+                                        )
+                                        RestoreRefusal.SAFETY_BACKUP_FAILED -> FolderNotice(
+                                            title = "覆盖前的备份失败，已中止",
+                                            text = "当前存档一个字节都没动。多半是磁盘满了或者目录写不进去，" +
+                                                "腾点空间再试。",
+                                            path = row.path,
+                                        )
+                                        RestoreRefusal.WRITE_FAILED -> FolderNotice(
+                                            title = "还原没有写完",
+                                            text = "写回时出错了，目标目录里可能只更新了一部分文件。" +
+                                                "去文件管理器看一眼，必要时用刚才那份备份重来。",
+                                            path = result.detail ?: row.path,
+                                        )
+                                    }
+                                }
+                                // 还原会产生一份新的"覆盖前备份"，占用数字必须重新量
+                                measureBackup()
+                            }
+                        },
                     )
                 }
 

@@ -70,6 +70,14 @@ object SaveBackup {
         relative: String,
         stamp: Long,
         keep: Int = KEEP,
+        /**
+         * 这一次清理时**不许删**的条目（v1.44，本地还原用）。
+         *
+         * 为什么需要：用户点「还原」的那一刻，我们会先把他当前的存档再备份一份；
+         * 如果恰好 keep=1 且他选中的正是最旧的那份，清理就会把**还原源**删掉，
+         * 紧接着的写回只能失败。保护一份的代价是这一次多留一份，下次清理自然收掉。
+         */
+        protect: String? = null,
     ): String? {
         val rel = relative.trim('/')
         if (rel.isEmpty()) return null
@@ -89,8 +97,35 @@ object SaveBackup {
             EntryKind.MISSING, EntryKind.UNREADABLE -> false
         }
         if (!ok) return null
-        prune(fs, base, rel, keep.coerceAtLeast(1))
+        prune(fs, base, rel, keep.coerceAtLeast(1), protect)
         return dest
+    }
+
+    /**
+     * 把一份备份写回 [target]（v1.44 本地还原）。
+     *
+     * 语义与「从云端恢复」的写回保持一致：**同名覆盖、本地多出来的文件保留**——
+     * 不做删除。退回旧档时顺手把用户后来生成的文件删掉，等于替用户执行删除，
+     * 风险远大于"多留几个文件"。
+     *
+     * @return `false` = 没写成（备份读不到 / 目标写不进）。调用方必须当成失败报出来，
+     *         不能因为"看起来写了一点"就说成功。
+     */
+    fun restoreTo(fs: FileOps, backup: String, target: String): Boolean {
+        val dest = target.trimEnd('/')
+        if (dest.isEmpty()) return false
+        return when (fs.kind(backup)) {
+            EntryKind.FILE -> {
+                ensureDirs(fs, dest.substringBeforeLast('/', ""))
+                fs.readBytes(backup)?.let { fs.writeBytes(dest, it) } ?: false
+            }
+            EntryKind.DIRECTORY -> {
+                // 目标位置成了文件（槽位类型变过）：先删掉，否则目录建不出来
+                if (fs.kind(dest) == EntryKind.FILE && !fs.delete(dest)) return false
+                copyTree(fs, backup, dest)
+            }
+            EntryKind.MISSING, EntryKind.UNREADABLE -> false
+        }
     }
 
     /**
@@ -125,7 +160,7 @@ object SaveBackup {
      * 整目录自定义根）的备份**本身是目录**，安卓的 `File.delete()` 删不掉非空目录——
      * 会静默失败，于是"只留 N 份"对目录槽位就是一句空话，旧备份无限累积。
      */
-    private fun prune(fs: FileOps, base: String, rel: String, keep: Int) {
+    private fun prune(fs: FileOps, base: String, rel: String, keep: Int, protect: String?) {
         val parent = "$base/${rel.substringBeforeLast('/', "")}".trimEnd('/')
         val prefix = rel.substringAfterLast('/') + ".bak-"
         val mine = fs.list(parent)?.filter { it.name.startsWith(prefix) } ?: return
@@ -133,6 +168,8 @@ object SaveBackup {
         // 时间戳是毫秒，长度随年代变化，按数值排而不是字典序
         mine.sortedByDescending { it.name.removePrefix(prefix).toLongOrNull() ?: 0L }
             .drop(keep)
+            // 正在被还原的那一份不删：删了它，紧接着的写回就没有源了
+            .filter { it.path != protect }
             .forEach { deleteTree(fs, it.path) }
     }
 
