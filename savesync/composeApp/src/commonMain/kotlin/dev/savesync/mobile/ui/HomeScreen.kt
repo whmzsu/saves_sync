@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -93,18 +94,30 @@ fun HomeScreen(
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
                 }
-                Button(
-                    onClick = onSyncAll,
-                    enabled = state.ready && !syncing,
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                ) {
-                    Text(
-                        when {
-                            syncing -> syncingLabel ?: "同步中…"
-                            state.pendingTotal > 0 -> "同步存档（${state.pendingTotal}）"
-                            else -> "同步存档"
-                        }
-                    )
+                // 底部 = 数据往返的两个方向：上（同步存档，主）/ 下（从云端恢复，次）。
+                // 恢复在换机场景是第一件要做的事，所以它必须一直在，且不能只在
+                // 列表非空时出现——新设备列表空空如也时，恰恰最需要它。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = onRestore,
+                        modifier = Modifier.height(56.dp),
+                    ) {
+                        Text("从云端恢复")
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Button(
+                        onClick = onSyncAll,
+                        enabled = state.ready && !syncing,
+                        modifier = Modifier.weight(1f).height(56.dp),
+                    ) {
+                        Text(
+                            when {
+                                syncing -> syncingLabel ?: "同步中…"
+                                state.pendingTotal > 0 -> "同步存档（${state.pendingTotal}）"
+                                else -> "同步存档"
+                            }
+                        )
+                    }
                 }
             }
         },
@@ -159,12 +172,13 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // 换机场景的入口放在这里而不是底部大按钮：它是低频动作，
-                            // 但必须随手可及——新设备上"什么都没有"时，用户第一眼要找的就是它
-                            TextButton(onClick = onRestore) { Text("从云端恢复") }
-                            Spacer(Modifier.weight(1f))
+                            // 这两个都是"维护这一屏列表"的动作：一个全机重扫，一个手动补一个。
+                            // 「从云端恢复」不在这里（v1.34）——它是数据搬运（云端→本机），
+                            // 与底部的「同步存档」才是一对；和三步引导里"扫描模拟器"并排，
+                            // 会被读成"再扫一遍"的同类动作。
                             TextButton(onClick = onAddCustom) { Text("添加自定义") }
                             TextButton(onClick = onScan) { Text("重新扫描") }
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
