@@ -2,6 +2,9 @@
 .fixtures/
 savesync/.shots/
 
+# WorkBuddy 本地工作日志与项目记忆，不进仓库
+.workbuddy/
+
 # 构建产物与本地环境
 build/
 .gradle/
