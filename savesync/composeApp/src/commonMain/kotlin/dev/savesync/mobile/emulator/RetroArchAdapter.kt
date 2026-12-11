@@ -29,6 +29,12 @@ import dev.savesync.mobile.spi.PackageInventory
  * saves/snes9x/Super Mario World.srm    ← 分层（sort_savefiles_enable = true）
  * saves/Super Mario World.srm           ← 扁平（false）
  * ```
+ *
+ * **两个根（v1.46）**：`saves/` 与 `states/` 是兄弟目录，各绑一条。
+ * 只绑 `saves/` 的那一版在真机上漏掉了整批即时存档（斑鸠 4.4 MB、超级马里奥 4 68 KB
+ * 都在 `states/` 里，既扫不到也传不上），因为 RA 默认把 `savestate_directory`
+ * 指向 `states/`，而不是 `saves/`。代价：有 `states/` 的机器扫描页会给出**两个候选**，
+ * 不再走"单根自动确认"那条捷径——两个目录都得让用户看一眼。
  */
 class RetroArchAdapter(
     private val fs: FileOps,
@@ -45,7 +51,7 @@ class RetroArchAdapter(
         "com.retroarch.aarch64.googleplay",
     )
 
-    private val rootSpec = RootSpec(
+    private val savesSpec = RootSpec(
         key = ROOT_KEY,
         label = "RetroArch 存档目录",
         defaultTemplate = "$home/RetroArch/saves",
@@ -54,6 +60,28 @@ class RetroArchAdapter(
         structure = DirStructure(),
         hintDirs = listOf("$home/RetroArch/saves"),
     )
+
+    /**
+     * 即时存档目录（v1.46）。
+     *
+     * RA 的 `savestate_directory` 默认就是 `states/`，与 `saves/` 平级；
+     * 不绑它，`.state` / `.state.auto` 根本进不了扫描，即时存档就永远同步不到。
+     */
+    private val statesSpec = RootSpec(
+        key = ROOT_KEY_STATES,
+        label = "RetroArch 即时存档目录",
+        defaultTemplate = "$home/RetroArch/states",
+        structure = DirStructure(),
+        hintDirs = listOf("$home/RetroArch/states"),
+    )
+
+    /** 两个根 + 各自在 `retroarch.cfg` 里的键。顺序即扫描页顺序：存档在前，即时存档在后。 */
+    private val plans = listOf(
+        RootPlan(savesSpec, CFG_KEY),
+        RootPlan(statesSpec, CFG_KEY_STATES),
+    )
+
+    private data class RootPlan(val spec: RootSpec, val cfgKey: String)
 
     override suspend fun discover(): List<EmulatorInstance> {
         val installed = inventory.installed()
@@ -68,25 +96,35 @@ class RetroArchAdapter(
     }
 
     override suspend fun locate(instance: EmulatorInstance): List<RootBinding> {
-        val existing = instance.roots.filter { it.rootKey == ROOT_KEY }
+        val existing = instance.roots.filter { p -> plans.any { it.spec.key == p.rootKey } }
         if (existing.isNotEmpty()) return existing
 
-        // L2：retroarch.cfg 里的 savefile_directory（在 {androidData} 下，免 root 读不到）
-        val pkg = instance.packageName
-        if (pkg != null) readCfgRoot(pkg)?.let { return listOf(it) }
-
-        // L3：只认一个候选——RA 的存档目录没有骨架可验，多给几个 hint 只会制造假命中
-        return rootSpec.hintDirs.mapNotNull { skeletonBinding(it) }
+        // `retroarch.cfg` 只读一次，两个根各取自己那个键（L2：在 {androidData} 下，免 root 读不到）
+        val cfgText = instance.packageName?.let { fs.readText(cfgPath(it), MAX_CFG_BYTES) }
+        // L3：每个根各自找候选——saves 找不到不代表 states 不在（反过来也一样）。
+        // 每个根只认一个 hint：RA 的目录没有骨架可验，多给几个 hint 只会制造假命中
+        return plans.mapNotNull { plan ->
+            val fromCfg = cfgText?.let { keyValue(it, plan.cfgKey) }?.let { bindingFromCfg(plan, it) }
+            fromCfg ?: plan.spec.hintDirs.firstNotNullOfOrNull { skeletonBinding(plan.spec, it) }
+        }
     }
 
     override suspend fun detectedRoot(instance: EmulatorInstance, rootKey: String): RootBinding? {
-        if (rootKey != ROOT_KEY) return null
+        val plan = plans.firstOrNull { it.spec.key == rootKey } ?: return null
         val pkg = instance.packageName ?: return null
-        return readCfgRoot(pkg)
+        val text = fs.readText(cfgPath(pkg), MAX_CFG_BYTES) ?: return null
+        val raw = keyValue(text, plan.cfgKey) ?: return null
+        return bindingFromCfg(plan, raw)
     }
 
     override suspend fun identify(binding: RootBinding): List<SaveSlot> {
-        if (binding.rootKey != ROOT_KEY) return emptyList()
+        // states 根只认即时存档：万一里面混进 `.srm`，它会和 saves 根下同名的电池存档
+        // 抢同一个 (gameId, slotPath)——两条绑定各说各的"已同步"，云端却只有一份
+        val statesOnly = when (binding.rootKey) {
+            ROOT_KEY -> false
+            ROOT_KEY_STATES -> true
+            else -> return emptyList()
+        }
         if (binding.capability != RootCapability.READ_WRITE) return emptyList()
 
         val entries = fs.list(binding.path) ?: return emptyList()
@@ -101,11 +139,11 @@ class RetroArchAdapter(
                 val core = entry.name
                 for (f in fs.list(entry.path) ?: emptyList()) {
                     if (f.isDirectory || f.name.startsWith(".")) continue
-                    slotOf(f, core, f.name, f.size, f.lastModified)?.let { out += it }
+                    slotOf(f, core, f.name, f.size, f.lastModified, statesOnly)?.let { out += it }
                 }
             } else {
                 if (entry.name.startsWith(".") || SaveBackup.isBackupDir(entry.name)) continue
-                slotOf(entry, null, entry.name, entry.size, entry.lastModified)?.let { out += it }
+                slotOf(entry, null, entry.name, entry.size, entry.lastModified, statesOnly)?.let { out += it }
             }
         }
         return out.sortedBy { it.relativePath }
@@ -121,10 +159,13 @@ class RetroArchAdapter(
         fileName: String,
         size: Long,
         mtime: Long,
+        /** true = 这个槽位在 `states/` 根下，电池存档一律不认（见 [identify]）。 */
+        statesOnly: Boolean = false,
     ): SaveSlot? {
         val isBattery = BATTERY_EXTS.any { fileName.endsWith(it, ignoreCase = true) }
         val stateMatch = STATE_RE.find(fileName)
         if (!isBattery && stateMatch == null) return null
+        if (isBattery && statesOnly) return null
 
         val stem = if (isBattery) {
             fileName.substringBeforeLast('.')
@@ -157,6 +198,18 @@ class RetroArchAdapter(
         )
     }
 
+    /**
+     * 槽位属于哪个根（v1.46）：即时存档在 `states/`，其余在 `saves/`。
+     *
+     * 恢复时靠它挑写回目录。只按扩展名判：云端槽位路径里没有根的信息，
+     * 而 `.state` / `.state.auto` / `.state1` 本来就只可能来自 `states/`
+     * （配置成"与存档同目录"的机器上，saves 根照样能识别它们，不会丢槽位）。
+     */
+    override fun rootKeyOfSlot(slotPath: String): String? {
+        val name = slotPath.substringAfterLast('/')
+        return if (STATE_RE.containsMatchIn(name)) ROOT_KEY_STATES else ROOT_KEY
+    }
+
     override suspend fun writeBack(slot: SaveSlot, source: ResourceRef): Result<Unit> {
         val target = (slot.localRef as? ResourceRef.FsPath)?.path
             ?: return Result.failure(IllegalArgumentException("RetroArch 槽位必须是文件系统路径"))
@@ -171,34 +224,32 @@ class RetroArchAdapter(
 
     // -------------------------------------------------------------------- 内部
 
-    private fun skeletonBinding(dir: String): RootBinding? {
-        val match = rootSpec.structure.matchAt(fs, dir) ?: return null
+    private fun skeletonBinding(spec: RootSpec, dir: String): RootBinding? {
+        val match = spec.structure.matchAt(fs, dir) ?: return null
         return RootBinding(
             emulatorId = id,
-            rootKey = ROOT_KEY,
+            rootKey = spec.key,
             path = fs.canonical(dir),
             displayPath = AdapterIo.displayPath(home, dir),
             source = RootSource.DEFAULT,
             capability = RootCapability.UNKNOWN,
             note = if (match.evidence == 0) {
-                "目录存在，但没有骨架可验证它确实是 RetroArch 的存档目录，请确认"
+                "目录存在，但没有骨架可验证它确实是「${spec.label}」，请确认"
             } else {
                 null
             },
         )
     }
 
-    private fun readCfgRoot(pkg: String): RootBinding? {
-        val cfg = "$home/Android/data/$pkg/files/$CFG_FILE"
-        val text = fs.readText(cfg, maxBytes = MAX_CFG_BYTES) ?: return null
-        val raw = keyValue(text, CFG_KEY) ?: return null
+    /** 从 `retroarch.cfg` 的一个路径键还原绑定；值不是绝对路径时返回 null（交给 hint 兜底）。 */
+    private fun bindingFromCfg(plan: RootPlan, raw: String): RootBinding? {
         // RA 用 "default" / ":" 表示"没设，用内置默认值"，此时配置里没有可用信息
         if (raw == "default" || raw == ":" || !raw.startsWith("/")) return null
         val path = fs.canonical(raw)
         val exists = fs.kind(path) == EntryKind.DIRECTORY
         return RootBinding(
             emulatorId = id,
-            rootKey = ROOT_KEY,
+            rootKey = plan.spec.key,
             path = path,
             displayPath = AdapterIo.displayPath(home, path),
             source = RootSource.DETECTED,
@@ -206,6 +257,8 @@ class RetroArchAdapter(
             note = if (exists) null else "RetroArch 配置里写的是这个路径，但它当前不存在",
         )
     }
+
+    private fun cfgPath(pkg: String) = "$home/Android/data/$pkg/files/$CFG_FILE"
 
     /** `retroarch.cfg` 是 `key = "value"`，值带引号；解析保持最小，不做完整 INI。 */
     private fun keyValue(text: String, key: String): String? {
@@ -227,9 +280,14 @@ class RetroArchAdapter(
     companion object {
         const val ID = "retroarch"
         const val ROOT_KEY = "saves"
+
+        /** 即时存档根（v1.46）：`states/`，`saves/` 的兄弟目录。 */
+        const val ROOT_KEY_STATES = "states"
+
         const val DEFAULT_HOME = "/storage/emulated/0"
         const val CFG_FILE = "retroarch.cfg"
         const val CFG_KEY = "savefile_directory"
+        const val CFG_KEY_STATES = "savestate_directory"
 
         /** 部分核心用 `.sav` 而不是 `.srm`（两者都是电池存档）。 */
         private val BATTERY_EXTS = listOf(".srm", ".sav")

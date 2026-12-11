@@ -237,7 +237,7 @@ class HomeRepositoryTest {
 
         val row = data.rows.single()
         assertTrue(row.needsReconfirm, "有 ACTIVE 行却写不进去 = 坏了，不是'从没同步过'")
-        assertEquals("/psp", data.brokenRows.single().path)
+        assertEquals("/psp", data.brokenRoots.single().path)
         assertEquals("无法访问 /psp（权限不足）", row.note, "原因要原样透出给横幅")
         assertFalse(data.hasWritableRoot)
         assertFalse(data.ready, "一个都写不进去时同步按钮必须置灰，否则点了也是空跑")
@@ -255,10 +255,33 @@ class HomeRepositoryTest {
         val data = repo(b, cloud = cfg()).load()
 
         assertEquals(2, data.rows.size)
-        assertEquals(1, data.brokenRows.size)
-        assertEquals("retroarch", data.brokenRows.single().emulatorId)
+        assertEquals(1, data.brokenRoots.size)
+        assertEquals("retroarch", data.brokenRoots.single().displayName)
         assertTrue(data.hasWritableRoot)
         assertTrue(data.ready, "还有一个好根，不该拦着不让同步")
+    }
+
+    @Test
+    fun `同一个模拟器两个根 只坏一个时也要报出来`() = runBlocking<Unit> {
+        // v1.46 的现实形态：RetroArch 的 saves/ 好好的，states/ 被删了。
+        // 按模拟器粒度判"整行坏了"会把这条吞掉——即时存档从此静默不同步，卡片仍写着已同步
+        val b = MemoryBindingStore().apply {
+            activate(binding("retroarch", rootKey = "saves", path = "/ra/saves"))
+            activate(
+                binding("retroarch", rootKey = "states", path = "/ra/states", capability = RootCapability.INVALID)
+                    .copy(note = "目录不存在或无法访问")
+            )
+        }
+        val data = repo(b, cloud = cfg()).load()
+
+        val row = data.rows.single()
+        assertFalse(row.needsReconfirm, "还有一个根能写，同步照样能跑")
+        assertEquals(2, row.roots.size)
+        assertEquals(listOf("游戏存档", "即时存档"), row.roots.map { it.label }, "多根时每行要标用途")
+        assertEquals(listOf(true, false), row.roots.map { it.writable })
+        assertEquals("/ra/states", data.brokenRoots.single().path)
+        assertEquals("即时存档", data.brokenRoots.single().label)
+        assertTrue(data.hasWritableRoot)
     }
 
     // ── v1.28：设置页"各模拟器"开关 ─────────────────────────────────────────

@@ -152,7 +152,7 @@ fun HomeScreen(
             Spacer(Modifier.height(8.dp))
             RhythmBar(state, now, syncing, onToggleAuto)
             // 坏掉的根必须先于列表出现：否则用户只看到"N 个存档"变成 0，以为档没了
-            BrokenBanner(state.brokenRows, onScan)
+            BrokenBanner(state.brokenRoots, onScan)
             Spacer(Modifier.height(16.dp))
 
             when {
@@ -268,15 +268,18 @@ private fun RemoveDialog(row: EmulatorRow, onDismiss: () -> Unit, onConfirm: () 
 }
 
 /**
- * 坏掉的根（v1.21）：确认过、现在探针不通过。
+ * 坏掉的根（v1.21；v1.46 起逐根列出）。
  *
  * 用 `errorContainer` 而不是普通提示色：这是"同步会静默跳过你的存档"级别的事实，
  * 与"还没连云盘"那种待办不是同一类。文案必须说清**已确认的目录现在打不开**，
  * 而不是笼统的"出错了"——否则用户会去查云盘、查网络，唯独不会想到目录。
+ *
+ * 按根列出而不是按模拟器：RetroArch 有 `saves/` 与 `states/` 两个根，
+ * 只有 `states/` 坏掉时，按模拟器报会被"另一个根还好好的"吞掉。
  */
 @Composable
-private fun BrokenBanner(rows: List<EmulatorRow>, onScan: () -> Unit) {
-    if (rows.isEmpty()) return
+private fun BrokenBanner(roots: List<BrokenRootRow>, onScan: () -> Unit) {
+    if (roots.isEmpty()) return
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         shape = RoundedCornerShape(12.dp),
@@ -284,20 +287,20 @@ private fun BrokenBanner(rows: List<EmulatorRow>, onScan: () -> Unit) {
     ) {
         Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
             Text(
-                "有 ${rows.size} 个存档目录现在打不开，同步会跳过它们",
+                "有 ${roots.size} 个存档目录现在打不开，同步会跳过它们",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
-            rows.take(2).forEach { r ->
+            roots.take(2).forEach { r ->
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "${r.displayName} · ${r.path}",
+                    listOfNotNull(r.displayName, r.label, r.path).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
                 Text(
-                    r.note ?: "目录不可用",
+                    r.note,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
@@ -510,12 +513,31 @@ private fun EmulatorRowCard(
                     Text("移除", color = MaterialTheme.colorScheme.error)
                 }
             }
-            // 路径全文：优先折行，不省略（UI §4.2 第二条）
-            Text(
-                row.path + if (row.rootCount > 1) "（${row.rootCount} 个目录）" else "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 路径全文：优先折行，不省略（UI §4.2 第二条）。
+            // 多根时逐条列出并带上用途（v1.46）：RetroArch 的 `states/` 排在第二行，
+            // 只显示第一个路径的话，第二个根坏掉在界面上完全看不出来
+            if (row.roots.size > 1) {
+                row.roots.forEach { root ->
+                    Text(
+                        text = buildString {
+                            append(listOfNotNull(root.label, root.path).joinToString(" · "))
+                            if (!root.writable) append("（打不开）")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (root.writable) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
+            } else {
+                Text(
+                    row.path,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             // 坏掉的根：原样展示探针给的原因，不翻译成"出错了"
             if (row.needsReconfirm && row.note != null) {
                 Text(

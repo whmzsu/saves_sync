@@ -9,10 +9,11 @@ import dev.savesync.mobile.sync.Clock
 import dev.savesync.mobile.sync.EmulatorNames
 import dev.savesync.mobile.sync.LocalSnapshotStore
 import dev.savesync.mobile.sync.RootBindingStore
+import dev.savesync.mobile.sync.RootLabels
 import dev.savesync.mobile.sync.SettingsStore
 import dev.savesync.mobile.sync.SyncStateStore
 
-/** 一行 = 一个模拟器（多个 root 合并到一行，路径显示主 root）。 */
+/** 一行 = 一个模拟器（多个 root 合并到一行，路径逐条列出）。 */
 data class EmulatorRow(
     val emulatorId: String,
     val displayName: String,
@@ -48,6 +49,40 @@ data class EmulatorRow(
      * 以为自己的档没了。
      */
     val needsReconfirm: Boolean = false,
+    /**
+     * 这一行名下的每个根（v1.46）。
+     *
+     * 为什么必须有：RetroArch 现在有两个根（`saves/` + `states/`）。只显示第一个路径时，
+     * 第二个一旦坏掉（目录被删、权限被收回）界面上**一点痕迹都没有**——
+     * 即时存档会静默停止同步，而卡片仍然写着"已同步"。所以每个根的路径与健康状态都要能看见。
+     */
+    val roots: List<RootRow> = emptyList(),
+)
+
+/**
+ * 卡片里的一个存档根（v1.46）。
+ *
+ * @param label 用途（"游戏存档" / "即时存档"）；模拟器只有一个根时为 null——单根不需要区分。
+ * @param writable 探针结论是否可写。`false` 且不是"从没确认过"时就是坏根。
+ */
+data class RootRow(
+    val path: String,
+    val label: String? = null,
+    val writable: Boolean = true,
+    val note: String? = null,
+)
+
+/**
+ * 一个打不开的根（v1.46）：横幅要能点名到"哪个模拟器的哪个目录"。
+ *
+ * 以前只有一个根时，只要它坏了就等于整个模拟器坏了；现在 RetroArch 有两个根，
+ * 坏的是 `states/` 而 `saves/` 正常——按模拟器粒度报会漏掉，所以这里按根列。
+ */
+data class BrokenRootRow(
+    val displayName: String,
+    val label: String?,
+    val path: String,
+    val note: String,
 )
 
 /** 状态点：绿=已同步 / 黄=待上传 / 红=错误 / 灰=未确认（UI §4.2）。 */
@@ -92,15 +127,26 @@ data class HomeData(
     val confirmedRootCount: Int get() = rows.sumOf { it.rootCount }
 
     /**
-     * 坏掉的根（确认过但当前写不进去）。
+     * 坏掉的根（确认过但当前写不进去），逐**根**列出（v1.46）。
      *
      * 主页要显式提示：一个都不提示的话，用户看到的只是"N 个存档"变成 0，
-     * 而"0"在同步工具里是最吓人的数字。
+     * 而"0"在同步工具里是最吓人的数字。按根而不是按模拟器，是因为 RetroArch 有两个根，
+     * 只有 `states/` 坏掉时按模拟器粒度会被 `saves/` 正常这件事盖掉。
      */
-    val brokenRows: List<EmulatorRow> get() = rows.filter { it.needsReconfirm }
+    val brokenRoots: List<BrokenRootRow>
+        get() = rows.flatMap { r ->
+            r.roots.filter { !it.writable }.map { root ->
+                BrokenRootRow(
+                    displayName = r.displayName,
+                    label = root.label,
+                    path = root.path,
+                    note = root.note ?: "目录不可用",
+                )
+            }
+        }
 
     /** 还有可写的根吗——决定 `[同步存档]` 是否只剩一个错误提示。 */
-    val hasWritableRoot: Boolean get() = rows.any { !it.needsReconfirm && it.rootCount > 0 }
+    val hasWritableRoot: Boolean get() = rows.any { r -> r.roots.any { it.writable } }
 
     val ready: Boolean get() = cloudConfigured && hasWritableRoot
 
@@ -163,6 +209,16 @@ class HomeRepository(
             // 全量成功会同时写 per-emulator 行；但若那行是旧版本写的（只有 '*' 有值），
             // 回落到全局成功时间，避免"刚同步完却显示灰点"
             val effectiveSuccess = st.lastSuccessAt ?: global.lastSuccessAt
+            // 多根时给每个根标用途（RetroArch 的 saves/states）；单根不标，省一行噪音
+            val multi = group.size > 1
+            val roots = group.map { b ->
+                RootRow(
+                    path = b.path,
+                    label = if (multi) RootLabels.of(emulatorId, b.rootKey) else null,
+                    writable = b.capability == RootCapability.READ_WRITE,
+                    note = b.note,
+                )
+            }
             EmulatorRow(
                 emulatorId = emulatorId,
                 // 自定义目录优先用用户起的名字；没起名退回目录名。
@@ -188,6 +244,7 @@ class HomeRepository(
                 note = group.firstOrNull { it.note != null }?.note,
                 // 有 ACTIVE 行却一个都写不进去 = 确认过、现在坏了（从没确认过的行根本不在 rows 里）
                 needsReconfirm = writable.isEmpty(),
+                roots = roots,
             )
         }.sortedBy { it.displayName }
 

@@ -1,6 +1,7 @@
 package dev.savesync.mobile.sync
 
 import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 
 /**
@@ -33,4 +34,21 @@ object EmulatorNames {
 
     /** 自定义目录连名字都没留下时的兜底标题（不许出现空标题的卡片）。 */
     const val CUSTOM_FALLBACK = "自定义目录"
+}
+
+/**
+ * 一个根的**用途**（v1.46）：`rootKey` 是内部键（`saves` / `states`），不能直接给用户看。
+ *
+ * 只在"同一个模拟器下有多个根"时才派上用场——RetroArch 有两个根时，主页上会出现两行路径，
+ * 只写路径的话用户得自己认出哪个是即时存档；单根时不显示标签，多一行字只是噪音。
+ * 没有登记的组合返回 null（例如 PPSSPP 的 `memstick` / `sdcard`：它们都是"存档目录"，
+ * 差别只在路径，标签反而会让人以为功能不同）。
+ */
+object RootLabels {
+
+    fun of(emulatorId: String, rootKey: String): String? = when {
+        emulatorId == RetroArchAdapter.ID && rootKey == RetroArchAdapter.ROOT_KEY_STATES -> "即时存档"
+        emulatorId == RetroArchAdapter.ID && rootKey == RetroArchAdapter.ROOT_KEY -> "游戏存档"
+        else -> null
+    }
 }

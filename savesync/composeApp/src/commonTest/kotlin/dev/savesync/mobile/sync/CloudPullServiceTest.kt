@@ -237,6 +237,73 @@ class CloudPullServiceTest {
         assertTrue(error!!.message!!.contains("网络不通"))
     }
 
+    /**
+     * v1.46：RetroArch 有两个可写根（`saves/` + `states/`）。
+     *
+     * 云端槽位只记 `(gameId, slotPath)`，不记来自哪个根。若"取第一个可写根"，
+     * `.state` 会被写进 `saves/`——写入成功、界面显示已恢复，模拟器却从 `states/` 读，
+     * 用户进游戏看到的还是旧档。这条钉住"按槽位挑根"。
+     */
+    @Test
+    fun `多根模拟器按槽位挑根 即时存档落在 states`() = runTest {
+        val fs = MemoryFs().mkdir("/ra/saves").mkdir("/ra/states").mkdir(tempDir)
+        val backend = FakeDavBackend(fs)
+        val refs = listOf(
+            RemoteSlotRef("retroarch:mgba/Pokemon", "mgba/Pokemon.state", SlotKind.FILE),
+            RemoteSlotRef("retroarch:mgba/Pokemon", "mgba/Pokemon.srm", SlotKind.FILE),
+        )
+        backend.seed("retroarch:mgba/Pokemon", "mgba/Pokemon.state", "STATE".encodeToByteArray(), 1_000L)
+        backend.seed("retroarch:mgba/Pokemon", "mgba/Pokemon.srm", "BATTERY".encodeToByteArray(), 1_000L)
+        val bindings = MemoryBindingStore().apply {
+            activate(multiRootBinding("saves", "/ra/saves"))
+            activate(multiRootBinding("states", "/ra/states"))
+        }
+        val versions = MemoryVersionStore()
+        val enumerator = FakeEnumerator(refs)
+        val service = CloudPullService(
+            backend = backend,
+            enumerator = enumerator,
+            adapters = FakeRegistry(listOf(TwoRootAdapter())),
+            bindings = bindings,
+            snapshots = MemorySnapshotStore(),
+            versions = versions,
+            fs = fs,
+            clock = FakeClock(),
+            tempDir = tempDir,
+            manifest = ManifestPublisher(versions, enumerator, "me-device"),
+        )
+
+        val plan = service.plan().getOrThrow()
+
+        val state = plan.items.first { it.ref.slotPath.endsWith(".state") }
+        val battery = plan.items.first { it.ref.slotPath.endsWith(".srm") }
+        assertEquals("/ra/states", state.rootPath, "即时存档必须写回 states/，否则模拟器读不到")
+        assertEquals("/ra/states/mgba/Pokemon.state", state.localPath)
+        assertEquals("/ra/saves", battery.rootPath)
+        assertEquals("/ra/saves/mgba/Pokemon.srm", battery.localPath)
+    }
+
+    private fun multiRootBinding(rootKey: String, path: String) = RootBinding(
+        emulatorId = "retroarch",
+        rootKey = rootKey,
+        path = path,
+        displayPath = path,
+        source = RootSource.USER_SELECTED,
+        capability = RootCapability.READ_WRITE,
+    )
+
+    /** 两个根的模拟器：靠扩展名说清槽位属于哪个 rootKey。 */
+    private class TwoRootAdapter : EmulatorAdapter {
+        override val id = "retroarch"
+        override val packageNames = listOf("fake.retroarch")
+        override suspend fun discover() = emptyList<EmulatorInstance>()
+        override suspend fun locate(instance: EmulatorInstance) = emptyList<RootBinding>()
+        override suspend fun identify(binding: RootBinding) = emptyList<SaveSlot>()
+        override suspend fun writeBack(slot: SaveSlot, source: ResourceRef) = Result.success(Unit)
+        override fun rootKeyOfSlot(slotPath: String): String? =
+            if (slotPath.endsWith(".state")) "states" else "saves"
+    }
+
     // ── pull ────────────────────────────────────────────────────────────────────
 
     @Test

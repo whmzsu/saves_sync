@@ -22,6 +22,7 @@ class RetroArchAdapterTest {
 
     private val home = "/storage/emulated/0"
     private val saves = "$home/RetroArch/saves"
+    private val states = "$home/RetroArch/states"
     private val pkg = "com.retroarch.aarch64"
 
     private fun adapter(
@@ -136,7 +137,7 @@ class RetroArchAdapterTest {
                 """.trimIndent(),
             )
 
-        val root = adapter(fs).discover().single().roots.single()
+        val root = adapter(fs).discover().single().roots.first { it.rootKey == "saves" }
 
         assertEquals(custom, root.path)
         assertEquals(RootSource.DETECTED, root.source)
@@ -148,7 +149,7 @@ class RetroArchAdapterTest {
             .mkdir(saves)
             .writeText("$home/Android/data/$pkg/files/retroarch.cfg", "savefile_directory = \"default\"")
 
-        val root = adapter(fs).discover().single().roots.single()
+        val root = adapter(fs).discover().single().roots.first { it.rootKey == "saves" }
 
         assertEquals(RootSource.DEFAULT, root.source, "default 表示没设过，退回默认模板")
         assertEquals(saves, root.path)
@@ -158,7 +159,7 @@ class RetroArchAdapterTest {
     fun `存档目录存在但没有骨架时要提示确认`() = runBlocking<Unit> {
         val fs = MemoryFs().mkdir(saves)
 
-        val root = adapter(fs).discover().single().roots.single()
+        val root = adapter(fs).discover().single().roots.first { it.rootKey == "saves" }
 
         assertEquals(RootSource.DEFAULT, root.source)
         assertTrue(root.note != null, "空目录无法自证是 RA 的存档目录")
@@ -169,6 +170,83 @@ class RetroArchAdapterTest {
         val fs = MemoryFs().mkdir(saves)
 
         assertTrue(adapter(fs, installed = emptyList()).discover().isEmpty())
+    }
+
+    // ------------------------------------------------------------------ states 根（v1.46）
+
+    @Test
+    fun `saves 与 states 各是一个根`() = runBlocking<Unit> {
+        // 真机形态：RetroArch/saves 与 RetroArch/states 是兄弟目录，即时存档在后者
+        val fs = MemoryFs().mkdir(saves).mkdir(states)
+
+        val roots = adapter(fs).discover().single().roots
+
+        assertEquals(listOf("saves", "states"), roots.map { it.rootKey }, "存档在前，即时存档在后")
+        assertEquals(listOf(saves, states), roots.map { it.path })
+        // 两个根都没有骨架可验：都要请用户确认，不能静默采用
+        assertTrue(roots.all { it.note != null })
+    }
+
+    @Test
+    fun `states 目录不存在时只给 saves 一个候选`() = runBlocking<Unit> {
+        val fs = MemoryFs().mkdir(saves)
+
+        val roots = adapter(fs).discover().single().roots
+
+        assertEquals(listOf("saves"), roots.map { it.rootKey }, "没建过即时存档就不该凭空多一个根")
+    }
+
+    @Test
+    fun `配置里的 savestate_directory 生效`() = runBlocking<Unit> {
+        val custom = "$home/MyStates"
+        val fs = MemoryFs()
+            .mkdir(saves)
+            .mkdir(custom)
+            .writeText(
+                "$home/Android/data/$pkg/files/retroarch.cfg",
+                """
+                savefile_directory = "default"
+                savestate_directory = "$custom"
+                """.trimIndent(),
+            )
+
+        val roots = adapter(fs).discover().single().roots
+        val statesRoot = roots.first { it.rootKey == "states" }
+
+        assertEquals(custom, statesRoot.path)
+        assertEquals(RootSource.DETECTED, statesRoot.source)
+    }
+
+    @Test
+    fun `states 根只认即时存档 混进来的电池存档不算槽位`() = runBlocking<Unit> {
+        // 若把 states/ 里的 .srm 也认成电池存档，它会与 saves/ 下同名的槽位抢
+        // 同一个 (gameId, slotPath)：两条绑定各说各的"已同步"，云端只有一份
+        val fs = MemoryFs()
+            .write("$states/mgba/Pokemon Emerald.state", ByteArray(8))
+            .write("$states/mgba/Pokemon Emerald.srm", ByteArray(8))
+
+        val slots = adapter(fs).identify(binding(rootKey = "states", path = states))
+
+        assertEquals(listOf("mgba/Pokemon Emerald.state"), slots.map { it.relativePath })
+        assertEquals(SaveKind.STATE, slots.single().saveKind)
+        assertEquals("ra-mgba", slots.single().variant)
+    }
+
+    @Test
+    fun `同一个游戏的两份存档分居两个根 互不遮挡`() = runBlocking<Unit> {
+        val fs = MemoryFs()
+            .write("$saves/mgba/Pokemon Emerald.srm", ByteArray(8))
+            .write("$states/mgba/Pokemon Emerald.state", ByteArray(8))
+        val a = adapter(fs)
+
+        val battery = a.identify(binding(rootKey = "saves", path = saves))
+        val state = a.identify(binding(rootKey = "states", path = states))
+
+        // gameId 相同是对的：一个游戏就是一份身份；靠 slotPath 区分两个槽位
+        assertEquals("retroarch:mgba/Pokemon Emerald", battery.single().game.gameId)
+        assertEquals(battery.single().game.gameId, state.single().game.gameId)
+        assertEquals("mgba/Pokemon Emerald.srm", battery.single().relativePath)
+        assertEquals("mgba/Pokemon Emerald.state", state.single().relativePath)
     }
 
     // ------------------------------------------------------------------ writeBack
@@ -206,11 +284,15 @@ class RetroArchAdapterTest {
         )
     }
 
-    private fun binding(capability: RootCapability = RootCapability.READ_WRITE) = RootBinding(
+    private fun binding(
+        capability: RootCapability = RootCapability.READ_WRITE,
+        rootKey: String = "saves",
+        path: String = saves,
+    ) = RootBinding(
         emulatorId = "retroarch",
-        rootKey = "saves",
-        path = saves,
-        displayPath = "RetroArch/saves",
+        rootKey = rootKey,
+        path = path,
+        displayPath = "RetroArch/$rootKey",
         source = RootSource.USER_SELECTED,
         capability = capability,
     )

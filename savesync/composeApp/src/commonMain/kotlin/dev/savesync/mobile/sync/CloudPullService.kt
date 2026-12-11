@@ -205,24 +205,52 @@ class CloudPullService(
                     "请先在云端检查 save-sync/games/ 下有哪些目录，确认无误后再重试。",
             )
         }
-        val bindingCache = HashMap<String, RootBinding?>()
+        val bindingCache = HashMap<String, List<RootBinding>>()
         val items = refs.map { ref ->
             val adapter = adapters.byGameId(ref.gameId)
             // 自定义目录的 emulatorId 就是 gameId（名字即身份），一个名字一个绑定；
-            // 内置模拟器仍按 adapter.id 查（一个模拟器一条可用根）
+            // 内置模拟器仍按 adapter.id 查
             val bindingOwner = if (adapter?.id == WholeDirAdapter.ID) ref.gameId else adapter?.id
-            val binding = adapter?.let {
+            // 一个模拟器可能有两个可写根（v1.46：RetroArch 的 saves/ + states/），
+            // 必须逐槽位挑，不能"取第一个"——见 pickBinding
+            val roots = adapter?.let {
                 bindingCache.getOrPut(bindingOwner!!) {
                     bindings.activeByEmulator(bindingOwner!!)
-                        .firstOrNull { b -> b.capability == RootCapability.READ_WRITE }
+                        .filter { b -> b.capability == RootCapability.READ_WRITE }
                 }
-            }
-            buildItem(ref, adapter, binding)
+            }.orEmpty()
+            buildItem(ref, adapter, pickBinding(adapter, roots, ref))
         }
         PullPlan(
             items = items.sortedWith(compareBy({ it.emulatorName }, { it.displayName })),
             scannedAt = now,
         )
+    }
+
+    /**
+     * 这个云端槽位该写进哪个根（v1.46）。
+     *
+     * 为什么不能"取第一个可写根"：RetroArch 有 `saves/` 与 `states/` 两个根，
+     * 云端槽位只记 `(gameId, slotPath)`。随便挑一个，`.state` 会被写进 `saves/`——
+     * 写入成功、界面显示"已恢复"，模拟器却从 `states/` 读，用户进游戏一看还是旧档。
+     *
+     * 三级判据，按可信度从高到低：
+     * 1. **本地已经有这个文件**：两个根都绑着时，文件在哪就是哪（同机恢复最准）
+     * 2. **适配器说它属于哪个 rootKey**（`rootKeyOfSlot`）：新设备上本地空空，只能靠扩展名
+     * 3. 第一个可写根：单根模拟器的老行为，也是"两个根都没匹配上"时的兜底
+     */
+    private fun pickBinding(
+        adapter: EmulatorAdapter?,
+        roots: List<RootBinding>,
+        ref: RemoteSlotRef,
+    ): RootBinding? {
+        if (adapter == null || roots.isEmpty()) return null
+        if (roots.size == 1) return roots.single()
+        val safePath = if (isSafeRelativePath(ref.slotPath)) ref.slotPath else return roots.first()
+        roots.firstOrNull { join(it.path, safePath).let { p -> fs.kind(p) != EntryKind.MISSING } }
+            ?.let { return it }
+        val key = runCatching { adapter.rootKeyOfSlot(safePath) }.getOrNull()
+        return roots.firstOrNull { it.rootKey == key } ?: roots.first()
     }
 
     private suspend fun buildItem(

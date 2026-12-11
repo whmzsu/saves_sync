@@ -62,4 +62,16 @@ interface EmulatorAdapter {
      * 领域层不碰 `Bitmap`。
      */
     suspend fun iconPathOf(slot: SaveSlot): String? = null
+
+    /**
+     * 可选（v1.46）：这个槽位属于哪个 `rootKey`。
+     *
+     * 云端只记 `(gameId, slotPath)`，**不记它来自哪个根**——单根模拟器无所谓，
+     * 但有了第二个根（RetroArch 的 `saves/` + `states/`）就必须说清楚：
+     * 恢复时若随便取第一个可写根，`.state` 会被写进 `saves/`，写是写成功了，
+     * 模拟器却从 `states/` 读，用户只会看到"恢复完成、进游戏还是旧档"。
+     *
+     * 默认 `null` = 由调用方决定（单根 / 这个适配器不区分）。同样是加可选方法，不改老适配器。
+     */
+    fun rootKeyOfSlot(slotPath: String): String? = null
 }
