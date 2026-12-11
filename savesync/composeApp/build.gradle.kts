@@ -78,9 +78,12 @@ android {
         // 以前只进不出，"90 天可回滚"是句空话）；0.3.7 = 第三个模拟器 DraStic（NDS，
         // 骨架 + 文件型槽位，路径三候选探测）；0.3.8 = 恢复页认领错模拟器（`nds:` 落到兜底
         // 被当成 PPSSPP，档明明在本地却写"云端有·本地没有"）+ 扫描页同 rootKey 多候选
-        // 默认全勾、后一条把前一条顶掉（PPSSPP 因此显示 0 个存档）。versionCode 每次发版必须 +1
-        versionCode = 11
-        versionName = "0.3.8"
+        // 默认全勾、后一条把前一条顶掉（PPSSPP 因此显示 0 个存档）；0.3.9 = 第四个模拟器
+        // melonDS（NDS，根就是 ROM 目录，只认同名 ROM 配对的 .sav/.ml0-.ml8，写回有
+        // 扩展名白名单——这个目录里躺着 ROM，写错名字毁的是游戏本体）。
+        // versionCode 每次发版必须 +1
+        versionCode = 12
+        versionName = "0.3.9"
     }
 
     signingConfigs {

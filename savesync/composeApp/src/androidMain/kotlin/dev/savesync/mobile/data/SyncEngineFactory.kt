@@ -3,6 +3,7 @@ package dev.savesync.mobile.data
 import android.content.Context
 import dev.savesync.mobile.db.SaveSyncDb
 import dev.savesync.mobile.emulator.DrasticAdapter
+import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -56,6 +57,9 @@ class SyncEngineFactory(
         RetroArchAdapter(fs, inventory),
         // NDS（v1.58）：备份/即时两个子目录同根，骨架强；路径有三种说法，靠多候选探测
         DrasticAdapter(fs, inventory),
+        // NDS（v1.60）：melonDS 的根就是 ROM 目录本身（.sav/.mlN 与 ROM 混放），
+        // 只认"同名 ROM + .sav"配对；写回有扩展名白名单，绝不动 ROM
+        MelonDsAdapter(fs, inventory),
         // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
         WholeDirAdapter(fs),
     )
@@ -95,6 +99,21 @@ class SyncEngineFactory(
                 label = "整个目录",
                 rootKey = "dir",
                 pathHint = "/storage/emulated/0/…",
+            )
+            // NDS 两家（v1.60 补齐）：DraStic 可能有 SD 卡/改名目录，melonDS 的 ROM 目录
+            // 更没约定（用户自己用文件选择器挑的），自动探测常常一个都不中——
+            // 没有"手动指定"这条路，用户就只能干看着扫描页说"没找到"
+            DrasticAdapter.ID -> CustomRootType(
+                adapterId = DrasticAdapter.ID,
+                label = "DraStic",
+                rootKey = DrasticAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/DraStic",
+            )
+            MelonDsAdapter.ID -> CustomRootType(
+                adapterId = MelonDsAdapter.ID,
+                label = "melonDS 的 ROM 目录",
+                rootKey = MelonDsAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/Roms/NDS",
             )
             else -> null
         }

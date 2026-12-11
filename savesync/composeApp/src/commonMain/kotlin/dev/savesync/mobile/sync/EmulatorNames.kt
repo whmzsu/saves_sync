@@ -19,6 +19,11 @@ object EmulatorNames {
 
         emulatorId == "ppsspp" -> "PPSSPP"
         emulatorId == "retroarch" -> "RetroArch"
+        // v1.60 补齐：DraStic 之前一直靠兜底的"首字母大写"碰巧显示对了（DraStic），
+        // 所以没暴露；melonDS 一进去就变成 "Melonds"——品牌名的大小写不是靠兜底能猜对的。
+        // 加新适配器时**必须**在这里登记，兜底只负责"别把内部 id 原样抛给用户"。
+        emulatorId == "drastic" -> "DraStic"
+        emulatorId == "melonds" -> "melonDS"
 
         // 未知适配器（注册表扩展 / 老数据）：至少首字母大写，别把内部 id 原样抛给用户
         else -> emulatorId.replaceFirstChar { it.uppercase() }

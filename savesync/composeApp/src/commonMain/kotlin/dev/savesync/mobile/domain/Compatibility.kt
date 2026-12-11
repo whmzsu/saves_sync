@@ -131,6 +131,14 @@ object SaveVariant {
      */
     fun drastic(versionName: String?): String = "dr-" + sanitize(versionName ?: "unknown")
 
+    /**
+     * melonDS：包版本名进标签。
+     *
+     * `.ml0`-`.ml8` 是核心序列化的整机状态，melonDS 不保证跨版本可读（2.0 前后格式变动过）。
+     * 电池存档 `.sav` 是裸 SRAM，不依赖版本，因此不打这个标签。
+     */
+    fun melonds(versionName: String?): String = "ml-" + sanitize(versionName ?: "unknown")
+
     /** 只留小写字母、数字、`.`、`_`；其余一律变 `_`。这是版本名里能放的安全字符集。 */
     fun sanitize(raw: String): String {
         val s = buildString(raw.length) {
@@ -149,6 +157,8 @@ object SaveVariant {
             variant.removePrefix("pp-").let { if (it == "unknown") "PPSSPP 版本未知" else "PPSSPP $it" }
         variant.startsWith("dr-") ->
             variant.removePrefix("dr-").let { if (it == "unknown") "DraStic 版本未知" else "DraStic $it" }
+        variant.startsWith("ml-") ->
+            variant.removePrefix("ml-").let { if (it == "unknown") "melonDS 版本未知" else "melonDS $it" }
         else -> variant
     }
 }

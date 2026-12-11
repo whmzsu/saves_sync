@@ -159,6 +159,9 @@ interface AdapterRegistry {
             "psp" -> "ppsspp"
             "retroarch" -> "retroarch"
             "nds" -> "drastic"
+            // v1.60：melonDS 独立前缀。共用 nds: 会让 melonDS 的 .sav 被交给
+            // DraStic 适配器写回（扩展名/路径都不对），这正是 v1.59 那类认错主人
+            "melonds" -> "melonds"
             else -> return null
         }
         return all().firstOrNull { it.id == ownerId }

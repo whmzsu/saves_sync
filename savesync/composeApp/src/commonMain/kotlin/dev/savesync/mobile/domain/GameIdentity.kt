@@ -12,7 +12,7 @@ import dev.savesync.mobile.util.sha256Hex
  * - RetroArch：`retroarch:<core>/<ROM名去扩展名>`，如 `retroarch:snes9x/Super Mario World`
  * - NDS：`nds:<存档文件名去扩展名>`，如 `nds:Pokemon White`
  *
- * `platform` 只有 `psp` / `retroarch` / `nds` / `custom` 四个值，**core 不进 platform**。
+ * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `custom` 五个值，**core 不进 platform**。
  */
 data class GameIdentity(
     val platform: String,
@@ -32,6 +32,15 @@ object GameIds {
     /** NDS（DraStic）：身份取自存档文件名，`.dsv` 与 `.dss` 同名即同一个游戏。 */
     const val PLATFORM_NDS = "nds"
 
+    /**
+     * NDS（melonDS）：**与 DraStic 分开**。
+     *
+     * 两家的存档格式不同（`.dsv` vs `.sav`），共用 `nds:` 会让恢复页把 melonDS 的档
+     * 交给 DraStic 适配器写回——v1.59 修过同一类"认错主人"的问题。分开的代价是
+     * 同一个游戏在两个模拟器下是两个条目、不能互相迁移，这符合事实。
+     */
+    const val PLATFORM_MELONDS = "melonds"
+
     /** 自定义目录（v1.35）：不解析任何模拟器规则，整个目录就是一个存档。 */
     const val PLATFORM_CUSTOM = "custom"
 
@@ -48,6 +57,15 @@ object GameIds {
      * 用户在模拟器里改名的同时存档文件也跟着改名，两边一致。
      */
     fun nds(stem: String): String = "$PLATFORM_NDS:$stem"
+
+    /**
+     * melonDS 的 `gameId`：`melonds:<ROM 名去扩展名>`。
+     *
+     * 存档名就是 ROM 名换扩展名（`.nds` → `.sav`），`.ml0`-`.ml8` 同前缀，
+     * 所以一个游戏的三类文件天然归到同一个键。**改名等于换游戏**——melonDS 本身
+     * 也是按文件名找存档，用户改 ROM 名时模拟器同样会读不到旧档，两边一致。
+     */
+    fun melonds(stem: String): String = "$PLATFORM_MELONDS:$stem"
 
     /**
      * 自定义目录的 `gameId`：`custom:<名称>`。

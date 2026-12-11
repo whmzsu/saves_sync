@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.GameIdentity
 import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.domain.PlatformTag
 import dev.savesync.mobile.emulator.DrasticAdapter
+import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -350,6 +351,12 @@ class CloudPullService(
         } else {
             null
         }
+        // melonDS 同 DraStic：只有 `.ml0`-`.ml8` 带版本段，`.sav` 是裸 SRAM 不打标签
+        MelonDsAdapter.ID -> if (adapter.saveKindOfSlot(ref.slotPath) == SaveKind.STATE) {
+            SaveVariant.melonds(installedVersionOf(adapter))
+        } else {
+            null
+        }
         else -> null
     }
 
@@ -620,6 +627,7 @@ class CloudPullService(
         "ppsspp" -> "PPSSPP"
         "retroarch" -> "RetroArch"
         "drastic" -> "DraStic"
+        "melonds" -> "melonDS"
         WholeDirAdapter.ID -> "自定义目录"
         // 走到这里的都是新加适配器时忘了登记：宁可露出原始 id（一眼能看出漏了），
         // 也不要拿别的名字顶上——恢复页的分组标题就是用户判断"这是谁的档"的唯一依据
