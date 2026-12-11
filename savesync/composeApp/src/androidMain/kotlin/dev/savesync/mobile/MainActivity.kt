@@ -37,6 +37,7 @@ import dev.savesync.mobile.debug.SelfTestScreen
 import dev.savesync.mobile.debug.SyncTestScreen
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.domain.TriggerSource
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.AndroidPathPolicy
 import dev.savesync.mobile.fs.TreeDocumentId
 import dev.savesync.mobile.net.DavConfig
@@ -231,8 +232,16 @@ class MainActivity : ComponentActivity() {
                     scanner = { scanService.scan() },
                     confirmer = { scanService.confirm(it) },
                     customTypes = { base.adapterRegistry().customRootTypes() },
-                    customProber = { id, path, name -> scanService.probeCustomRoot(id, path, name) },
+                    customProber = { id, path, name, allowDup ->
+                        scanService.probeCustomRoot(id, path, name, allowDup)
+                    },
                     pickDirectory = { pickDirectory() },
+                    // 判重快照只取自定义根的名字：内置模拟器没有"名字"这回事
+                    customNames = {
+                        bindingStore.activeAll()
+                            .filter { WholeDirAdapter.isCustomEmulatorId(it.emulatorId) }
+                            .map { WholeDirAdapter.nameOf(it) }
+                    },
                 )
             },
             setAutoSync = { settingsStore.setAutoSyncEnabled(it) },

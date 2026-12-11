@@ -55,10 +55,19 @@ internal fun CustomRootFormBody(
                 value = state.name,
                 onValueChange = onName,
                 singleLine = true,
+                isError = state.nameTaken,
                 label = { Text("名称") },
                 placeholder = { Text("例如：小霸王、GBA 存档") },
                 modifier = Modifier.fillMaxWidth(),
             )
+            // 重名必须当场说：名字就是身份，同名会被当成同一份存档（详见 nameTaken）
+            if (state.nameTaken) {
+                Text(
+                    "这个名字已经用过，换一个。名字就是它的身份，同名会被当成同一份存档。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Text(
                 "整个目录会作为一份存档同步：上传时整目录一起走，恢复时按文件覆盖回这个目录" +
                     "（同名覆盖，本地多出来的文件保留）。目录里的每个游戏不能单独选版本。",
@@ -152,7 +161,8 @@ internal fun CustomRootFormBody(
         // 「确定/保存」在未检查前是灰的——按钮为什么点不动，这里得说，
         // 否则用户改完路径发现存不了，只会以为应用卡住了。
         // 文案不说"保存"：扫描页弹窗里同一个按钮叫「确认使用」，说具体名字会有一处对不上。
-        if (checked == null && !state.checking && state.path.isNotBlank()) {
+        // 重名时按钮也是灰的，但那时原因在上面的红字里写着，别用这条把人引去点「检查」。
+        if (checked == null && !state.checking && state.path.isNotBlank() && !state.nameTaken) {
             Text(
                 "要先用「检查这个目录」验证它能读写——没通过就不允许确定，免得存下一个同步必然失败的目录。",
                 fontSize = 12.sp,

@@ -21,7 +21,7 @@ import dev.savesync.mobile.spi.EmulatorInstance
  * 与内置适配器的两点关键差异：
  * 1. **槽位粒度**：`identify()` 恒返回一个整目录槽位（[SlotKind.DIRECTORY]），
  *    目录内的游戏各自没有独立版本——这是"整个目录同步和恢复"的直接含义。
- * 2. **多个目录互不干扰**：`emulatorId` 由路径 hash 派生（`custom:<hash8>`），
+ * 2. **多个目录互不干扰**：`emulatorId` 就是 `custom:<名字>`（v1.35 定稿，早先按路径 hash），
  *    所以主页上是"一个目录一张卡片"，而不是所有自定义目录挤成一张。
  *
  * 写回语义：云端整目录按**文件相对路径**覆盖到本地（同名覆盖、本地多出来的文件保留），
@@ -123,6 +123,21 @@ class WholeDirAdapter(
         fun emulatorIdOf(name: String): String = GameIds.custom(name)
 
         fun isCustomEmulatorId(emulatorId: String): Boolean = emulatorId.startsWith(EMULATOR_PREFIX)
+
+        /**
+         * 名字判重的**唯一口径**：去掉首尾空白后逐字相等。
+         *
+         * 不折叠大小写是刻意的：身份是 `custom:<名字>` 原文，`GBA` 与 `gba` 在云端就是
+         * 两个目录。这里若按"看起来一样"判重，用户改个大小写就会被判成重名，
+         * 而真去改大小写又等于换了一份存档——两处口径必须一致，宁可放过大小写、
+         * 也不要在"看起来同名"和"其实是同一个身份"之间说谎。
+         */
+        fun sameName(a: String, b: String): Boolean = a.trim() == b.trim()
+
+        /** 绑定的名字：优先 `customLabel`，早期没写 label 的行退回 `emulatorId` 后缀。 */
+        fun nameOf(binding: RootBinding): String =
+            binding.customLabel?.takeIf { it.isNotBlank() }
+                ?: binding.emulatorId.removePrefix(EMULATOR_PREFIX)
 
         /** 名字即身份：一个名字只能绑一个目录（同名再加会挤掉上一个，界面会显示"已启用"）。 */
         const val ROOT_KEY = "dir"

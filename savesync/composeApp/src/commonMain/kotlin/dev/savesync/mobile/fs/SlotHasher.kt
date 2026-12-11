@@ -22,8 +22,12 @@ object SlotHasher {
     /** 远端可比较的 checksum 长度：`versionKey` 里只放得下 8 位（§3.4）。 */
     const val SHORT = 8
 
-    /** 目录递归深度上限：PSP SAVEDATA 最深三层，留一倍余量防环。 */
-    private const val MAX_DEPTH = 6
+    /**
+     * 目录递归深度上限。PSP SAVEDATA 最深三层、RetroArch 两层，留足余量；
+     * 与下载侧 `WebDavBackend.MAX_TREE_DEPTH`（8）取同一个数——两边不一致时，
+     * "能传上去但下不来"和"下得来但传不全"都会变成没人查得清的问题。
+     */
+    private const val MAX_DEPTH = 8
 
     fun short(checksum: String): String = checksum.take(SHORT).lowercase()
 
@@ -52,9 +56,15 @@ object SlotHasher {
         return sha256Hex(joined.encodeToByteArray())
     }
 
-    /** 递归收集目录下 `(相对路径, 内容)`；`null` = 某层读不到（不可当成空目录）。 */
+    /**
+     * 递归收集目录下 `(相对路径, 内容)`；`null` = 某层读不到**或目录太深**（都不可当成空目录）。
+     *
+     * 早先这里超深时返回 `emptyList()`：那一支的文件既不进 checksum、也不进上传清单，
+     * 于是"传了一半"会显示成"已同步"——界面说假话。返回 `null` 后整槽位判为"读不到"，
+     * 本轮不传、下轮再试，用户看到的是待上传，而不是一个漂亮的错误结论。
+     */
     fun collect(fs: FileOps, root: String, prefix: String = "", depth: Int = 0): List<Pair<String, ByteArray>>? {
-        if (depth > MAX_DEPTH) return emptyList()
+        if (depth > MAX_DEPTH) return null
         val entries = fs.list(root) ?: return null
         val out = mutableListOf<Pair<String, ByteArray>>()
         for (e in entries) {

@@ -183,7 +183,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { written = it.size; it.size },
             customTypes = { types },
-            customProber = { _, _, _ -> error("不该被调用：用户还没点检查") },
+            customProber = { _, _, _, _ -> error("不该被调用：用户还没点检查") },
         )
         c.start()
         c.openCustom()
@@ -200,7 +200,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { written += it; it.size },
             customTypes = { types },
-            customProber = { _, _, _ -> CustomProbeResult.Probed(probed, types.first()) },
+            customProber = { _, _, _, _ -> CustomProbeResult.Probed(probed, types.first()) },
         )
         c.start()
         c.openCustom()
@@ -224,7 +224,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _, _ -> CustomProbeResult.Probed(candidate("/a"), types.first()) },
+            customProber = { _, _, _, _ -> CustomProbeResult.Probed(candidate("/a"), types.first()) },
         )
         c.start()
         c.openCustom()
@@ -266,7 +266,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _, _ -> CustomProbeResult.Refused("/storage/emulated/0/MyPSP 不存在") },
+            customProber = { _, _, _, _ -> CustomProbeResult.Refused("/storage/emulated/0/MyPSP 不存在") },
         )
         c.start()
         c.openCustom()
@@ -286,7 +286,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _, _ -> probed++; CustomProbeResult.Probed(candidate("/x"), types.last()) },
+            customProber = { _, _, _, _ -> probed++; CustomProbeResult.Probed(candidate("/x"), types.last()) },
         )
         c.start()
         c.openCustom()
@@ -304,7 +304,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { written += it; it.size },
             customTypes = { types },
-            customProber = { _, _, name ->
+            customProber = { _, _, name, _ ->
                 // 探针按名字派生身份（与 ScanService 一致），这里模拟同样的结果
                 CustomProbeResult.Probed(
                     candidate("/storage/emulated/0/GBA").let {
@@ -325,6 +325,104 @@ class ScanControllerTest {
         assertEquals("小霸王", written.single().customLabel)
     }
 
+    // ── 重名（v1.36）────────────────────────────────────────────────────────────
+
+    /**
+     * 用户明确的规则：**不允许同名，且要当场说**。
+     *
+     * 这条如果不拦，落库时旧的那条会被 `activate()` 静默取代——界面上一张卡片消失，
+     * 用户根本不知道发生了什么。所以既要在输入框里立刻提示，也要让「检查」变成灰的。
+     */
+    @Test
+    fun `名字已被用过时直接提示 检查与确认都不可用`() = runBlocking<Unit> {
+        var probed = 0
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customProber = { _, _, _, _ -> probed++; CustomProbeResult.Probed(candidate("/x"), types.last()) },
+            customNames = { listOf("小霸王", "GBA") },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomName("小霸王 ")
+        c.setCustomPath("/storage/emulated/0/GBA")
+
+        assertTrue(c.state.value.custom.nameTaken, "首尾空白不算新名字")
+        assertFalse(c.state.value.custom.canCheck, "「检查」要是灰的，别让用户白跑一次探针")
+
+        c.checkCustom()
+        assertEquals(0, probed, "按钮灰了还要保证代码路径也不许跑")
+        assertFalse(c.state.value.custom.canConfirm)
+        assertFalse(c.confirmCustom(), "重名绝不允许落库")
+    }
+
+    @Test
+    fun `改名字后不再报重名并恢复可检查`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customNames = { listOf("小霸王") },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomPath("/storage/emulated/0/GBA")
+        c.setCustomName("小霸王")
+        assertTrue(c.state.value.custom.nameTaken)
+        assertFalse(c.state.value.custom.canCheck)
+
+        c.setCustomName("超任")
+
+        assertFalse(c.state.value.custom.nameTaken)
+        assertTrue(c.state.value.custom.canCheck)
+    }
+
+    /** 改目录场景：表单里预填的就是自己那条，不能被判成重名（否则一进页面就红）。 */
+    @Test
+    fun `修改已存在的自定义目录时不算重名`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customNames = { listOf("小霸王", "GBA") },
+        )
+        c.openEditRoot("custom:小霸王", "/storage/emulated/0/GBA", "小霸王")
+
+        assertFalse(c.state.value.custom.nameTaken, "自己当然用过这个名字")
+        assertTrue(c.state.value.custom.canCheck, "名字只读、路径可改，应当允许重新检查")
+        assertEquals(listOf("GBA"), c.state.value.custom.takenNames, "别人占用的名字仍要留着")
+    }
+
+    /** 改名字 = 换身份：旧探针结论带着旧 emulatorId，必须清掉，否则会落下名实不符的绑定。 */
+    @Test
+    fun `改名会清掉旧探针结论`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { ScanReport(emptyList(), 0) },
+            confirmer = { it.size },
+            customTypes = { types },
+            customProber = { _, _, name, _ ->
+                CustomProbeResult.Probed(
+                    candidate("/storage/emulated/0/GBA").let {
+                        it.copy(binding = it.binding.copy(emulatorId = "custom:$name", customLabel = name))
+                    },
+                    types.last(),
+                )
+            },
+        )
+        c.start()
+        c.openCustom()
+        c.setCustomName("小霸王")
+        c.setCustomPath("/storage/emulated/0/GBA")
+        c.checkCustom()
+        assertNotNull(c.state.value.custom.checked, "先确认探针真跑过了")
+
+        c.setCustomName("超任")
+
+        assertNull(c.state.value.custom.checked, "名字是身份，改名等于换一份存档")
+        assertFalse(c.state.value.custom.canConfirm)
+    }
+
     // ── 系统目录选择器（v1.27）───────────────────────────────────────────────────
 
     @Test
@@ -333,7 +431,7 @@ class ScanControllerTest {
             scanner = { ScanReport(emptyList(), 0) },
             confirmer = { it.size },
             customTypes = { types },
-            customProber = { _, _, _ -> CustomProbeResult.Probed(candidate("/old"), types.first()) },
+            customProber = { _, _, _, _ -> CustomProbeResult.Probed(candidate("/old"), types.first()) },
             pickDirectory = { "/storage/emulated/0/ppsspp/PSP" },
         )
         c.start()

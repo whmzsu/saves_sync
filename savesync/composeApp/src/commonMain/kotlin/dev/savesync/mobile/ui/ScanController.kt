@@ -40,15 +40,33 @@ data class CustomRootUiState(
      * 首页「修改存档目录」进来时置 true——让用户重选类型既多余、又容易选错（选错=存档识别规则错）。
      */
     val lockType: Boolean = false,
+    /**
+     * 已经在用的自定义名字（打开表单时取的快照，v1.36）。
+     *
+     * 改目录场景已把**自己那条**剔掉：它当然"用过"这个名字，否则一进页面就报重名。
+     */
+    val takenNames: List<String> = emptyList(),
 ) {
     val type: CustomRootType? get() = types.firstOrNull { it.adapterId == typeId }
 
-    /** 可以落库：探针通过、且不是"宽得不像存档目录"。 */
-    val canConfirm: Boolean get() = checked?.let { it.usable && !it.broad } == true
+    /**
+     * 名字和已有自定义目录撞车——**不允许同名**（v1.36）。
+     *
+     * 名字就是身份（云端 `gameId` = `custom:<名字>`），重名的后果不是"看着重复"：
+     * 落库时同 `emulatorId` 的旧行会被 `SUPERSEDED`，原来那张卡片静悄悄消失，
+     * 云端旧版本则留在同一个 `gameId` 下被新目录接管。所以这里必须拦住，且要说人话。
+     */
+    val nameTaken: Boolean
+        get() = allowRename && name.isNotBlank() &&
+            takenNames.any { WholeDirAdapter.sameName(it, name) }
 
-    /** 可以跑探针：路径非空；自定义目录还要求有名字（名字就是它的身份）。 */
+    /** 可以落库：探针通过、不是"宽得不像存档目录"、且名字没被占用。 */
+    val canConfirm: Boolean
+        get() = checked?.let { it.usable && !it.broad } == true && !nameTaken
+
+    /** 可以跑探针：路径非空；自定义目录还要求有名字（名字就是它的身份）且不重名。 */
     val canCheck: Boolean
-        get() = !checking && path.isNotBlank() && typeId != null &&
+        get() = !checking && path.isNotBlank() && typeId != null && !nameTaken &&
             (!allowRename || name.isNotBlank())
 
     /** 探针通过但一个存档都没认出来——大概率选错目录，确认按钮要换个说法。 */
@@ -86,10 +104,13 @@ class ScanController(
     private val confirmer: suspend (List<RootBinding>) -> Int,
     /** 可手动指定目录的类型；空 = 这个构建不支持（老装配处不用改）。 */
     private val customTypes: () -> List<CustomRootType> = { emptyList() },
-    /** 探针：适配器 id、目录路径、用户起的名字（自定义目录靠名字当身份，见 WholeDirAdapter）。 */
-    private val customProber: suspend (String, String, String) -> CustomProbeResult = { _, _, _ ->
-        CustomProbeResult.Refused("这个版本还不支持手动指定目录")
-    },
+    /**
+     * 探针：适配器 id、目录路径、用户起的名字、以及**是否允许重名**（见 [checkCustom]）。
+     * 最后一个参数是"改已有这条的目录"（[CustomRootUiState.lockType]），
+     * 新增时一律 false——名字是身份，重名会静默取代旧的那条。
+     */
+    private val customProber: suspend (String, String, String, Boolean) -> CustomProbeResult =
+        { _, _, _, _ -> CustomProbeResult.Refused("这个版本还不支持手动指定目录") },
     /**
      * 系统调用目录选择器，返回用户选中的**绝对路径**；null = 取消 / 不支持 / 拿不到绝对路径。
      * 默认 null 端口：老装配处与单测不受影响（按钮会显示"不支持"而不是崩）。
@@ -98,6 +119,13 @@ class ScanController(
      * 而目录选择是 ActivityResult 行为，属于 androidMain 的装配，不该渗进 commonMain。
      */
     private val pickDirectory: suspend () -> String? = { null },
+    /**
+     * 已在用的自定义目录名字（v1.36 判重用）。
+     *
+     * 单独一个端口而不是在 UI 里现读数据库：ScanController 不认识 SQLDelight，
+     * 单测也就能用一串字符串驱动"重名"这条判断。默认空 = 判重不生效（老装配处不崩）。
+     */
+    private val customNames: suspend () -> List<String> = { emptyList() },
 ) {
 
     private val _state = MutableStateFlow(ScanUiState())
@@ -203,7 +231,12 @@ class ScanController(
      * [prefillAdapterId] / [prefillPath] 用于主页行内「改」：预选那个模拟器、预填当前路径，
      * 用户只需改错的那几个字符。**预填也要重新跑探针**——旧结论对一条新路径不成立。
      */
-    fun openCustom(prefillAdapterId: String? = null, prefillPath: String? = null) {
+    suspend fun openCustom(
+        prefillAdapterId: String? = null,
+        prefillPath: String? = null,
+        /** 预填名字：排障/截图入口用（`-e screen addCustom:GBA`），正常路径不传。 */
+        prefillName: String? = null,
+    ) {
         val types = runCatching { customTypes() }.getOrDefault(emptyList())
         // v1.35：表单只剩「名字 + 目录」。不再让用户先答"这是哪个模拟器"——
         // 自定义目录一律按"整个目录一份存档"处理，类型固定是 custom。
@@ -215,8 +248,11 @@ class ScanController(
                 types = types,
                 typeId = picked?.adapterId,
                 path = prefillPath?.takeIf { it.isNotBlank() } ?: "",
+                name = prefillName.orEmpty(),
                 allowRename = picked?.adapterId == WholeDirAdapter.ID,
                 refused = if (types.isEmpty()) "这个版本还不支持手动指定目录" else null,
+                // 判重快照：新增时没有任何一条属于自己，全部算"已用过"
+                takenNames = runCatching { customNames() }.getOrDefault(emptyList()),
             ),
         )
     }
@@ -233,16 +269,19 @@ class ScanController(
      *   让用户重选既多余又容易选错（选错类型 = 存档识别规则错 = "0 个存档"却一切正常）。
      * - 不需要先扫描：直接带着目标 emulatorId + 当前路径就开，页面上只出现这一个模拟器。
      */
-    fun openEditRoot(adapterId: String, currentPath: String, currentName: String? = null) {
+    suspend fun openEditRoot(adapterId: String, currentPath: String, currentName: String? = null) {
         val types = runCatching { customTypes() }.getOrDefault(emptyList())
         val custom = WholeDirAdapter.isCustomEmulatorId(adapterId)
-        // 自定义目录的 emulatorId 是 `custom:<hash8>`，类型列表里只有模板项；按类型 id 找不到，
+        // 自定义目录的 emulatorId 是 `custom:<名字>`，类型列表里只有模板项；按类型 id 找不到，
         // 所以这里按"是不是自定义"来决定用哪一项
         val picked = if (custom) {
             types.firstOrNull { it.adapterId == WholeDirAdapter.ID }
         } else {
             types.firstOrNull { it.adapterId == adapterId }
         }
+        // 判重快照里必须剔掉**自己**：这个名字当然已经在用，不剔除会一进页面就报"已经用过"
+        val taken = runCatching { customNames() }.getOrDefault(emptyList())
+            .filterNot { currentName != null && WholeDirAdapter.sameName(it, currentName) }
         _state.value = _state.value.copy(
             custom = CustomRootUiState(
                 open = true,
@@ -253,6 +292,7 @@ class ScanController(
                 allowRename = custom,
                 lockType = true,
                 refused = if (picked == null) "这个模拟器不支持修改目录" else null,
+                takenNames = taken,
             ),
         )
     }
@@ -276,8 +316,17 @@ class ScanController(
 
     fun setCustomName(name: String) {
         val c = _state.value.custom
-        // 改名不影响探针结论（探针只看目录能不能读写），所以不清 checked
-        _state.value = _state.value.copy(custom = c.copy(name = name))
+        // 名字变了 = **身份变了**（云端 `gameId` 就是它），旧探针结论里带着旧 emulatorId，
+        // 继续亮着绿灯会让 confirm 落下一个"标签是新名字、身份是旧名字"的绑定。
+        // 只有首尾空白不同不算改名（判重口径也只认 trim 后的字面）。
+        val renamed = !WholeDirAdapter.sameName(c.name, name)
+        _state.value = _state.value.copy(
+            custom = c.copy(
+                name = name,
+                checked = if (renamed) null else c.checked,
+                refused = null,
+            ),
+        )
     }
 
     fun setCustomPath(path: String) {
@@ -318,7 +367,8 @@ class ScanController(
         // 探针会给"没有身份"的目录建一条绑定，落库后就是一张没法跨设备对齐的卡片
         if (!c.canCheck) return
         _state.value = _state.value.copy(custom = c.copy(checking = true, checked = null, refused = null))
-        val result = runCatching { customProber(adapterId, c.path, c.name) }.getOrElse {
+        // 改目录场景（lockType）名字本来就在用，不算重名；新增时服务端还会再拦一次
+        val result = runCatching { customProber(adapterId, c.path, c.name, c.lockType) }.getOrElse {
             CustomProbeResult.Refused(it.message ?: "检查失败")
         }
         val now = _state.value.custom
@@ -336,8 +386,15 @@ class ScanController(
         // 名字随绑定一起落库：主页与恢复页的标题都读它。
         // 留空按"没起名"处理（null），界面会退回目录名——不塞一个空串进去当标题
         val label = c.name.trim().takeIf { it.isNotEmpty() }
-        val binding = (c.checked?.binding ?: return false)
-            .let { if (c.allowRename) it.copy(customLabel = label) else it }
+        val binding = (c.checked?.binding ?: return false).let { base ->
+            // 身份必须与标签同源：`emulatorId` 就是 `custom:<名字>`。探针时名字一致时这里是空操作，
+            // 但只有一处派生身份才不会出现"card 叫 A、键是 B"的绑定（那会让两条行抢同一份存档）
+            if (c.allowRename && label != null) {
+                base.copy(emulatorId = WholeDirAdapter.emulatorIdOf(label), customLabel = label)
+            } else {
+                base
+            }
+        }
         if (!c.canConfirm) {
             _state.value = _state.value.copy(
                 custom = c.copy(refused = "这个目录现在还不能用，先看上面的探针结论"),

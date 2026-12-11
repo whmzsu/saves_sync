@@ -177,8 +177,17 @@ class ScanService(
      *    替用户建目录；手输路径最容易打错，替用户建一个错目录，下一轮巡检会把它当成
      *    "存档全没了"（M0 那个毁档形态）。创建目录是文件管理器的活，不是我们的。
      * 2. 路径必须先过 `fs.kind` 再进探针，理由同上：不能给探针任何造目录的机会。
+     * 3. 自定义目录（`custom`）**新增时名字不许重**（v1.36）：名字是身份，重名会让旧的那条被
+     *    `activate()` 静默取代。改已有那条的目录（[allowDuplicateName] = true）当然要放行——
+     *    它与被取代的那条是同一个身份，放行才叫"改"，拦住就叫"永远改不了"。
      */
-    suspend fun probeCustomRoot(adapterId: String, rawPath: String, name: String = ""): CustomProbeResult {
+    suspend fun probeCustomRoot(
+        adapterId: String,
+        rawPath: String,
+        name: String = "",
+        /** 本次是"改已有这条的目录"（名字本来就在用），不是新增。 */
+        allowDuplicateName: Boolean = false,
+    ): CustomProbeResult {
         val type = adapters.customRootType(adapterId)
             ?: return CustomProbeResult.Refused("这个模拟器还不支持手动指定目录")
         val adapter = adapters.byEmulatorId(adapterId)
@@ -210,8 +219,28 @@ class ScanService(
         if (custom && label.isEmpty()) {
             return CustomProbeResult.Refused("先给它起个名字——换机时靠这个名字对上同一份存档")
         }
+        val customId = if (custom) WholeDirAdapter.emulatorIdOf(label) else adapterId
+        if (custom && !allowDuplicateName) {
+            // **新增时不允许同名**（v1.36）。名字就是身份，重名不是"看着重"：
+            // 落库时 `activate()` 会把同 emulatorId 的旧行 SUPERSEDED，用户只会看到
+            // 原来那张卡片**悄悄消失**、新卡片指向另一个目录，而云端旧版本还挂在同一个 gameId 下。
+            //
+            // 判据只看名字，不比路径：同名 + 新路径正是"用户想再挂一个同名目录"，
+            // 而那在语义上就是"把这一份存档换到别处去"——想保留原来的就别改名字。
+            val clash = store.activeAll().firstOrNull { b ->
+                WholeDirAdapter.isCustomEmulatorId(b.emulatorId) &&
+                    WholeDirAdapter.sameName(WholeDirAdapter.nameOf(b), label)
+            }
+            if (clash != null) {
+                return CustomProbeResult.Refused(
+                    "这个名字已经用过（${WholeDirAdapter.nameOf(clash)} 现在指向 " +
+                        "${clash.displayPath.ifBlank { clash.path }}）。换一个名字——" +
+                        "同名会被当成同一份存档。",
+                )
+            }
+        }
         val candidate = RootBinding(
-            emulatorId = if (custom) WholeDirAdapter.emulatorIdOf(label) else adapterId,
+            emulatorId = customId,
             // 内置模拟器沿用适配器的 rootKey：confirm 时 supersedeOthers 会把这个 rootKey 的旧行挤掉，
             // 于是"手动指定的目录"就是"这个模拟器现在用的目录"，不会并存两个 ACTIVE 根。
             // 自定义目录固定一个 rootKey：一个名字只能绑一个目录

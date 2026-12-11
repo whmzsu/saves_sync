@@ -51,7 +51,7 @@ fun App(container: AppContainer, startAt: String? = null) {
      * null = 没有请求；非 null 时进扫描页就弹窗。带上 adapterId/path 是为了主页行内「改」
      * 能预填当前路径——否则用户要从零手打一整条绝对路径。
      */
-    var customRequest by remember { mutableStateOf<CustomOpen?>(null) }
+    var customRequest by remember { mutableStateOf(initialCustom(startAt)) }
     /**
      * 「修改存档目录」的目标（v1.26）。
      *
@@ -275,7 +275,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                     // 否则从主页「扫描」再进来会又弹一次
                     LaunchedEffect(customRequest) {
                         val req = customRequest ?: return@LaunchedEffect
-                        controller.openCustom(req.adapterId, req.path)
+                        controller.openCustom(req.adapterId, req.path, req.name)
                         customRequest = null
                     }
                     ScanScreen(
@@ -356,17 +356,33 @@ private sealed interface Screen {
 /**
  * `-e screen <name>` 的映射。只认这几个名字，其余（含 null / 拼错）一律回主页：
  * 宁可停在主页，也不要因为排障参数拼错而落进一个空白页，然后在验收记录里写"白屏"。
+ *
+ * `addCustom:<名字>`（含裸 `addCustom`）进扫描页并**直接打开添加弹窗**（v1.36）：国产 ROM
+ * 常禁掉 `input tap`，没有这个入口就截不到弹窗里的重名红字。名字走前缀，不额外传参。
  */
-private fun initialScreen(name: String?): Screen = when (name) {
-    "settings" -> Screen.Settings
-    "cloud" -> Screen.CloudConfig
-    "scan" -> Screen.Scan
-    "restore" -> Screen.Restore
+private fun initialScreen(name: String?): Screen = when {
+    name == null -> Screen.Home
+    name.startsWith("addCustom") -> Screen.Scan
+    name == "settings" -> Screen.Settings
+    name == "cloud" -> Screen.CloudConfig
+    name == "scan" -> Screen.Scan
+    name == "restore" -> Screen.Restore
     else -> Screen.Home
 }
 
-/** 「打开手动指定目录弹窗」的一次请求；两个字段都为空 = 从零开始添加。 */
-private data class CustomOpen(val adapterId: String? = null, val path: String? = null)
+/** `addCustom` / `addCustom:<名字>` 的解析；不是这个入口就返回 null。 */
+private fun initialCustom(name: String?): CustomOpen? {
+    if (name?.startsWith("addCustom") != true) return null
+    return CustomOpen(name = name.substringAfter(':', "").ifBlank { null })
+}
+
+/** 「打开手动指定目录弹窗」的一次请求；字段全空 = 从零开始添加。 */
+private data class CustomOpen(
+    val adapterId: String? = null,
+    val path: String? = null,
+    /** 预填名字（只给排障入口用）。 */
+    val name: String? = null,
+)
 
 /** 「修改存档目录」的目标：只针对这一个模拟器，进独立页而不是扫描页。 */
 private data class EditTarget(val adapterId: String, val path: String, val name: String)

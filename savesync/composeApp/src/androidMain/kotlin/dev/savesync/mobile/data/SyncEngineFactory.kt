@@ -53,7 +53,7 @@ class SyncEngineFactory(
 
     private val registry = object : AdapterRegistry {
         /**
-         * 自定义目录的 `emulatorId` 带路径 hash（`custom:<hash8>`），不可能逐个注册，
+         * 自定义目录的 `emulatorId` 是 `custom:<名字>`（用户随时会新增），不可能逐个注册，
          * 所以按前缀认领到同一个适配器。其余仍走 id 精确匹配。
          */
         override fun byEmulatorId(id: String): EmulatorAdapter? =

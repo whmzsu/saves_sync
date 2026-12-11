@@ -131,7 +131,7 @@ fun ScanScreen(
                     val emulators = state.report?.emulators.orEmpty()
                     if (emulators.isEmpty()) {
                         // 手机上没有模拟器时就是这里进来——直接开弹窗，不再绕回主页
-                        EmptyState { controller.openCustom() }
+                        EmptyState { scope.launch { controller.openCustom() } }
                     } else {
                         val now = state.report?.scannedAt ?: 0L
                         LazyColumn(

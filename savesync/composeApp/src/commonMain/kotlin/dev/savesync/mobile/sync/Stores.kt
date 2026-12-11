@@ -137,7 +137,7 @@ interface AdapterRegistry {
         val platform = gameId.substringBefore(':', "")
         return all().firstOrNull { adapter ->
             when (platform) {
-                // v1.35：自定义目录的 gameId 是 `custom:<hash8>`，从前落到 else 分支，
+                // v1.35：自定义目录的 gameId 是 `custom:<名字>`（不是路径 hash），从前落到 else 分支，
                 // 会拿到「列表里第一个适配器」（PPSSPP）——恢复时用错的规则写回，必须显式认领
                 "custom" -> adapter.id == "custom"
                 "psp" -> adapter.id == "ppsspp"

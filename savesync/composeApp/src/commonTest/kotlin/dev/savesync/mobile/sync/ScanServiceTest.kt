@@ -7,6 +7,7 @@ import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.PathPolicy
 import dev.savesync.mobile.fs.PeerVerdict
@@ -523,6 +524,81 @@ class ScanServiceTest {
         assertEquals(RootSource.USER_SELECTED, r.candidate.binding.source)
         assertEquals("$custom/", r.candidate.binding.displayPath, "UI 锚点是用户输入的原文，不是 canonical 后的路径")
         assertEquals(1, r.candidate.evidence.saveCount, "证据要真跑 identify，不能拿 0 冒充")
+    }
+
+    // ── 自定义目录：名字即身份（v1.35 / 重名 v1.36）──────────────────────────────
+
+    private val wholeDirType = CustomRootType(
+        adapterId = WholeDirAdapter.ID,
+        label = "整个目录",
+        rootKey = WholeDirAdapter.ROOT_KEY,
+        pathHint = "/storage/emulated/0/…",
+    )
+
+    private fun customService(fs: MemoryFs, store: MemoryBindingStore = MemoryBindingStore()):
+        Triple<ScanService, MemoryBindingStore, FakeClock> =
+        service(fs, WholeDirAdapter(fs), store = store, customTypes = listOf(wholeDirType))
+
+    private fun customBinding(path: String, name: String) = RootBinding(
+        emulatorId = WholeDirAdapter.emulatorIdOf(name),
+        rootKey = WholeDirAdapter.ROOT_KEY,
+        path = path,
+        displayPath = path,
+        source = RootSource.USER_SELECTED,
+        capability = RootCapability.READ_WRITE,
+        customLabel = name,
+    )
+
+    /**
+     * 用户明确的规则：**不允许同名**。
+     *
+     * 重名不会报错、只会"看起来正常"——`activate()` 把同 emulatorId 的旧行 SUPERSEDED，
+     * 主页上原来那张卡片静悄悄消失，云端旧版本还挂在同一个 gameId 下被新目录接管。
+     * 所以在落库前就要拦住，并且说清是名字的问题。
+     */
+    @Test
+    fun `自定义目录：名字已被用过就拒绝 且不做探针`() = runBlocking<Unit> {
+        val a = "/storage/emulated/0/GBA"
+        val b = "/storage/emulated/0/GBA2"
+        val fs = fsWith(a, b)
+        val store = MemoryBindingStore().apply { activate(customBinding(a, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        // 首尾空白不算新名字：判重口径是 trim 后的字面
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, b, " 小霸王 ") as CustomProbeResult.Refused
+
+        assertTrue(r.reason.contains("这个名字已经用过"), "文案要直说重名，别让用户猜：${r.reason}")
+        assertTrue(r.reason.contains(a), "还要指出它现在指向哪个目录：${r.reason}")
+    }
+
+    /** 改目录（同一条绑定的路径变了）不是重名：`allowDuplicateName` 就是"我在改这一条"。 */
+    @Test
+    fun `自定义目录：改自己那条的目录不算重名`() = runBlocking<Unit> {
+        val a = "/storage/emulated/0/GBA"
+        val b = "/storage/emulated/0/GBA-new"
+        val fs = fsWith(a, b)
+        val store = MemoryBindingStore().apply { activate(customBinding(a, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, b, "小霸王", allowDuplicateName = true)
+
+        assertTrue(r is CustomProbeResult.Probed, "同一个名字换目录是「修改」，不是新增：$r")
+        assertEquals("custom:小霸王", (r as CustomProbeResult.Probed).candidate.binding.emulatorId)
+    }
+
+    /** 名字不同就各是各的存档，允许并存——否则"一个目录一份"就无从新增第二个。 */
+    @Test
+    fun `自定义目录：不同名字可以并存`() = runBlocking<Unit> {
+        val a = "/storage/emulated/0/GBA"
+        val b = "/storage/emulated/0/SFC"
+        val fs = fsWith(a, b)
+        val store = MemoryBindingStore().apply { activate(customBinding(a, "小霸王")) }
+        val (svc, _, _) = customService(fs, store)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, b, "超任")
+
+        assertTrue(r is CustomProbeResult.Probed)
+        assertEquals("custom:超任", (r as CustomProbeResult.Probed).candidate.binding.emulatorId)
     }
 }
 
