@@ -168,6 +168,30 @@ class CloudPullServiceTest {
         assertEquals(1, plan.differentCount)
     }
 
+    /**
+     * 覆盖是唯一不可逆的动作，所以文案承诺的"会留备份"必须是事实。
+     * v1.38 之前这条是假的：`CloudPullService` 里根本没有备份调用。
+     */
+    @Test
+    fun `覆盖本地前留一份备份 本地内容原样保留`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k, text = "CLOUD")
+        k.fs.write("$rootPath/SAVEDATA/ULJM05440", "LOCAL".encodeToByteArray())
+
+        val plan = k.service.plan().getOrThrow()
+        val outcome = k.service.pull(plan, setOf(plan.items.single().defaultVersionKey!!))
+
+        assertTrue(outcome.clean, outcome.errors.toString())
+        assertEquals(
+            "CLOUD",
+            k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440")!!.decodeToString(),
+            "勾了就该恢复成云端那份",
+        )
+        val backups = k.fs.files.keys.filter { "/.savesync-bak/" in it }
+        assertEquals(1, backups.size, "写回前必须留一份备份：$backups")
+        assertEquals("LOCAL", k.fs.readBytes(backups.single())!!.decodeToString(), "备份里应当是覆盖前的内容")
+    }
+
     @Test
     fun `plan 没确认目录时给原因而不是抛错`() = runTest {
         val k = kit(bind = false, refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))

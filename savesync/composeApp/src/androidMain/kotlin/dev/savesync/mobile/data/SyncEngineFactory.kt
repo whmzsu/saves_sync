@@ -117,6 +117,9 @@ class SyncEngineFactory(
             deviceId = deviceId,
             tempDir = context.cacheDir.absolutePath + "/savesync-dl",
             manifest = ManifestPublisher(versions, b as? RemoteEnumerator, deviceId),
+            // 整目录自定义根的备份落点（v1.38）：必须在被同步目录之外，
+            // 也不能用 cacheDir——系统随时会清，备份等于没备
+            backupDir = context.filesDir.absolutePath + "/savesync-backup",
         )
         return SyncCoordinator(
             trigger = SyncTrigger(),
@@ -149,6 +152,7 @@ class SyncEngineFactory(
             clock = clock,
             tempDir = context.cacheDir.absolutePath + "/savesync-pull",
             manifest = ManifestPublisher(versions, enumerator, deviceId),
+            backupDir = context.filesDir.absolutePath + "/savesync-backup",
         )
     }
 

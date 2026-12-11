@@ -10,6 +10,7 @@ import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.emulator.isCustomRoot
 import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
@@ -17,6 +18,7 @@ import dev.savesync.mobile.domain.SyncDecision
 import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
 import dev.savesync.mobile.spi.StorageBackend
 
@@ -56,7 +58,17 @@ class DavRemoteReconciler(
     private val deletePolicy: DeletePolicy = DeletePolicy.KEEP_CLOUD,
     /** 本机清单发布（v1.19）。为 null 时退化成"远端不可枚举"，只做本地驱动的同步。 */
     private val manifest: ManifestPublisher? = null,
+    /**
+     * 整目录自定义根的备份根（v1.38）。
+     *
+     * 这类根不能把 `.savesync-bak/` 写进被同步的目录（会被当成存档内容一起上传），
+     * 只能落到应用私有目录。默认退化到 [tempDir]——测试与自检不必造这个端口，
+     * **生产环境必须传 filesDir 下的目录**（cache 会被系统清掉）。
+     */
+    private val backupDir: String? = null,
 ) : RemoteReconciler {
+
+    private val backupRoot: String = backupDir ?: tempDir
 
     private var token = 0
 
@@ -234,8 +246,13 @@ class DavRemoteReconciler(
         val tmp = prepareTemp(slot.kind)
         backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
 
-        // 写回前备份本地（§5.4 第 4 步）——只在本地确实有内容时
-        backupLocal(binding, slot, now)
+        // 写回前备份本地（§5.4 第 4 步）。**本地存在但备份失败 → 中止**：
+        // 覆盖是唯一不可逆的动作，宁可这一轮同步不上，也不能把没备份的档盖掉
+        val localPath = (slot.localRef as? ResourceRef.FsPath)?.path
+        val existed = localPath != null && fs.kind(localPath) != EntryKind.MISSING
+        if (existed && !backupLocal(binding, slot, now)) {
+            throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）：${slot.relativePath}")
+        }
 
         adapter.writeBack(slot, ResourceRef.FsPath(tmp)).getOrThrow()
 
@@ -359,46 +376,25 @@ class DavRemoteReconciler(
     }
 
     /**
-     * 覆盖前留一手。
+     * 覆盖前留一手。返回 `false` = 没备份成功，调用方**不许覆盖**。
+     *
+     * 落点分两类（见 [SaveBackup]）：普通根写在用户存储的 `<root>/.savesync-bak/`；
+     * 整目录自定义根写在应用私有 [backupRoot]——写进目录本身会被当成存档内容一起上传，
+     * 每轮 hash 都变，云端版本会无限膨胀。
      *
      * **必须放在同步根之外**：PPSSPP 的 `savedataSlots` 只按"是不是目录"筛，不看名字，
      * 所以 `SAVEDATA/<id>.bak-<ts>/` 会在下一轮被认成新游戏 `psp:<id>.bak-1700…` 并上传。
      * 放到 `<root>/.savesync-bak/` 后两个适配器都扫不到：PPSSPP 只看 `SAVEDATA/`，
      * RetroArch 跳过 `.` 开头的条目。备份仍在用户存储里，找得回来。
      */
-    private fun backupLocal(binding: RootBinding, slot: SaveSlot, now: Long) {
-        val path = (slot.localRef as? ResourceRef.FsPath)?.path ?: return
-        if (slot.relativePath.isEmpty()) return
-        // 自定义目录（整目录一份存档）不能备份到目录内部：`.savesync-bak/` 会被当成
-        // 存档内容一起上传，hash 每轮都变 → 无限重传、云端版本爆炸。
-        // 这条目录的备份责任交给用户（恢复页文案已说明"不额外备份"）
-        if (binding.isCustomRoot) return
-        val dest = "${binding.path}/$BACKUP_DIR/${slot.relativePath}.bak-$now"
-        ensureDirs(dest.substringBeforeLast('/'))
-        when (fs.kind(path)) {
-            EntryKind.FILE -> fs.readBytes(path)?.let { fs.writeBytes(dest, it) }
-            EntryKind.DIRECTORY -> copyTree(path, dest)
-            else -> Unit
-        }
-    }
-
-    /** `FileOps.mkdirs` 在安卓只建最后一级，这里逐级建（M2 踩过的坑）。 */
-    private fun ensureDirs(dir: String) {
-        if (fs.kind(dir) == EntryKind.DIRECTORY) return
-        var acc = ""
-        for (part in dir.trim('/').split('/')) {
-            acc += "/$part"
-            if (fs.kind(acc) != EntryKind.DIRECTORY) fs.mkdirs(acc)
-        }
-    }
-
-    private fun copyTree(from: String, to: String) {
-        val entries = fs.list(from) ?: return
-        fs.mkdirs(to)
-        for (e in entries) {
-            val dest = "$to/${e.name}"
-            if (e.isDirectory) copyTree(e.path, dest)
-            else fs.readBytes(e.path)?.let { fs.writeBytes(dest, it) }
+    private fun backupLocal(binding: RootBinding, slot: SaveSlot, now: Long): Boolean {
+        val path = (slot.localRef as? ResourceRef.FsPath)?.path ?: return false
+        if (slot.relativePath.isEmpty()) return false
+        return if (binding.isCustomRoot) {
+            val rel = "${SaveBackup.segment(binding.emulatorId)}/${WholeDirAdapter.ROOT_SLOT}"
+            SaveBackup.of(fs, path, backupRoot, rel, now) != null
+        } else {
+            SaveBackup.of(fs, path, binding.path, slot.relativePath, now) != null
         }
     }
 
@@ -425,8 +421,5 @@ class DavRemoteReconciler(
          * 比默默把 300 个来路不明的文件传上云强——上传虽然可撤销，但隐私已经出去了。
          */
         const val MAX_UPLOAD_BURST = 100
-
-        /** 覆盖前备份的落点：必须在同步根之外，否则会被适配器认成新存档。 */
-        const val BACKUP_DIR = ".savesync-bak"
     }
 }

@@ -322,8 +322,10 @@ private fun RootRow(
     ) {
         Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = c.selectable)
         Column(modifier = Modifier.weight(1f)) {
-            // 路径全文是用户判断对错的唯一锚点：不缩写（UI §4.2 第二条）
-            Text(c.binding.displayPath.ifEmpty { c.binding.path }, style = MaterialTheme.typography.bodyMedium)
+            // 路径全文是用户判断对错的唯一锚点：不缩写（UI §4.2 第二条）。
+            // 用**绝对路径**（v1.38）：`displayPath` 去掉了 `/storage/emulated/0`，
+            // 在 SD 卡 / 双开（`emulated/10`）下两个不同目录会显示成同一个名字
+            Text(c.binding.path, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(2.dp))
             Text(
                 evidenceLine(c, now, formatClock, localDayIndex),

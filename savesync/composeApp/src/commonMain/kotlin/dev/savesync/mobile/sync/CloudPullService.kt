@@ -13,6 +13,7 @@ import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.RemoteSlotRef
@@ -26,7 +27,7 @@ enum class LocalPresence {
     /** 本地有且与云端一致 → 禁选（没有意义） */
     SAME,
 
-    /** 本地有但不一致 → 默认不勾（勾了会覆盖，会留 `.bak`） */
+    /** 本地有但不一致 → 默认不勾（勾了会覆盖，覆盖前会留一份备份） */
     DIFFERENT,
 
     /** 本地存在但读不出来（权限/损坏）→ 默认不勾 */
@@ -128,7 +129,15 @@ class CloudPullService(
     private val tempDir: String,
     /** 拉完发布本机清单（让下一台设备也能枚举到这些槽位）；null = 后端不支持。 */
     private val manifest: ManifestPublisher? = null,
+    /**
+     * 整目录自定义根的备份根（v1.38）：这类根不能把 `.savesync-bak/` 写进被同步的目录
+     * （会被当成存档内容一起上传），只能落应用私有目录。默认退化到 [tempDir]，
+     * 生产环境必须传 filesDir 下的目录（cache 会被系统清掉）。
+     */
+    private val backupDir: String? = null,
 ) {
+
+    private val backupRoot: String = backupDir ?: tempDir
 
     private var token = 0
 
@@ -282,6 +291,20 @@ class CloudPullService(
         // 目标父目录可能还不存在（新设备上第一次恢复 `saves/snes9x/`）。
         // 不能靠适配器建：`mkdirs` 在安卓上只建最后一级，父缺了会静默失败。
         ensureParents(item.rootPath, item.localPath)
+
+        // 覆盖前留一手（v1.38）。恢复页文案承诺"会留 .bak"，而这里此前**根本没有备份**——
+        // 用户以为能退回，其实退不回。备份失败就不覆盖：这是唯一不可逆的动作
+        if (fs.kind(item.localPath) != EntryKind.MISSING) {
+            val custom = adapter.id == WholeDirAdapter.ID
+            val root = if (custom) backupRoot else item.rootPath
+            val rel = if (custom) {
+                "${SaveBackup.segment(ref.gameId)}/${WholeDirAdapter.ROOT_SLOT}"
+            } else {
+                ref.slotPath
+            }
+            SaveBackup.of(fs, item.localPath, root, rel, clock.nowMillis())
+                ?: throw IllegalStateException("覆盖前备份失败，已中止（本地存档未改动）")
+        }
 
         val slot = SaveSlot(
             game = GameIdentity(

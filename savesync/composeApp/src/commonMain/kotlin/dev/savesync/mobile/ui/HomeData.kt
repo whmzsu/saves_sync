@@ -173,7 +173,10 @@ class HomeRepository(
                     } else {
                         nameOf(emulatorId)
                     },
-                path = group.first().displayPath.ifBlank { group.first().path },
+                // 显示绝对路径（v1.38）：`displayPath` 是去掉 `/storage/emulated/0` 的短版本，
+                // 在 SD 卡、双开（`emulated/10`）下会指向不同位置却长得一样；
+                // "这是不是我那个目录"必须看全路径，短路径在这一步帮不上忙
+                path = group.first().path,
                 absolutePath = group.first().path,
                 rootCount = group.size,
                 saveCount = saves,

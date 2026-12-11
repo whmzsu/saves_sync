@@ -75,7 +75,9 @@ class HomeRepositoryTest {
             slots = listOf(fileSlot("ppsspp", "psp:X", "SAVEDATA/X", "/a", size = 8, mtime = 1_000)),
         ).load().rows.single()
 
-        assertEquals("Documents/PSP", row.path, "给人看的是缩短后的")
+        // v1.38：显示也走绝对路径。短路径在 SD 卡 / 双开（emulated/10）下会指向不同位置
+        // 却长得一模一样，用户没法判断"这是不是我那个目录"
+        assertEquals("/storage/emulated/0/Documents/PSP", row.path, "显示的是绝对路径")
         assertEquals(
             "/storage/emulated/0/Documents/PSP",
             row.absolutePath,
