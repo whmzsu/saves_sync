@@ -103,4 +103,21 @@ interface EmulatorAdapter {
      * 默认 [SaveKind.BATTERY]：只有一种存档的适配器（如自定义目录）不用实现。
      */
     fun saveKindOfSlot(slotPath: String): SaveKind = SaveKind.BATTERY
+
+    /**
+     * 可选（v1.62）：恢复前问适配器"本机能不能写这个档"。
+     *
+     * 云端只记 `(gameId, slotPath)`，恢复目标 = 本机确认过的根 + slotPath。有些模拟器的存档
+     * 和别的东西混在一个目录里（melonDS 的 ROM 目录），档写进去却因为缺配套文件而永远不会被
+     * 模拟器读到——写回本身成功，用户却看到"恢复完成、进游戏还是没进度"。这类局面只有适配器
+     * 自己知道判据，通用引擎不该硬编码某个模拟器的文件形态。
+     *
+     * 返回非 null = 不能恢复，原文作为 `problem` 展示、该条不可勾（在勾选前就能看见）；
+     * null = 没有额外限制。默认 null：绝大多数模拟器不需要。
+     * 跟 [rootKeyOfSlot] / [saveKindOfSlot] 一样，加带默认实现的可选方法不破坏 §16.2 第 2 条。
+     *
+     * **别在这里判"文件内容非空"**：0 字节是合法状态（melonDS 加载 ROM 时就创建空 SRAM），
+     * 当损坏拦会让新设备恢复合法空档时被误伤。
+     */
+    fun restoreBlocker(targetPath: String): String? = null
 }

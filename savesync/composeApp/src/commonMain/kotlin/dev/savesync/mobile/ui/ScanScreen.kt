@@ -327,6 +327,15 @@ private fun NoRootsHint(e: EmulatorScan) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
+        // v1.62：melonDS 的自动探测要求"至少一对 .sav + 同名 ROM"，新设备只拷了 ROM、
+        // 还没玩过时一个都认不出。这类用户其实 ROM 都齐了，只差把目录绑上——
+        // 不点破这一句，他会一直卡在"启动玩一下"却不知道自己的 ROM 目录根本没被认到。
+        Text(
+            "如果这是刚拷好 ROM 的新设备、还没玩出存档：回主页用「添加自定义」，类型选「${e.displayName}」的目录手动指定一次即可，之后恢复存档会写到这里。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
         Text(
             // 真机实测（AVD API 29）：PPSSPP 第一次启动会弹存储权限，拒绝就一个目录都建不出来，
             // 而用户此时看到的正是"还没有存档目录"——不说这一句，他会以为是我们扫错了

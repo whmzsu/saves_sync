@@ -241,6 +241,44 @@ class CloudPullServiceTest {
         assertFalse(item.selectable)
     }
 
+    /**
+     * v1.62：适配器的恢复闸门在 plan 阶段就写进 problem——勾选前就能看见原因，
+     * 而不是等用户点了恢复、下载完才失败。
+     */
+    @Test
+    fun `plan 适配器闸门拦下的项进 problem 且不可选`() = runTest {
+        val k = kit(
+            adapters = listOf(BlockingAdapter("本机没有这个游戏的 ROM")),
+            refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)),
+        )
+        seedFile(k)
+
+        val plan = k.service.plan().getOrThrow()
+        val item = plan.items.single()
+
+        assertEquals(LocalPresence.MISSING, item.local, "本地确实是缺失的——拦下不是因为本地状态")
+        assertNotNull(item.problem)
+        assertEquals("本机没有这个游戏的 ROM", item.problem)
+        assertFalse(item.selectable, "problem 非空时不可勾")
+        assertTrue(plan.defaultSelection.isEmpty(), "更不能默认勾上")
+        assertEquals(1, plan.blockedCount)
+    }
+
+    @Test
+    fun `适配器闸门抛异常不影响整页恢复列表`() = runTest {
+        // 一个适配器的闸门写错了不能拖垮其它模拟器的恢复——容错取 null，这条照常可选
+        val k = kit(
+            adapters = listOf(ThrowingBlockerAdapter()),
+            refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)),
+        )
+        seedFile(k)
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertNull(item.problem)
+        assertTrue(item.selectable)
+    }
+
     @Test
     fun `云端没有版本的死条目不再列出`() = runTest {
         // 清单只是索引：版本被淘汰/手工删光后，条目还留在某台设备的清单里。
@@ -372,6 +410,28 @@ class CloudPullServiceTest {
         source = RootSource.USER_SELECTED,
         capability = RootCapability.READ_WRITE,
     )
+
+    /** 恢复闸门恒拦的适配器：验证 plan 把 blocker 写进 problem。 */
+    private class BlockingAdapter(private val reason: String) : EmulatorAdapter {
+        override val id = "ppsspp"
+        override val packageNames = listOf("fake.ppsspp")
+        override suspend fun discover() = emptyList<EmulatorInstance>()
+        override suspend fun locate(instance: EmulatorInstance) = emptyList<RootBinding>()
+        override suspend fun identify(binding: RootBinding) = emptyList<SaveSlot>()
+        override suspend fun writeBack(slot: SaveSlot, source: ResourceRef) = Result.success(Unit)
+        override fun restoreBlocker(targetPath: String): String? = reason
+    }
+
+    /** 闸门写错抛异常的适配器：不能拖垮整页。 */
+    private class ThrowingBlockerAdapter : EmulatorAdapter {
+        override val id = "ppsspp"
+        override val packageNames = listOf("fake.ppsspp")
+        override suspend fun discover() = emptyList<EmulatorInstance>()
+        override suspend fun locate(instance: EmulatorInstance) = emptyList<RootBinding>()
+        override suspend fun identify(binding: RootBinding) = emptyList<SaveSlot>()
+        override suspend fun writeBack(slot: SaveSlot, source: ResourceRef) = Result.success(Unit)
+        override fun restoreBlocker(targetPath: String): String? = throw IllegalStateException("闸门坏了")
+    }
 
     /** 两个根的模拟器：靠扩展名说清槽位属于哪个 rootKey。 */
     private class TwoRootAdapter : EmulatorAdapter {

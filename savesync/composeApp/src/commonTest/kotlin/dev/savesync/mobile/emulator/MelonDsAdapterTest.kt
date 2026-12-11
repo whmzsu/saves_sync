@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -236,6 +237,67 @@ class MelonDsAdapterTest {
         )
 
         assertTrue(result.isFailure)
+    }
+
+    // ------------------------------------------------------------------ restoreBlocker
+
+    @Test
+    fun `目标旁有同名 ROM 时放行`() = runBlocking<Unit> {
+        val fs = romAndSave(MemoryFs(), "Pokemon")
+
+        assertNull(adapter(fs).restoreBlocker("$roms/Pokemon.sav"))
+        assertNull(adapter(fs).restoreBlocker("$roms/Pokemon.ml0"), "即时档同样按同名 ROM 放行")
+    }
+
+    @Test
+    fun `目标旁没有同名 ROM 时拦下并说出原因`() = runBlocking<Unit> {
+        // 只确认过目录、但没有这个游戏 ROM 的机器：写进去也是 melonDS 读不到的孤儿档
+        val fs = MemoryFs().mkdir(roms)
+
+        val blocker = adapter(fs).restoreBlocker("$roms/Pokemon.sav")
+
+        assertNotNull(blocker)
+        assertTrue(blocker.contains("Pokemon"), blocker)
+        assertTrue(blocker.contains("ROM"), blocker)
+    }
+
+    @Test
+    fun `五种 ROM 扩展名都算同名`() = runBlocking<Unit> {
+        for (ext in listOf("nds", "dsi", "ids", "zip", "7z")) {
+            val fs = MemoryFs().write("$roms/Mario.$ext", ByteArray(16))
+            assertNull(adapter(fs).restoreBlocker("$roms/Mario.sav"), ".$ext 应放行")
+        }
+    }
+
+    @Test
+    fun `异层级的同名 ROM 不串台`() = runBlocking<Unit> {
+        // A/ 里有 Pokemon.nds，但目标存档在 C/——B/ 的 ROM 救不了 C/ 的档
+        // 这与识别侧全局 HashSet 的宽松口径刻意不同（严一档）
+        val fs = MemoryFs()
+            .write("$roms/A/Pokemon.nds", ByteArray(16))
+            .write("$roms/A/Pokemon.sav", ByteArray(8))
+
+        assertNull(adapter(fs).restoreBlocker("$roms/A/Pokemon.sav"), "同目录配对放行")
+        assertNotNull(adapter(fs).restoreBlocker("$roms/C/Pokemon.sav"), "异目录同名 ROM 不能放行")
+    }
+
+    @Test
+    fun `子目录存档按自己的父目录探测`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$roms/Pokemon/Pokemon.nds", ByteArray(16))
+
+        assertNull(adapter(fs).restoreBlocker("$roms/Pokemon/Pokemon.ml3"))
+        assertNotNull(adapter(fs).restoreBlocker("$roms/Pokemon.sav"), "根层没有 ROM，不能被子目录的救活")
+    }
+
+    @Test
+    fun `0 字节存档不因内容为空被误拦`() = runBlocking<Unit> {
+        // 真机踩过：加载 ROM 就创建的空 .sav 是合法档（md5 d41d8cd9…）。
+        // 闸门只看同名 ROM 在不在，绝不读档内容、绝不判非空。
+        val fs = MemoryFs()
+            .write("$roms/Zelda.nds", ByteArray(16))
+            .write("$roms/Zelda.sav", ByteArray(0))
+
+        assertNull(adapter(fs).restoreBlocker("$roms/Zelda.sav"))
     }
 
     // ------------------------------------------------------------------ 其他

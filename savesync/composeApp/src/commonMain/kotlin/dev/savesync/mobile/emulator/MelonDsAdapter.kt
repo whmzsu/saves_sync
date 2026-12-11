@@ -244,6 +244,29 @@ class MelonDsAdapter(
         else Result.failure(IllegalStateException("写入失败：$target"))
     }
 
+    /**
+     * 恢复前的闸门（v1.62）：目标存档旁边没有同名 ROM 就不让它写。
+     *
+     * 为什么单独做这一步：上传侧 `identify()` 认档要求同名 ROM，恢复侧此前却不设这道闸——
+     * 于是"删了 ROM 只剩 .sav"的孤儿档能被传上去，又能在只确认过目录、没这个游戏 ROM 的
+     * 机器上恢复成功。写回白名单只管扩展名，不管 ROM 在不在，用户看到"已恢复"却进游戏没档。
+     *
+     * 口径比识别侧**严一档**：识别侧把整棵子树的 ROM stem 收进 HashSet（树里任何地方有同名
+     * ROM 就算配对），这里只按目标存档**自己的父目录**探 5 个扩展名（`A/` 的 ROM 救不了
+     * `C/` 的档）。个人多设备的 ROM 树应当一致，严一档正好拦下层级错位与孤儿档。
+     *
+     * 只探存在，不读内容——0 字节 `.sav` 是 melonDS 加载 ROM 时就创建的合法空 SRAM。
+     */
+    override fun restoreBlocker(targetPath: String): String? {
+        val dir = targetPath.substringBeforeLast('/')
+        val stem = targetPath.substringAfterLast('/').substringBeforeLast('.')
+        if (stem.isEmpty()) return null
+        val hasRom = ROM_EXTENSIONS.any { ext -> fs.kind("$dir/$stem$ext") == EntryKind.FILE }
+        return if (hasRom) null else
+            "本机 $dir 下没有《$stem》的同名 ROM，恢复后 melonDS 也读不到；" +
+                "请确认 ROM 已拷到这台设备、且目录层级与上传时一致"
+    }
+
     // -------------------------------------------------------------------- 探测
 
     /**

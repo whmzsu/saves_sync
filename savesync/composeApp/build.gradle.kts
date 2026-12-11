@@ -84,9 +84,13 @@ android {
         // 0.3.10 = 恢复页默认勾选补上平台判据：异架构/异系统的云端档不再默认勾
         // （真机上 AVD 的 x64 档被默认勾进 arm64 手机的 melonDS 目录）；电池档 / 本机
         // 说不清架构时豁免，异平台档仍可手动勾。
+        // 0.3.11 = 恢复前加适配器闸门 restoreBlocker：melonDS 的目标旁没有同名 ROM 时
+        // 直接写进 problem、勾选前就能看见且不可勾（此前只有上传侧认孤儿档，恢复侧不设防，
+        // 于是"删了 ROM 只剩 .sav"的档能在别的机器恢复成功、却永远读不到）；按目标父目录
+        // 定点探测 5 种 ROM 扩展名，不判存档内容（0 字节是合法空 SRAM）。
         // versionCode 每次发版必须 +1
-        versionCode = 13
-        versionName = "0.3.10"
+        versionCode = 14
+        versionName = "0.3.11"
     }
 
     signingConfigs {
