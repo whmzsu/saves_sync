@@ -2,6 +2,7 @@ package dev.savesync.mobile.data
 
 import android.content.Context
 import dev.savesync.mobile.db.SaveSyncDb
+import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -53,6 +54,8 @@ class SyncEngineFactory(
     private val adapters: List<EmulatorAdapter> = listOf(
         PpssppAdapter(fs, inventory),
         RetroArchAdapter(fs, inventory),
+        // NDS（v1.58）：备份/即时两个子目录同根，骨架强；路径有三种说法，靠多候选探测
+        DrasticAdapter(fs, inventory),
         // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
         WholeDirAdapter(fs),
     )

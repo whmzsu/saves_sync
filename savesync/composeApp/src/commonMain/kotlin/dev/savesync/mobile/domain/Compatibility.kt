@@ -123,6 +123,14 @@ object SaveVariant {
     /** PPSSPP：包版本名进标签（1.17 的 `.ppst` 到 1.18 一样读不出）。 */
     fun ppsspp(versionName: String?): String = "pp-" + sanitize(versionName ?: "unknown")
 
+    /**
+     * DraStic：包版本名进标签。
+     *
+     * 2.2.1.2 改过实时时钟算法，之前之后生成的 `.dss` 互不兼容（官方更新说明明确要求
+     * 升级时删掉旧即时存档）。电池存档 `.dsv` 不依赖版本，因此不打这个标签。
+     */
+    fun drastic(versionName: String?): String = "dr-" + sanitize(versionName ?: "unknown")
+
     /** 只留小写字母、数字、`.`、`_`；其余一律变 `_`。这是版本名里能放的安全字符集。 */
     fun sanitize(raw: String): String {
         val s = buildString(raw.length) {
@@ -139,6 +147,8 @@ object SaveVariant {
             variant.removePrefix("ra-").let { if (it == "unknown") "核心未知" else it }
         variant.startsWith("pp-") ->
             variant.removePrefix("pp-").let { if (it == "unknown") "PPSSPP 版本未知" else "PPSSPP $it" }
+        variant.startsWith("dr-") ->
+            variant.removePrefix("dr-").let { if (it == "unknown") "DraStic 版本未知" else "DraStic $it" }
         else -> variant
     }
 }

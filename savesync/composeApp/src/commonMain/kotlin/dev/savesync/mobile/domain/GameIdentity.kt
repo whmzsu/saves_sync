@@ -10,8 +10,9 @@ import dev.savesync.mobile.util.sha256Hex
  * 生成规则（v1.11 定稿，见 `GameIds`）：
  * - PSP：`psp:<SAVEDATA 目录名>`，如 `psp:ULJM05440`
  * - RetroArch：`retroarch:<core>/<ROM名去扩展名>`，如 `retroarch:snes9x/Super Mario World`
+ * - NDS：`nds:<存档文件名去扩展名>`，如 `nds:Pokemon White`
  *
- * `platform` 只有 `psp` / `retroarch` 两个值，**core 不进 platform**。
+ * `platform` 只有 `psp` / `retroarch` / `nds` / `custom` 四个值，**core 不进 platform**。
  */
 data class GameIdentity(
     val platform: String,
@@ -28,6 +29,9 @@ object GameIds {
     const val PLATFORM_PSP = "psp"
     const val PLATFORM_RETROARCH = "retroarch"
 
+    /** NDS（DraStic）：身份取自存档文件名，`.dsv` 与 `.dss` 同名即同一个游戏。 */
+    const val PLATFORM_NDS = "nds"
+
     /** 自定义目录（v1.35）：不解析任何模拟器规则，整个目录就是一个存档。 */
     const val PLATFORM_CUSTOM = "custom"
 
@@ -35,6 +39,15 @@ object GameIds {
     const val FLAT_CORE = "_flat"
 
     fun psp(saveDirName: String): String = "$PLATFORM_PSP:$saveDirName"
+
+    /**
+     * DraStic 的 `gameId`：`nds:<文件名去扩展名>`。
+     *
+     * 电池存档 `.dsv` 与即时存档 `.dss` 同名，所以**同一个游戏的两类存档天然归到同一个键**，
+     * 不需要额外对齐。代价是改名等于换游戏——但 DraStic 本来就用文件名当游戏名，
+     * 用户在模拟器里改名的同时存档文件也跟着改名，两边一致。
+     */
+    fun nds(stem: String): String = "$PLATFORM_NDS:$stem"
 
     /**
      * 自定义目录的 `gameId`：`custom:<名称>`。
