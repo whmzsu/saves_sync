@@ -391,6 +391,18 @@ private fun RootRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // 适配器给的前提说明（"按目录骨架推断""按 melonDS 默认设置推断，请确认开关开着"）。
+            // 扫描页是用户唯一能读到它的地方——存在 RootBinding.note 里但没人显示，等于没写（v1.63）。
+            // 只在 usable 时显示：不可用时下面的 validationMessage 已经是完整原因，避免两句话打架；
+            // 与 warning / validationMessage 相同的文字也不重复印（note 的取值优先级会命中它们）。
+            val caveat = c.binding.note?.takeIf { it != c.warning && it != c.validationMessage }
+            if (c.usable && caveat != null) {
+                Text(
+                    caveat,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (!c.usable && c.validationMessage != null) {
                 Text(
                     c.validationMessage,

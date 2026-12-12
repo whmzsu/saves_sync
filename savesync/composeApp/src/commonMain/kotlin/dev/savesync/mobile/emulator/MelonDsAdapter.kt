@@ -287,10 +287,13 @@ class MelonDsAdapter(
 
         // 有 .mlN 就是铁证（这个扩展名只有 melonDS 用），没有的话只是"很像"
         val strong = found.states.isNotEmpty()
+        // 尾句不是客套：关掉"Save next to ROM file"后档会写到别处（或死档），本适配器只支持默认配置。
+        // 支持范围写在 docs/模拟器支持清单.md §4.3 / §8.2c，这里给用户一句可执行的确认动作。
+        val constraint = "；请确认 melonDS 的 \"Save next to ROM file\" 是打开的（关掉后不支持同步）"
         val note = if (strong) {
-            "在 ${paired.size} 个 .sav 旁找到同名 ROM，并发现 .ml 即时存档；按 melonDS 默认设置（存档放 ROM 旁边）推断，请确认"
+            "在 ${paired.size} 个 .sav 旁找到同名 ROM，并发现 .ml 即时存档；按 melonDS 默认设置（存档放 ROM 旁边）推断" + constraint
         } else {
-            "在 ${paired.size} 个 .sav 旁找到同名 ROM；按 melonDS 默认设置（存档放 ROM 旁边）推断，请确认"
+            "在 ${paired.size} 个 .sav 旁找到同名 ROM；按 melonDS 默认设置（存档放 ROM 旁边）推断" + constraint
         }
         return ProbeHit(
             binding = RootBinding(
