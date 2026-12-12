@@ -49,10 +49,20 @@ data class PendingEntry(
 ) {
     val key: String get() = keyOf(gameId, slotPath)
 
-    /** 只显示槽位名；整目录自定义根的 slotPath 为空 → 退回目录名。 */
+    /**
+     * 只显示槽位名。
+     *
+     * 整目录槽位补一句"整个目录"：恢复它会覆盖整个目录，只给个名字时用户会以为
+     * 只覆盖一个文件。自定义根的 `slotPath` 是占位符 `root`（`WholeDirAdapter.ROOT_SLOT`），
+     * 直接显示就是一行"root"（M34 真机截图里就是这样）——这时改用目录名。
+     */
     val displayName: String
-        get() = slotPath.trimEnd('/').substringAfterLast('/').ifBlank {
-            rootPath.trimEnd('/').substringAfterLast('/')
+        get() {
+            val dirName = rootPath.trimEnd('/').substringAfterLast('/')
+            val leaf = slotPath.trimEnd('/').substringAfterLast('/')
+                .takeIf { it.isNotBlank() && it != "root" }
+                ?: dirName
+            return if (slotKind == SlotKind.DIRECTORY) "$leaf（整个目录）" else leaf
         }
 
     /** 云端确实有版本（可以恢复）。`-1`（不知道）不算。 */
@@ -174,7 +184,10 @@ class PendingService(
             }
             val gone = rows.filter { PendingEntry.keyOf(it.gameId, it.slotPath) !in present }
             if (gone.isEmpty()) continue
-            if (gone.size == rows.size) allGoneRoots += b.path
+            // "整批消失"要拦，但单槽位根不能算整批（v1.68）：只有一份存档的目录，
+            // 用户删掉它就是 1/1 → 以前会被当成"设置变了"，横幅说"一个都没认出来"，
+            // 和下面列出的"本地已删除"自相矛盾（M34 真机实测）。
+            if (gone.size == rows.size && rows.size > 1) allGoneRoots += b.path
             for (row in gone) {
                 entries += PendingEntry(
                     emulatorId = b.emulatorId,

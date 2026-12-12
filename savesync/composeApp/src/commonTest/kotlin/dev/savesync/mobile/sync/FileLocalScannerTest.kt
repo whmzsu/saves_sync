@@ -228,8 +228,45 @@ class FileLocalScannerTest {
     }
 
     @Test
-    fun `批量消失 触发熔断 不当成删除`() = runBlocking {
+    fun `整目录根删掉唯一存档 判 changed`() = runBlocking {
         val f = fixture()
+        // 整目录槽位：快照里 1 条，这次一个槽位都没有（目录空了或者整个删了）
+        f.snapshots.upsert(
+            LocalSnapshotRecord("custom:Lab", "root", "x", 1, 1, SlotKind.DIRECTORY, root)
+        )
+        assertTrue(
+            f.scanner().scan(b).changed,
+            "1/1=100% 走比例熔断会让删档永久静默（M34 双机实测：主页显示已同步、待确认页一条都没有）",
+        )
+    }
+
+    @Test
+    fun `两个槽位的根删掉一个 判 changed`() = runBlocking {
+        val f = fixture()
+        repeat(2) { i ->
+            f.snapshots.upsert(
+                LocalSnapshotRecord("psp:G$i", "SAVEDATA/G$i/DATA.BIN", "x", 1, 1, SlotKind.FILE, root)
+            )
+        }
+        f.addSlot("SAVEDATA/G1/DATA.BIN", "G1", "y", 1_699_999_990_000L)
+        // 剩下的那个与 base 一致 → 只有"消失"这一件事能让 changed 为真
+        f.versions.insert(version("v1", "psp:G1", "SAVEDATA/G1/DATA.BIN", f.ck("y"), 1_699_999_995_000L))
+        assertTrue(f.scanner().scan(b).changed, "2 个里删 1 个（50%）也是真删，别按比例挡掉")
+    }
+
+    @Test
+    fun `两个槽位的根全没了 仍按熔断挡住`() = runBlocking {
+        val f = fixture()
+        repeat(2) { i ->
+            f.snapshots.upsert(
+                LocalSnapshotRecord("psp:G$i", "SAVEDATA/G$i/DATA.BIN", "x", 1, 1, SlotKind.FILE, root)
+            )
+        }
+        assertFalse(f.scanner().scan(b).changed, "整根清空更像清卡/换机，继续挡")
+    }
+
+    @Test
+    fun `批量消失 触发熔断 不当成删除`() = runBlocking {        val f = fixture()
         // 快照里 20 条，这次全都没有 → 像换机/清卡
         repeat(20) { i ->
             f.snapshots.upsert(

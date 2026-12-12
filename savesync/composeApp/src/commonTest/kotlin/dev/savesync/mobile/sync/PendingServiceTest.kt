@@ -287,6 +287,35 @@ class PendingServiceTest {
     }
 
     @Test
+    fun `单槽位根删掉唯一存档时不算整批消失 也不能显示占位名 root`() = runBlocking {
+        val fs = MemoryFs().mkdir(root)
+        val snapshots = MemorySnapshotStore()
+        // 自定义目录：整个目录就是一个 DIRECTORY 槽位，slotPath 是占位符 "root"
+        snapshots.upsert(
+            LocalSnapshotRecord(
+                gameId = "custom:SyncLab",
+                slotPath = "root",
+                checksum = "ck",
+                sizeBytes = 4096,
+                modifiedAt = 1_000,
+                slotKind = SlotKind.DIRECTORY,
+                rootPath = root,
+                sampledAt = 1_000,
+            )
+        )
+        val bindings = storeOf(binding(emulatorId = "custom:SyncLab", customLabel = "SyncLab"))
+
+        val report = service(fs, snapshots, bindings, current = emptySet()).load()
+
+        assertTrue(
+            report.allGoneRoots.isEmpty(),
+            "1/1 全灭对单槽位根是正常删档，不该弹「整批消失」横幅（会和下面的条目自相矛盾）",
+        )
+        assertEquals(1, report.entries.size)
+        assertEquals("NDS（整个目录）", report.entries.single().displayName, "占位符 root 要换成目录名")
+    }
+
+    @Test
     fun `清理只删快照行 并把待确认数重算到 0`() = runBlocking {
         val fs = MemoryFs().mkdir(root).writeText("$root/还有的.sav", "x")
         val snapshots = MemorySnapshotStore()
@@ -370,7 +399,7 @@ class PendingServiceTest {
 
         val e = service(fs, snapshots, bindings).load().entries.single()
 
-        assertEquals("MySaves", e.displayName, "slotPath 为空 → 显示目录名，不能是空标题")
+        assertEquals("MySaves（整个目录）", e.displayName, "slotPath 为空 → 显示目录名，不能是空标题")
         assertEquals("战棋", e.emulatorName)
     }
 

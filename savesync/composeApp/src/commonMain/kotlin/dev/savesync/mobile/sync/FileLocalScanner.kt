@@ -20,6 +20,8 @@ import dev.savesync.mobile.fs.SlotHasher
  * 2. **只读根 / 路径不可达 → 直接返回"无变化"**，绝不进入消失检测。
  *    M0 实测：无权限时 `list` 返回空而不是报错，把它当"全删了"是第一个毁档路径（§5.2.1 熔断 1）。
  * 3. **消失检测带批量熔断**：一次消失 > 10 个或 > 30% → 宁可当"没变化"不动作（§5.2.1 熔断 2）。
+ *    例外：根内只有一两个槽位时比例恒超阈值（1/1=100%），这类根按绝对数判——
+ *    只消失 1 个就算真删，否则删档会永久静默（见 [isSuspiciousDisappearance]）。
  *
  * 便宜路径：快照里 `sizeBytes/modifiedAt/slotKind` 三项都对得上就复用快照 checksum，不重读文件。
  * 这是"周期设 5 分钟也不耗流量"的前提——绝大多数轮次止步于 stat。
@@ -82,13 +84,32 @@ class FileLocalScanner(
             key(it.gameId, it.slotPath) !in present && it.localDeletedAt == null
         }
         if (disappeared.isNotEmpty()) {
-            val suspicious = disappeared.size > maxDisappearBatch ||
-                disappeared.size.toDouble() / priorRows.size.coerceAtLeast(1) > maxDisappearRatio
             // 换机 / 清卡 / 卸载重装的典型形态——绝不置 changed，宁可不删（§5.2.1 熔断 2）
-            if (!suspicious) changed = true
+            if (!isSuspiciousDisappearance(disappeared.size, priorRows.size)) changed = true
         }
 
         return LocalScan(binding.rootKey, changed, stable, slots.size)
+    }
+
+    /**
+     * 消失是否可疑（§5.2.1 熔断 2）。
+     *
+     * 纯比例阈值对**小数目根**会失效：整目录槽位、或只有一两个存档的模拟器，
+     * 删掉唯一那份就是 1/1 = 100%，恒超 30% → 永远判可疑 → 永远不上报，
+     * 云端版本就那么悬着（M34 双机实测：删档后主页显示"0 个存档 · 已同步"，
+     * 待确认删除页一条都没有，云端 4 个版本无人处理）。
+     *
+     * 所以这类根改按**绝对数**判：只消失 1 个就是真删。它照样安全——
+     * 判成删除只会进「待确认删除」，云端版本不删，本地也没有文件可删。
+     *
+     * 整根清空（原本 2 个、两个都没了）仍然挡：那更像清卡或换机。
+     */
+    private fun isSuspiciousDisappearance(disappeared: Int, prior: Int): Boolean {
+        if (disappeared > maxDisappearBatch) return true
+        if (prior > SMALL_ROOT_SLOTS) {
+            return disappeared.toDouble() / prior.coerceAtLeast(1) > maxDisappearRatio
+        }
+        return disappeared > 1
     }
 
     /**
@@ -171,4 +192,14 @@ class FileLocalScanner(
     )
 
     private fun key(gameId: String, slotPath: String) = "$gameId\n$slotPath"
+
+    private companion object {
+        /**
+         * 少于等于这个槽位数的根，按绝对数判消失（见 [isSuspiciousDisappearance]）。
+         *
+         * 取 2 的理由：1 个就是整目录槽位/单档根；2 个时删掉一个也过不了 30%（50%），
+         * 而"两个都没了"已经能当清卡挡掉。
+         */
+        const val SMALL_ROOT_SLOTS = 2
+    }
 }
