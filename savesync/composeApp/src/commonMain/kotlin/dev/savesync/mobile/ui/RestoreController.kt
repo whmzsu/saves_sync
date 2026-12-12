@@ -151,7 +151,14 @@ class RestoreController(
             selected = emptySet(),
             message = when {
                 outcome.downloaded == 0 && outcome.failed == 0 -> "没有恢复到任何存档"
-                outcome.clean -> "已恢复 ${outcome.downloaded} 个存档"
+                outcome.clean -> {
+                    // 云端有、但没落到本机的项（未绑目录 / 路径不安全等）也要报个数：
+                    // 否则"已恢复 8 个"会让人以为云端的都回来了，其实还有一堆压根没处放。
+                    // 只报数不报原因——原因逐条挂在列表里，堆在这句话里会很长且各不相同。
+                    val blocked = plan.blockedCount
+                    val skipped = if (blocked > 0) "，跳过 $blocked 个" else ""
+                    "已恢复 ${outcome.downloaded} 个存档$skipped"
+                }
                 // 说得出"为什么失败"：只报个数字，用户既没法判断要不要重试，也没法自己处理。
                 // 多条时只点第一条，剩下的在结果页里列全（PullOutcome.errors 本来就逐条保留）
                 else -> "恢复了 ${outcome.downloaded} 个，${outcome.failed} 个失败：" +

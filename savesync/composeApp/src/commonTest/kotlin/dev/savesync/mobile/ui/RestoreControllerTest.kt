@@ -165,6 +165,42 @@ class RestoreControllerTest {
     }
 
     @Test
+    fun `恢复汇总报跳过数 但不展开原因`() = runTest {
+        // 一个能恢复 + 两个落到本机无门的（未绑目录那种）。跳过只报数，不把
+        // "还没确认目录"之类逐条原因堆到结果文案里——列表里已经有原因了。
+        val p = plan(
+            item("psp:A"),
+            item("psp:B", problem = "还没有确认 PPSSPP 的存档目录"),
+            item("psp:C", problem = "还没有确认 DraStic 的存档目录"),
+        )
+        var planCalls = 0
+        val c = RestoreController(
+            { planCalls++; Result.success(if (planCalls == 1) p else PullPlan(emptyList(), 1_000L)) },
+            { _, _ -> PullOutcome(downloaded = 1) },
+        )
+        c.start()
+
+        c.restore()
+
+        assertTrue(c.state.value.message!!.contains("已恢复 1 个存档"))
+        assertTrue(c.state.value.message!!.contains("跳过 2 个"))
+        assertFalse(c.state.value.message!!.contains("PPSSPP 的存档目录"), "跳过原因不进汇总文案")
+    }
+
+    @Test
+    fun `没有跳过项时汇总不提跳过`() = runTest {
+        val c = RestoreController(
+            { Result.success(plan(item("psp:A"))) },
+            { _, _ -> PullOutcome(downloaded = 1) },
+        )
+        c.start()
+
+        c.restore()
+
+        assertEquals("已恢复 1 个存档", c.state.value.message)
+    }
+
+    @Test
     fun `恢复成功后重扫列表 已恢复项变已一致`() = runTest {
         val missing = item("psp:A")
         val same = missing.copy(local = LocalPresence.SAME)
