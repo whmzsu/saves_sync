@@ -45,6 +45,14 @@ data class RootCandidate(
      * 与 [warning] 的区别：warning 可以带着它保存，conflict 不行。
      */
     val conflict: String? = null,
+    /**
+     * 适配器自己给的"为什么这个目录像存档目录 / 前提是什么"（v1.63）。
+     *
+     * 不能并进 [RootBinding.note]：那条字段的取值优先级是 `探针 message ?: 探针 warning ?: 适配器说明`，
+     * 一旦探针给了 warning（真机 K80 上 melonDS 就常年是"无法确认能否写入"），适配器的说明就被顶掉，
+     * 而"请确认 Save next to ROM file 是打开的"这类前提恰恰要在**能力未知**时告诉用户。
+     */
+    val caveat: String? = null,
 ) {
     val usable: Boolean get() = binding.capability == RootCapability.READ_WRITE
 
@@ -502,6 +510,8 @@ class ScanService(
             evidence = evidence,
             validationMessage = v.message,
             warning = listOfNotNull(v.warning, broadNote).joinToString("；").ifEmpty { null },
+            // 适配器原话单独留一份：上面的 binding.note 会被探针 message/warning 顶掉（见 caveat 注释）
+            caveat = candidate.note,
             alreadyActive = keyOf(binding) in activeKeys,
             broad = broad,
             // 与已确认目录重叠：能探通、但一律不许选（v1.37）

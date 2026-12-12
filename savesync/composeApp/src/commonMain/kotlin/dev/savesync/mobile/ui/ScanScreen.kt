@@ -391,12 +391,14 @@ private fun RootRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // 适配器给的前提说明（"按目录骨架推断""按 melonDS 默认设置推断，请确认开关开着"）。
-            // 扫描页是用户唯一能读到它的地方——存在 RootBinding.note 里但没人显示，等于没写（v1.63）。
-            // 只在 usable 时显示：不可用时下面的 validationMessage 已经是完整原因，避免两句话打架；
-            // 与 warning / validationMessage 相同的文字也不重复印（note 的取值优先级会命中它们）。
-            val caveat = c.binding.note?.takeIf { it != c.warning && it != c.validationMessage }
-            if (c.usable && caveat != null) {
+            // 适配器给的前提说明（"按目录骨架推断""请确认 Save next to ROM file 是打开的"）。
+            // 扫描页是用户唯一能读到它的地方——写进数据里没人显示，等于没写（v1.63）。
+            // 不能挂在 usable 上：真机 K80 的 melonDS 常年只拿到"无法确认能否写入"的 warning，
+            // 而"开关要开着"这条前提恰恰要在能力未知时说；也不能读 binding.note——它会先被
+            // 探针的 message/warning 顶掉（故 ScanService 单给了 caveat 字段）。
+            // 与 warning / validationMessage 同文则不重复印。
+            val caveat = c.caveat?.takeIf { it != c.warning && it != c.validationMessage }
+            if (caveat != null) {
                 Text(
                     caveat,
                     style = MaterialTheme.typography.bodySmall,

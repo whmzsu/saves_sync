@@ -88,9 +88,13 @@ android {
         // 直接写进 problem、勾选前就能看见且不可勾（此前只有上传侧认孤儿档，恢复侧不设防，
         // 于是"删了 ROM 只剩 .sav"的档能在别的机器恢复成功、却永远读不到）；按目标父目录
         // 定点探测 5 种 ROM 扩展名，不判存档内容（0 字节是合法空 SRAM）。
+        // 0.3.12 = melonDS 支持边界落到界面 + 补一个"写了没人看"的洞：扫描说明补硬前提
+        // （"请确认 Save next to ROM file 是打开的，关掉后不支持同步"），并让扫描页候选卡
+        // 真正渲染 RootBinding.note——此前四家适配器的"按目录骨架推断，请确认后启用"写进
+        // 数据库却没有任何页面显示。无逻辑改动，只有文案与一处渲染。
         // versionCode 每次发版必须 +1
-        versionCode = 14
-        versionName = "0.3.11"
+        versionCode = 15
+        versionName = "0.3.12"
     }
 
     signingConfigs {
