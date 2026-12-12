@@ -173,7 +173,7 @@ class HomeRepositoryTest {
         }
         val data = repo(b, states, cloud = cfg()).load()
         assertEquals(RowState.PENDING, data.rows.single().state)
-        assertEquals(2, data.pendingTotal)
+        assertEquals(2, data.pendingDecisionTotal)
     }
 
     @Test

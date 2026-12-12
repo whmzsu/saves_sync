@@ -131,7 +131,18 @@ data class HomeData(
     val lastErrorMessage: String? = null,
     /** 上次全量失败的时刻（`sync_state['*'].updatedAt`）；只有 [lastResult] 为 FAILED 时有意义。 */
     val lastFailedAt: Long? = null,
-    val pendingTotal: Int = 0,
+    /**
+     * 等你决定的条数（各行的 `pendingDelete` 之和）——**不是待上传**（v1.66 改名）。
+     *
+     * 语义是"本地这份没了、云端那份先留着，要不要恢复/清掉由你定"。它有两个性质，
+     * 一眼看名字看不出来的都写在这儿：
+     * - 点「同步存档」**不会**处理它（那条链路只上下传，不替用户做删除决定）；
+     * - 每轮对账都会重新算出同一个数，所以不清掉记录它就永远不会归零。
+     *
+     * 原来叫 `pendingTotal`，被当成"待同步数"印在按钮上（`同步存档（2）`），
+     * 用户在真机上等了半小时等它自己消失（K80，0.3.12）。
+     */
+    val pendingDecisionTotal: Int = 0,
     val loading: Boolean = false,
     val error: String? = null,
 ) {
@@ -283,7 +294,7 @@ class HomeRepository(
             lastErrorMessage = global.lastErrorMessage,
             // 只有"当前状态是失败"时这个时刻才有意义（成功之后它就是旧账）
             lastFailedAt = if (global.lastResult == "FAILED") global.updatedAt.takeIf { it > 0L } else null,
-            pendingTotal = rows.sumOf { it.pendingCount },
+            pendingDecisionTotal = rows.sumOf { it.pendingCount },
         )
     }
 

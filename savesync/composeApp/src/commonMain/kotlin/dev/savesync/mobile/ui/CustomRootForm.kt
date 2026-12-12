@@ -1,21 +1,29 @@
 package dev.savesync.mobile.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -36,6 +44,12 @@ internal fun CustomRootFormBody(
     onPath: (String) -> Unit,
     onPick: () -> Unit,
     onName: (String) -> Unit = {},
+    // 「从应用列表选名称」（v1.66）。默认空实现：改目录页（EditRootScreen）名字只读，
+    // 那条路径永远用不到它们，不必为它多传四个 lambda。
+    onOpenApps: () -> Unit = {},
+    onCloseApps: () -> Unit = {},
+    onAppQuery: (String) -> Unit = {},
+    onPickApp: (InstalledApp) -> Unit = {},
 ) {
     val checked = state.checked
     // 「整个目录」这种类型（v1.35）：只填名字 + 目录，不再问"这是哪个模拟器"。
@@ -51,15 +65,29 @@ internal fun CustomRootFormBody(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else if (wholeDir) {
-            OutlinedTextField(
-                value = state.name,
-                onValueChange = onName,
-                singleLine = true,
-                isError = state.nameTaken,
-                label = { Text("名称") },
-                placeholder = { Text("例如：小霸王、GBA 存档") },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = state.name,
+                    onValueChange = onName,
+                    singleLine = true,
+                    isError = state.nameTaken,
+                    label = { Text("名称") },
+                    placeholder = { Text("例如：小霸王、GBA 存档") },
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.appPickerAvailable) {
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = onOpenApps) { Text("从应用选") }
+                }
+            }
+            if (state.appPickerAvailable) {
+                Text(
+                    // 说清它到底干了什么：只借一个名字。用户很容易以为"选了应用=自动接上它的存档目录"
+                    "「从应用选」只是把那个应用的名字填进来，目录仍要你自己指定。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             // 重名必须当场说：名字就是身份，同名会被当成同一份存档（详见 nameTaken）
             if (state.nameTaken) {
                 Text(
@@ -170,4 +198,96 @@ internal fun CustomRootFormBody(
             )
         }
     }
+
+    // 列表挂在表单外面：它是一层独立的选择，盖在对话框上面。
+    // 放在 Column 里会被 ScrollColumn 的约束挤成半截高。
+    if (state.appPicker.open) {
+        AppPickerDialog(
+            picker = state.appPicker,
+            onQuery = onAppQuery,
+            onPick = onPickApp,
+            onClose = onCloseApps,
+        )
+    }
+}
+
+/**
+ * 「从应用列表选名称」（v1.66）。
+ *
+ * 只列**可启动的第三方应用**：系统应用（设置、电话、日历…）永远不会是"一个游戏目录"，
+ * 列进来只会把真正要找的那个挤出屏幕。过滤在 androidMain 做（`ApplicationInfo.FLAG_SYSTEM`），
+ * 这里只负责显示——commonMain 不该认识平台标志位。
+ *
+ * 搜索框是这个弹窗的必需品而不是锦上添花：一台手机上第三方应用动辄七八十到两百个，
+ * 按名字排一次也不足以让人在两屏里找到"小鸡模拟器"。
+ */
+@Composable
+private fun AppPickerDialog(
+    picker: AppPickerState,
+    onQuery: (String) -> Unit,
+    onPick: (InstalledApp) -> Unit,
+    onClose: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("选一个应用当名称", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "只列已安装的第三方应用（不含系统应用）。选中后只填名字，目录还要另外指定。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = picker.query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    label = { Text("搜索") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                when {
+                    picker.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.height(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在读应用列表…", fontSize = 13.sp)
+                    }
+
+                    picker.error != null -> Text(
+                        "读不到应用列表：${picker.error}。可以直接在上面手输名称。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+
+                    picker.filtered.isEmpty() -> Text(
+                        if (picker.items.isEmpty()) {
+                            "没有可选的第三方应用。可以直接手输名称。"
+                        } else {
+                            "没有名字含「${picker.query.trim()}」的应用。"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(picker.filtered, key = { it.packageName }) { app ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPick(app) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                            ) {
+                                Text(app.label, fontSize = 14.sp)
+                                Text(
+                                    app.packageName,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
 }

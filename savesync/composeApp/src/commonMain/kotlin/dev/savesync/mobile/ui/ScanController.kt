@@ -12,6 +12,43 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
+ * 已安装应用的一条（v1.66）：名称候选列表的输入。
+ *
+ * 只需要名字和包名两样：名字填进名称框，包名留着给小字显示（同名应用靠它分辨）。
+ * 图标不取——这个列表只用来挑一个字符串，加载 200 个图标只会让它慢半拍。
+ */
+data class InstalledApp(val label: String, val packageName: String)
+
+/**
+ * 「从应用列表选名称」的弹窗状态（v1.66）。
+ *
+ * 为什么要有它：自定义目录的名字就是身份（云端 `gameId` = `custom:<名字>`），
+ * 让用户凭空想一个既好认、又不和已有目录重名的名字，实际上很难——
+ * 他手上唯一现成的、天然不重名的词就是"那个模拟器叫什么"。
+ *
+ * [query] 是本地过滤，不打乱 [items] 的顺序（见 [filtered]）：对同一个词反复改，
+ * 列表不该跟着跳。
+ */
+data class AppPickerState(
+    val open: Boolean = false,
+    val loading: Boolean = true,
+    val items: List<InstalledApp> = emptyList(),
+    val query: String = "",
+    /** 拿不到列表时的原因（权限/异常），原样显示，不假装"没有应用"。 */
+    val error: String? = null,
+) {
+    /** 过滤后的列表：应用名或包名命中即可（包名命中是为了"我知道它叫 com.xxx"的人）。 */
+    val filtered: List<InstalledApp>
+        get() {
+            val q = query.trim()
+            if (q.isEmpty()) return items
+            return items.filter {
+                it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true)
+            }
+        }
+}
+
+/**
  * 「手动指定目录」弹窗的状态（v1.24）。
  *
  * 与扫描列表分开，因为它是**一条独立的决定**：用户在看到探针结论之前不该被允许确认，
@@ -47,6 +84,13 @@ data class CustomRootUiState(
      * 改目录场景已把**自己那条**剔掉：它当然"用过"这个名字，否则一进页面就报重名。
      */
     val takenNames: List<String> = emptyList(),
+    /**
+     * 能不能"从应用列表选名字"（v1.66）。装配处没给端口就是 false，按钮不出现——
+     * 显示一个点了没反应的按钮，比不显示更糟。
+     */
+    val appPickerAvailable: Boolean = false,
+    /** 「从应用列表选名称」弹窗（v1.66）。 */
+    val appPicker: AppPickerState = AppPickerState(),
 ) {
     val type: CustomRootType? get() = types.firstOrNull { it.adapterId == typeId }
 
@@ -140,6 +184,14 @@ class ScanController(
      * 单测也就能用一串字符串驱动"重名"这条判断。默认空 = 判重不生效（老装配处不崩）。
      */
     private val customNames: suspend () -> List<String> = { emptyList() },
+    /**
+     * 可启动的已安装应用（v1.66），给名称框提供候选。
+     *
+     * null = 这个构建不提供（按钮不出现）。**过滤系统应用由实现方做**：
+     * commonMain 不认识 `ApplicationInfo.FLAG_SYSTEM`，也不该认识——
+     * 平台判断留在 androidMain，这里只管"给我一批能选的名字"。
+     */
+    private val installedApps: (suspend () -> List<InstalledApp>)? = null,
 ) {
 
     private val _state = MutableStateFlow(ScanUiState())
@@ -356,6 +408,8 @@ class ScanController(
                 refused = if (types.isEmpty()) "这个版本还不支持手动指定目录" else null,
                 // 判重快照：新增时没有任何一条属于自己，全部算"已用过"
                 takenNames = runCatching { customNames() }.getOrDefault(emptyList()),
+                // 只有"整目录"这一支会用到名字，其它类型不给按钮（名字框都不显示）
+                appPickerAvailable = installedApps != null,
             ),
         )
     }
@@ -428,6 +482,9 @@ class ScanController(
                 lockType = true,
                 refused = if (picked == null) missingType else null,
                 takenNames = taken,
+                // 改目录场景名字是只读的（改名=换身份），按钮在这里一律不给：
+                // 能不能选名字由这一处决定，UI 不用再叠一层 lockType 判断（两处判断迟早会对不上）
+                appPickerAvailable = false,
             ),
         )
     }
@@ -469,6 +526,83 @@ class ScanController(
         _state.value = _state.value.copy(
             custom = c.copy(path = path, checked = null, refused = null, pickerNote = null),
         )
+    }
+
+    // ── 从应用列表选名称（v1.66）───────────────────────────────────────────────
+
+    /**
+     * 打开应用候选列表。
+     *
+     * 读列表失败**不当成"没有应用"**：那会让用户以为手机上一个应用都没装，
+     * 而真实原因可能是系统在某种省电模式下拒绝查询。原因原样显示。
+     */
+    suspend fun openAppPicker() {
+        val port = installedApps ?: return
+        val c = _state.value.custom
+        if (!c.appPickerAvailable) return
+        _state.value = _state.value.copy(
+            custom = c.copy(appPicker = AppPickerState(open = true, loading = true)),
+        )
+        val listed = runCatching { port() }
+        val cur = _state.value.custom
+        // 加载期间用户可能已经关掉弹窗：这时不要把它重新打开（会被当成"点一下又弹出来"）
+        if (!cur.appPicker.open) return
+        _state.value = _state.value.copy(
+            custom = cur.copy(
+                appPicker = listed.fold(
+                    onSuccess = {
+                        AppPickerState(
+                            open = true,
+                            loading = false,
+                            // 按名字排一次：系统给的顺序是安装顺序，对找某个应用毫无帮助
+                            items = it.sortedBy { a -> a.label.lowercase() },
+                        )
+                    },
+                    onFailure = {
+                        AppPickerState(
+                            open = true,
+                            loading = false,
+                            error = it.message ?: "读取应用列表失败",
+                        )
+                    },
+                ),
+            ),
+        )
+    }
+
+    fun closeAppPicker() {
+        val c = _state.value.custom
+        if (!c.appPicker.open) return
+        _state.value = _state.value.copy(custom = c.copy(appPicker = AppPickerState()))
+    }
+
+    fun setAppQuery(query: String) {
+        val c = _state.value.custom
+        _state.value = _state.value.copy(custom = c.copy(appPicker = c.appPicker.copy(query = query)))
+    }
+
+    /**
+     * 选中一个应用：把它的名字填进名称框，然后关掉列表。
+     *
+     * 走 [setCustomName] 而不是直接写字段——选名字等于改名（身份变了），
+     * 旧的探针结论必须跟着作废，这条规矩只能有一个实现处。
+     *
+     * **只填名字，不猜目录**：应用包装在哪、把存档写在哪个目录，各家都不一样
+     * （`Android/data/<包名>` 在 Android 11+ 根本读不到）。拿包名推一个路径填上去，
+     * 十次有九次是错的，而用户会以为"它自己找到了"。
+     *
+     * [InstalledApp.label] 里可能带 `/` 或 `:`（如"XX/YY 模拟器"）：这两个字符会进
+     * `gameId = custom:<名字>`，`/` 还会被云端当成路径分隔。这里换掉它俩，
+     * 只影响"从列表选"这一条路径；手输的名字照旧按用户打的存（拦手输是另一件事）。
+     */
+    fun pickApp(app: InstalledApp) {
+        val safe = app.label
+            .replace('/', '-')
+            .replace('\\', '-')
+            .replace(':', '-')
+            .trim()
+        setCustomName(safe)
+        closeAppPicker()
     }
 
     /**

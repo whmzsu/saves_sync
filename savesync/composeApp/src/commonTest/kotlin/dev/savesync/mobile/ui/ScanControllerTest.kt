@@ -3,6 +3,7 @@ package dev.savesync.mobile.ui
 import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.sync.ConfirmOutcome
 import dev.savesync.mobile.sync.CustomProbeResult
 import dev.savesync.mobile.sync.CustomRootType
@@ -635,5 +636,100 @@ class ScanControllerTest {
         assertEquals("", cu.path, "这个根还不存在，没有可预填的路径")
         assertFalse(cu.allowRename)
         assertNull(cu.refused)
+    }
+
+    // ── 从应用列表选名称（v1.66）──────────────────────────────────────────────
+
+    @Test
+    fun `应用列表按名字排序 并且能过滤`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+            installedApps = {
+                listOf(
+                    InstalledApp("小鸡模拟器", "com.xiaoji.emulator"),
+                    InstalledApp("PPSSPP", "org.ppsspp.ppsspp"),
+                    InstalledApp("AetherSX2", "xyz.aethersx2.android"),
+                )
+            },
+        )
+        c.openCustom()
+        assertTrue(c.state.value.custom.appPickerAvailable)
+        c.openAppPicker()
+        val p = c.state.value.custom.appPicker
+        assertFalse(p.loading)
+        assertEquals(listOf("AetherSX2", "PPSSPP", "小鸡模拟器"), p.items.map { it.label })
+
+        // 中文名、包名各命中一次；大小写不敏感
+        c.setAppQuery("ppsspp")
+        assertEquals(listOf("PPSSPP"), c.state.value.custom.appPicker.filtered.map { it.label })
+        c.setAppQuery("xiaoji")
+        assertEquals(listOf("小鸡模拟器"), c.state.value.custom.appPicker.filtered.map { it.label })
+        c.setAppQuery("不存在的应用")
+        assertTrue(c.state.value.custom.appPicker.filtered.isEmpty())
+    }
+
+    @Test
+    fun `选中应用只填名字 并作废旧探针结论`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+            installedApps = { listOf(InstalledApp("小鸡模拟器", "com.xiaoji.emulator")) },
+        )
+        c.openCustom()
+        c.setCustomName("旧名字")
+        c.openAppPicker()
+        c.pickApp(InstalledApp("小鸡模拟器", "com.xiaoji.emulator"))
+        val cu = c.state.value.custom
+        assertEquals("小鸡模拟器", cu.name)
+        assertFalse(cu.appPicker.open, "选完就该关掉列表")
+        // 名字就是身份：改名后旧的探针结论不能继续亮绿灯（与手输改名同一条规矩）
+        assertNull(cu.checked)
+        // 只填名字，不猜目录
+        assertEquals("", cu.path)
+    }
+
+    @Test
+    fun `读不到应用列表时说原因 而不是说没有应用`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+            installedApps = { error("PackageManager 忙") },
+        )
+        c.openCustom()
+        c.openAppPicker()
+        val p = c.state.value.custom.appPicker
+        assertFalse(p.loading)
+        assertTrue(p.items.isEmpty())
+        assertEquals("PackageManager 忙", p.error)
+    }
+
+    @Test
+    fun `没给应用列表端口就不显示按钮`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+        )
+        c.openCustom()
+        assertFalse(c.state.value.custom.appPickerAvailable)
+        c.openAppPicker()
+        assertFalse(c.state.value.custom.appPicker.open, "没有端口时点开也不该弹出一个空框")
+    }
+
+    @Test
+    fun `改目录场景不提供选名字`() = runBlocking<Unit> {
+        // 名字是身份，改目录时不能改名——按钮给了也没用
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+            installedApps = { listOf(InstalledApp("GBA", "com.gba")) },
+        )
+        c.openEditRoot(WholeDirAdapter.EMULATOR_PREFIX + "GBA", "/storage/emulated/0/GBA", "GBA")
+        assertFalse(c.state.value.custom.appPickerAvailable)
     }
 }

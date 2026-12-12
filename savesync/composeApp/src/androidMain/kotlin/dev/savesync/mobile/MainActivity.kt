@@ -2,6 +2,7 @@ package dev.savesync.mobile
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -65,6 +66,7 @@ import dev.savesync.mobile.ui.FolderApp
 import dev.savesync.mobile.ui.FolderApps
 import dev.savesync.mobile.ui.FolderBlock
 import dev.savesync.mobile.ui.FolderUriKind
+import dev.savesync.mobile.ui.InstalledApp
 import dev.savesync.mobile.ui.OpenFolderResult
 import dev.savesync.mobile.ui.dedupeFolderApps
 import dev.savesync.mobile.ui.SyncOutcome
@@ -267,6 +269,11 @@ class MainActivity : ComponentActivity() {
                         bindingStore.activeAll()
                             .filter { WholeDirAdapter.isCustomEmulatorId(it.emulatorId) }
                             .map { WholeDirAdapter.nameOf(it) }
+                    },
+                    // 名称候选（v1.66）：桌面上有图标、且**不是系统内置**的应用。
+                    // 系统应用（设置/电话/日历）永远不会是"一个游戏目录"，列进来只是噪音。
+                    installedApps = {
+                        withContext(Dispatchers.IO) { launchableThirdPartyApps() }
                     },
                 )
             },
@@ -543,6 +550,38 @@ class MainActivity : ComponentActivity() {
     private fun appLabel(pkg: String): String = runCatching {
         packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
     }.getOrDefault(pkg)
+
+    /**
+     * 「从应用列表选名称」的候选（v1.66）。
+     *
+     * 三条过滤，各自解决一件事：
+     * 1. **只取有启动图标的**（`ACTION_MAIN` + `CATEGORY_LAUNCHER`）：装了但没有入口的组件、
+     *    后台服务、输入法等，用户从来没把它当"一个应用"看过，列出来只会让他怀疑列表是乱的。
+     * 2. **跳过自己**：拿自己的名字给一个存档目录起名，没有任何意义。
+     * 3. **跳过系统内置**（`FLAG_SYSTEM`）：这是用户明确要求的。副作用是某些 ROM 把第三方
+     *    预装标成了系统应用、这里会漏掉——所以界面上留着手输，不是"只能选"。
+     *
+     * 同一个包只留一条：一个应用声明多个 launcher Activity 时（如浏览器的主入口/无痕入口），
+     * 不去重会出现同名两行，看着像 bug。
+     */
+    private fun launchableThirdPartyApps(): List<InstalledApp> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching { packageManager.queryIntentActivities(intent, 0) }
+            .getOrDefault(emptyList())
+        val seen = HashSet<String>()
+        val out = ArrayList<InstalledApp>()
+        for (info in resolved) {
+            val pkg = info.activityInfo.packageName
+            if (pkg == packageName) continue
+            if (!seen.add(pkg)) continue
+            val isSystem = runCatching {
+                (info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            }.getOrDefault(false)
+            if (isSystem) continue
+            out += InstalledApp(label = appLabel(pkg), packageName = pkg)
+        }
+        return out
+    }
 
     /**
      * 发一个带 `file://` 的 Intent，绕过 `FileUriExposedException`。

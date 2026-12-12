@@ -132,7 +132,10 @@ fun HomeScreen(
                         Text(
                             when {
                                 syncing -> syncingLabel ?: "同步中…"
-                                state.pendingTotal > 0 -> "同步存档（${state.pendingTotal}）"
+                                // 按钮上**不带数字**（v1.66）：原来印的是 `pendingDelete` 的总数
+                                // （`同步存档（2）`），点下去并不会处理那 2 个——同步只上下传，
+                                // 不替用户决定删不删。数字挂在这儿，用户就会一直等它归零（K80 真事）。
+                                // 待确认的条数在卡片上写着，那里才有上下文。
                                 else -> "同步存档"
                             }
                         )
@@ -361,8 +364,9 @@ private fun RhythmBar(state: HomeData, now: Long, syncing: Boolean, onToggleAuto
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (syncing) "同步中… ${state.pendingTotal.takeIf { it > 0 }?.let { "剩 $it" } ?: ""}".trim()
-                else state.rhythm(now),
+                // 原来这里是"同步中… 剩 N"，N 取的是待确认删除数——同步进度里混进一个
+                // 跟同步无关的数，读起来像"还剩 2 个没传完"（v1.66 去掉）
+                text = if (syncing) "同步中…" else state.rhythm(now),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

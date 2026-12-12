@@ -182,6 +182,10 @@ fun ScanScreen(
             onPath = controller::setCustomPath,
             onPick = { scope.launch { controller.pickCustomPath() } },
             onName = controller::setCustomName,
+            onOpenApps = { scope.launch { controller.openAppPicker() } },
+            onCloseApps = controller::closeAppPicker,
+            onAppQuery = controller::setAppQuery,
+            onPickApp = controller::pickApp,
             onCheck = { scope.launch { controller.checkCustom() } },
             onConfirm = { scope.launch { controller.confirmCustom() } },
             onDismiss = {
@@ -211,6 +215,10 @@ private fun CustomRootDialog(
     onCheck: () -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenApps: () -> Unit,
+    onCloseApps: () -> Unit,
+    onAppQuery: (String) -> Unit,
+    onPickApp: (InstalledApp) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -229,7 +237,17 @@ private fun CustomRootDialog(
             )
         },
         text = {
-            CustomRootFormBody(state, onType, onPath, onPick, onName)
+            CustomRootFormBody(
+                state = state,
+                onType = onType,
+                onPath = onPath,
+                onPick = onPick,
+                onName = onName,
+                onOpenApps = onOpenApps,
+                onCloseApps = onCloseApps,
+                onAppQuery = onAppQuery,
+                onPickApp = onPickApp,
+            )
         },
         confirmButton = {
             TextButton(onClick = onConfirm, enabled = state.canConfirm && !state.saving) {
