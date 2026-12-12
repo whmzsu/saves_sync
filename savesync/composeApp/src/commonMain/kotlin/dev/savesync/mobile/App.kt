@@ -16,6 +16,8 @@ import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.sync.BackupRestoreResult
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
+import dev.savesync.mobile.sync.FirstMeetItem
+import dev.savesync.mobile.sync.FirstMeetReport
 import dev.savesync.mobile.sync.RestoreRefusal
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
@@ -27,6 +29,8 @@ import dev.savesync.mobile.ui.FolderPicker
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
 import dev.savesync.mobile.ui.OpenFolderResult
+import dev.savesync.mobile.ui.FirstMeetDialog
+import dev.savesync.mobile.ui.FirstMeetWorking
 import dev.savesync.mobile.ui.PendingScreen
 import dev.savesync.mobile.ui.PeriodicSchedule
 import dev.savesync.mobile.ui.PlatformBackHandler
@@ -190,19 +194,62 @@ fun App(container: AppContainer, startAt: String? = null) {
         }
     }
 
+    /**
+     * 首次相遇的待决定项（v1.69）。非空 → 弹窗，同步停在这里等用户选。
+     *
+     * 只存在内存里，不落库：它是"这一轮同步还差一步决定"，不是事实表里的一条状态。
+     * 关掉 App 再进来，判据仍是"本机有没有这个槽位的版本记录"，会重新命中。
+     */
+    var firstMeet by remember { mutableStateOf<FirstMeetAsk?>(null) }
+    /** 正在按用户的选择拉取/上传：盖一层不可取消的进度框，顺便防重入。 */
+    var firstMeetBusy by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * 真正跑同步。
+     *
+     * @param extraDownloaded 同步之前已经拉下来的份数（首次相遇选「用云端的」）。
+     *   不并进结果就会显示"本机已是最新"——用户刚选了用云端的，却看不到取回了几个，
+     *   会以为选择没生效。
+     */
+    suspend fun performSync(target: SyncScope, label: String, extraDownloaded: Int = 0) {
+        syncing = true
+        syncingLabel = label
+        val result = runCatching { container.runSync(target) }.getOrElse {
+            SyncOutcome(ran = true, failed = 1, errorMessage = it.message ?: "同步失败")
+        }
+        outcome = if (extraDownloaded > 0) {
+            result.copy(downloaded = result.downloaded + extraDownloaded)
+        } else {
+            result
+        }
+        syncing = false
+        syncingLabel = null
+        refresh()
+        screen = Screen.Result
+    }
+
+    /**
+     * 手动同步入口：**先问一次**再跑。
+     *
+     * 为什么放在这里而不是绑定那一刻：绑定之后用户可能先改别的设置、也可能一直靠自动同步，
+     * 而"要不要用云端那份覆盖"只在真要同步时才有意义。放这里还有一条好处——
+     * 自动同步走 `runPeriodicCheck`（另一个入口），不会绕过这个询问。
+     */
     fun startSync(target: SyncScope, label: String) {
         if (syncing) return
         scope.launch {
             syncing = true
-            syncingLabel = label
-            val result = runCatching { container.runSync(target) }.getOrElse {
-                SyncOutcome(ran = true, failed = 1, errorMessage = it.message ?: "同步失败")
-            }
-            outcome = result
+            syncingLabel = "检查云端…"
+            val meet = runCatching {
+                container.checkFirstMeet((target as? SyncScope.Emulator)?.emulatorId)
+            }.getOrNull() ?: FirstMeetReport()
             syncing = false
             syncingLabel = null
-            refresh()
-            screen = Screen.Result
+            if (meet.items.isEmpty()) {
+                performSync(target, label)
+                return@launch
+            }
+            firstMeet = FirstMeetAsk(meet.items, target, label)
         }
     }
 
@@ -560,6 +607,48 @@ fun App(container: AppContainer, startAt: String? = null) {
                     }
                 }
             }
+
+            // 首次相遇（v1.69）：叠在任何页面之上——它只会在同步入口被唤起，
+            // 与当前页面无关；放在 `when` 外面是为了不让每个分支都记着它
+            val ask = firstMeet
+            val busyText = firstMeetBusy
+            if (busyText != null) {
+                FirstMeetWorking(busyText)
+            } else if (ask != null) {
+                FirstMeetDialog(
+                    items = ask.items,
+                    busy = false,
+                    onUseCloud = {
+                        firstMeet = null
+                        scope.launch {
+                            firstMeetBusy = "从云端取回 ${ask.items.size} 个存档"
+                            val pulled = runCatching { container.pullFirstMeet(ask.items) }.getOrNull()
+                            firstMeetBusy = null
+                            // 拉取失败（含抛异常）就把原因摆到结果页，绝不"失败也继续同步"——
+                            // 那会把用户选的"用云端的"变成"用本地的"，正好反着
+                            if (pulled == null || pulled.failed > 0 || pulled.errors.isNotEmpty()) {
+                                outcome = SyncOutcome(
+                                    ran = true,
+                                    failed = pulled?.failed?.coerceAtLeast(1) ?: 1,
+                                    errorMessage = pulled?.errors?.firstOrNull()
+                                        ?: "从云端取回失败，本次没有同步",
+                                )
+                                screen = Screen.Result
+                            } else {
+                                performSync(
+                                    ask.target,
+                                    ask.label,
+                                    extraDownloaded = pulled.downloaded,
+                                )
+                            }
+                        }
+                    },
+                    onKeepBoth = {
+                        firstMeet = null
+                        scope.launch { performSync(ask.target, ask.label) }
+                    },
+                )
+            }
         }
     }
 }
@@ -618,4 +707,16 @@ private data class CustomOpen(
 
 /** 「修改存档目录」的目标：只针对这一个模拟器，进独立页而不是扫描页。 */
 private data class EditTarget(val adapterId: String, val path: String, val name: String)
+
+/**
+ * 「首次相遇」待用户决定的一组槽位（v1.69）。
+ *
+ * 带上 `target` / `label`：决定之后要接着跑这次同步，而不是只把弹窗关掉——
+ * 用户点的是"同步存档"，他期待的结果是同步完成，不是回到主页自己再点一次。
+ */
+private data class FirstMeetAsk(
+    val items: List<FirstMeetItem>,
+    val target: SyncScope,
+    val label: String,
+)
 

@@ -130,6 +130,19 @@ class AppContainer(
             clearer = { _ -> },
         )
     },
+    /**
+     * 首次相遇（v1.69）：同步之前先问一次"云端有历史、本机也不同"的槽位。
+     *
+     * 默认实现返回空报告 = 不问。生产侧在 `MainActivity` 接真实现；单测/预览不需要它时
+     * 不会有任何额外的网络或磁盘动作。
+     */
+    val checkFirstMeet: suspend (String?) -> dev.savesync.mobile.sync.FirstMeetReport = {
+        dev.savesync.mobile.sync.FirstMeetReport()
+    },
+    /** 首次相遇选「用云端的」：只拉这几个槽位的最新版，返回拉取结果（失败要能说出来）。 */
+    val pullFirstMeet: suspend (List<dev.savesync.mobile.sync.FirstMeetItem>) -> PullOutcome = {
+        PullOutcome()
+    },
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
     val formatClock: (Long) -> String = { "" },
     /**

@@ -58,6 +58,7 @@ import dev.savesync.mobile.sync.BackupUsageService
 import dev.savesync.mobile.sync.CloudPullService
 import dev.savesync.mobile.sync.RootValidator
 import dev.savesync.mobile.sync.ScanService
+import dev.savesync.mobile.sync.FirstMeetReport
 import dev.savesync.mobile.sync.PendingService
 import dev.savesync.mobile.sync.SyncCoordinator
 import dev.savesync.mobile.ui.HomeRepository
@@ -342,6 +343,48 @@ class MainActivity : ComponentActivity() {
                 }.onFailure { println("SAVESYNC_T2 failed: $it") }
                 Unit
             },
+            // 首次相遇（v1.69）：手动同步前先判一次"云端有历史、本机也不同"的槽位。
+            // 云盘没连 / 密码失效 / 断网时一律返回空报告——查不出云端版本就没有
+            // "云端有历史"这个前提，此时不该拦下同步，同步会照旧走 KEEP_BOTH（数据安全）
+            checkFirstMeet = { emulatorId ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        buildFactory(database, http, configStore, credentials, settingsStore)
+                            ?.createFirstMeetService()?.check(emulatorId)
+                            ?: FirstMeetReport()
+                    }.getOrElse { FirstMeetReport() }
+                }
+            },
+            // 「用云端的」：只拉这一批槽位的最新版。走恢复页同一条链路（原子替换 + .bak 备份 +
+            // 写回后校验），不另写一套下载——两套下载迟早会有一套忘了备份
+            pullFirstMeet = { items ->
+                withContext(Dispatchers.IO) {
+                    val service = buildPullService(database, http, configStore, credentials, settingsStore)
+                    if (service == null) {
+                        PullOutcome(failed = 1, errors = listOf("请先连接云盘（或云盘密码已失效）"))
+                    } else {
+                        val plan = service.plan().getOrElse {
+                            return@withContext PullOutcome(
+                                failed = 1,
+                                errors = listOf(it.message ?: "读取云端清单失败"),
+                            )
+                        }
+                        val wanted = items.map { it.key }.toSet()
+                        val keys = plan.items
+                            .filter { it.ref.gameId + "\n" + it.ref.slotPath in wanted }
+                            .mapNotNull { it.versions.firstOrNull()?.versionKey }
+                            .toSet()
+                        if (keys.isEmpty()) {
+                            PullOutcome(
+                                failed = 1,
+                                errors = listOf("云端清单里没找到这些槽位，请到「从云端恢复」页手动挑"),
+                            )
+                        } else {
+                            service.pull(plan, keys)
+                        }
+                    }
+                }
+            },
             newRestoreController = {
                 RestoreController(
                     planner = {
@@ -441,6 +484,30 @@ class MainActivity : ComponentActivity() {
      * 每次进入恢复页新建：`SyncEngineFactory` 构造时就要 `DavConfig`（含密码），而密码在 Keystore
      * 里只能 suspend 读。恢复是低频操作，不为此把工厂改成可变状态。
      */
+
+    /**
+     * 按当前设置构造引擎工厂；云盘没连或密码失效时返回 null。
+     *
+     * 抽出来是为了让"同步"与"首次相遇"用**同一套参数**（备份份数、云端保留数）。
+     * 各写一份的后果是：询问阶段看到的云端状态与真正同步时的不一致。
+     */
+    private suspend fun buildFactory(
+        database: SaveSyncDb,
+        http: HttpClient,
+        configStore: SqlDelightCloudConfigStore,
+        credentials: AndroidCredentialStore,
+        settingsStore: SqlDelightSettingsStore,
+    ): SyncEngineFactory? {
+        val cfg = configStore.load() ?: return null
+        val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return SyncEngineFactory(
+            this, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
+            backupKeep = settingsStore.backupKeep(),
+            cloudKeep = settingsStore.cloudKeep(),
+        )
+    }
+
     private suspend fun buildPullService(
         database: SaveSyncDb,
         http: HttpClient,

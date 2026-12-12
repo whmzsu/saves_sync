@@ -17,6 +17,7 @@ import dev.savesync.mobile.sync.AdapterRegistry
 import dev.savesync.mobile.sync.BindingRootResolver
 import dev.savesync.mobile.sync.Clock
 import dev.savesync.mobile.sync.CloudPullService
+import dev.savesync.mobile.sync.FirstMeetService
 import dev.savesync.mobile.sync.CloudVersionCounter
 import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.DavRemoteReconciler
@@ -197,6 +198,21 @@ class SyncEngineFactory(
             inventory = inventory,
         )
     }
+
+    /**
+     * 首次相遇（v1.69）。云盘没连时也返回实例：查不出云端版本的那些槽位会记进
+     * `unknown`，界面据此不问——不能因为断了网就说"云端没有历史"。
+     */
+    fun createFirstMeetService(): FirstMeetService = FirstMeetService(
+        bindings = bindingStore,
+        adapters = registry,
+        versions = versions,
+        // 识别阶段不算 checksum（适配器为快），这里要自己算一次才能比"内容一样不一样"
+        fs = fs,
+        cloud = { gameId, slotPath ->
+            backend?.list(gameId, slotPath) ?: Result.failure(IllegalStateException("未连接云盘"))
+        },
+    )
 
     fun deviceId(): String = deviceId
     fun fileOps() = fs
