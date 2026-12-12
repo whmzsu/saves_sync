@@ -68,7 +68,7 @@ class WebDavBackendTest {
     private fun backend(dav: FakeDav, fs: FakeFs = FakeFs()) =
         WebDavBackend(
             http = HttpClient(dav.engine()),
-            config = DavConfig(base, "admin", "SaveSync2026!"),
+            config = DavConfig(base, "admin", "test-pass"),
             deviceId = device,
             fs = fs,
             nowMillis = { 1_797_000_000_000L },
@@ -187,7 +187,7 @@ class WebDavBackendTest {
         // 自测/调试装配里 nowMillis 可能是 0：此时任何 mtime 都"更晚"，判断会全部反过来
         val b = WebDavBackend(
             http = HttpClient(dav.engine()),
-            config = DavConfig(base, "admin", "SaveSync2026!"),
+            config = DavConfig(base, "admin", "test-pass"),
             deviceId = device,
             fs = FakeFs(),
             nowMillis = { 0L },

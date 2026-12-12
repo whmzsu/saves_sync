@@ -18,7 +18,7 @@
 
 > 群晖 DSM 无法容器化，未测。它的 WebDAV 实现基于 Apache `mod_dav`，按第 1 行推断应合规，但未实证。
 
-统一凭据：`admin / SaveSync2026!`；统一探针脚本：`dav-probe/dav_probe.sh`（15 项）。
+统一凭据：`admin / <测试口令>`（口令不入库，见凭证清单）；统一探针脚本：`dav-probe/dav_probe.sh`（15 项）。
 
 ---
 
@@ -157,12 +157,12 @@ bash dav_probe.sh "<baseurl>" <user> <pass> "<标签>"
 # 起测试服务端（5300u）
 docker run -d --name dav-nextcloud -p 8192:80 \
   -e SQLITE_DATABASE=nextcloud \
-  -e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD='SaveSync2026!' \
+  -e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD='<测试口令>' \
   -v /opt/save-sync-dav-test/nextcloud:/var/www/html nextcloud:latest
 
 docker run -d --name dav-rclone -p 8193:8080 \
   -v /opt/save-sync-dav-test/rclone:/data \
-  rclone/rclone:latest serve webdav /data/saves --addr :8080 --user admin --pass 'SaveSync2026!'
+  rclone/rclone:latest serve webdav /data/saves --addr :8080 --user admin --pass '<测试口令>'
 
 docker run -d --name dav-alist -p 8191:5244 \
   -v /opt/save-sync-dav-test/alist:/opt/alist/data xhofe/alist:latest
