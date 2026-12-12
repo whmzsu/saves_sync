@@ -21,5 +21,6 @@ __pycache__/
 *.pyc
 
 # M0 探针用到的第三方二进制（APK 与解包结果），源码与截图保留
-m0-probe/*.apk
-m0-probe/apkx/
+# 探针已归档到 archive/m0-probe，路径随之更新
+archive/m0-probe/*.apk
+archive/m0-probe/apkx/
