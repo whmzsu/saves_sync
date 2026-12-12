@@ -587,4 +587,53 @@ class ScanControllerTest {
         c.start()
         assertEquals(2, c.state.value.selectedCount)
     }
+
+    @Test
+    fun `只为添加目录进来时不扫描 也不假装扫过`() = runBlocking<Unit> {
+        var scans = 0
+        val c = ScanController(
+            scanner = { scans++; scanOf(candidate("/a")) },
+            confirmer = { ConfirmOutcome() },
+        )
+        c.skipInitialScan()
+        val s = c.state.value
+        assertEquals(0, scans, "「添加自定义」不该在背后跑一遍扫描")
+        assertFalse(s.loading, "不扫就别一直转圈")
+        assertFalse(s.scanned, "没扫过就是没扫过——界面不能据此说\"没有找到模拟器\"")
+        assertNull(s.report)
+        // 用户随后点「重新扫描」照常走
+        c.start()
+        assertTrue(c.state.value.scanned)
+        assertEquals(1, scans)
+    }
+
+    @Test
+    fun `不扫描也不会抹掉已经打开的弹窗`() = runBlocking<Unit> {
+        // 两个 effect 的先后顺序不定：skipInitialScan 只放下 loading，不许整块重建状态
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+        )
+        c.openCustom()
+        c.skipInitialScan()
+        assertTrue(c.state.value.custom.open)
+    }
+
+    @Test
+    fun `扫描页手动指定 锁成这个模拟器自己的类型`() = runBlocking<Unit> {
+        val c = ScanController(
+            scanner = { scanOf() },
+            confirmer = { ConfirmOutcome() },
+            customTypes = { types },
+        )
+        c.openSpecifyRoot("ppsspp")
+        val cu = c.state.value.custom
+        assertTrue(cu.open)
+        assertTrue(cu.lockType, "对象已经确定，不该再让用户选类型")
+        assertEquals("ppsspp", cu.typeId, "不能落到\"整个目录\"——那会把识别规则换成整包文件")
+        assertEquals("", cu.path, "这个根还不存在，没有可预填的路径")
+        assertFalse(cu.allowRename)
+        assertNull(cu.refused)
+    }
 }

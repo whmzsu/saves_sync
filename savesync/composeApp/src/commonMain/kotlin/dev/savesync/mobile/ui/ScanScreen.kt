@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.sync.EmulatorScan
 import dev.savesync.mobile.sync.RootCandidate
 import kotlinx.coroutines.launch
@@ -47,6 +48,13 @@ fun ScanScreen(
     controller: ScanController,
     onBack: () -> Unit,
     onDone: () -> Unit,
+    /**
+     * 进页面是否立刻扫一遍（v1.65）。
+     *
+     * 首页的「扫描」要扫；「添加自定义」不要——它只要弹窗，背后扫一遍既没人要，也让人以为
+     * "点一下添加，它自己乱扫"。false 时页面停在"还没扫描"，用户想扫再点「重新扫描」。
+     */
+    autoScan: Boolean = true,
     formatClock: (Long) -> String = { "" },
     /** 本地日历日序号：判"今天/昨天"用（见 [RelativeTime.evidence]），不按相隔 24 小时判。 */
     localDayIndex: (Long) -> Long = { it / 86_400_000L },
@@ -54,7 +62,7 @@ fun ScanScreen(
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) { controller.start() }
+    LaunchedEffect(Unit) { if (autoScan) controller.start() else controller.skipInitialScan() }
     LaunchedEffect(state.saved) { if (state.saved) onDone() }
 
     Scaffold(
@@ -127,6 +135,22 @@ fun ScanScreen(
                     )
                 }
 
+                // 进来只为了「手动指定目录」：确实没扫过，就不能说"没有找到支持的模拟器"
+                !state.scanned -> Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("还没有扫描", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "刚才只是要你指定一个目录，所以没有在背后扫一遍。点下面的「重新扫描」" +
+                            "可以列出手机上已安装的模拟器。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 else -> {
                     val emulators = state.report?.emulators.orEmpty()
                     if (emulators.isEmpty()) {
@@ -160,7 +184,11 @@ fun ScanScreen(
             onName = controller::setCustomName,
             onCheck = { scope.launch { controller.checkCustom() } },
             onConfirm = { scope.launch { controller.confirmCustom() } },
-            onDismiss = controller::dismissCustom,
+            onDismiss = {
+                controller.dismissCustom()
+                // 只为指定目录进来、又取消了：这一页既没扫过也没有内容，留着只是块空屏
+                if (!state.scanned) onBack()
+            },
         )
     }
 }
@@ -186,7 +214,20 @@ private fun CustomRootDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("添加自定义存档目录", fontWeight = FontWeight.SemiBold) },
+        title = {
+            // 锁定了类型就说明"指定的是哪个模拟器的目录"——用户在这一步关心的是对象，
+            // 而不是"我在添加一个自定义目录"（v1.65）
+            val t = state.type
+            Text(
+                when {
+                    state.lockType && t != null && t.adapterId != WholeDirAdapter.ID ->
+                        "指定「${t.label}」的目录"
+                    state.lockType -> "修改自定义目录"
+                    else -> "添加自定义存档目录"
+                },
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
             CustomRootFormBody(state, onType, onPath, onPick, onName)
         },
@@ -241,6 +282,7 @@ private fun EmulatorCard(
     localDayIndex: (Long) -> Long,
 ) {
     val state by controller.state.collectAsState()
+    val scope = rememberCoroutineScope()
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
@@ -284,7 +326,7 @@ private fun EmulatorCard(
             }
 
             if (e.roots.isEmpty() && e.error == null) {
-                NoRootsHint(e)
+                NoRootsHint(e) { scope.launch { controller.openSpecifyRoot(e.adapterId) } }
             }
 
             e.roots.forEach { c ->
@@ -303,21 +345,24 @@ private fun EmulatorCard(
 }
 
 /**
- * 一个根都没找到时的说明（v1.52）。
+ * 一个根都没找到时的说明（v1.52；v1.65 补上当场能点的「手动指定」）。
  *
  * 换机用户第一次打开扫描页就是这一屏，而他**刚在模拟器里存过档**。原来只有一句
  * "先在模拟器里存一次档，或手动指定目录"，两个问题：
  *
  * 1. 不说找过哪儿，用户分不清"还没存过"和"存到别处去了"（SD 卡 / 改过 path / 双开空间）。
  *    所以把适配器实际探查过的位置原样列出来——这是他自己核对得动的唯一依据。
- * 2. "或手动指定目录"在那张卡上**没有任何按钮**（v1.35 起添加弹窗固定为"整目录"模式），
- *    等于许诺了一个当场做不到的动作。改成指路到真能用的「添加自定义」。
+ * 2. "或手动指定目录"在那张卡上**没有任何按钮**，等于许诺了一个当场做不到的动作。
+ *    v1.52 改成指路"回主页用「添加自定义」"，可那还有两个坑：要离开这一页重新找到入口，
+ *    且 v1.35 起那个弹窗的类型固定是"整个目录"——对 melonDS 这种靠"ROM + 存档配对"
+ *    识别的模拟器是**用错规则**（能绑上、能上传，但云端成了一整包文件，不再是每游戏一份）。
+ *    现在按钮就长在这张卡里，类型锁成这个模拟器自己的（见 [ScanController.openSpecifyRoot]）。
  *
  * 顺带说清"目录由模拟器自己建"：我们**不替用户 mkdirs**——替用户建出来的空目录一旦绑上，
  * 下一轮巡检会读成"存档全没了"（M0 那个毁档形态）。
  */
 @Composable
-private fun NoRootsHint(e: EmulatorScan) {
+private fun NoRootsHint(e: EmulatorScan, onSpecify: () -> Unit) {
     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text("还没有存档目录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(4.dp))
@@ -326,16 +371,27 @@ private fun NoRootsHint(e: EmulatorScan) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
         // v1.62：melonDS 的自动探测要求"至少一对 .sav + 同名 ROM"，新设备只拷了 ROM、
         // 还没玩过时一个都认不出。这类用户其实 ROM 都齐了，只差把目录绑上——
         // 不点破这一句，他会一直卡在"启动玩一下"却不知道自己的 ROM 目录根本没被认到。
         Text(
-            "如果这是刚拷好 ROM 的新设备、还没玩出存档：回主页用「添加自定义」，类型选「${e.displayName}」的目录手动指定一次即可，之后恢复存档会写到这里。",
+            "已经拷好 ROM、还没玩出存档，或存档在 SD 卡 / 改过路径：直接把那个目录指定进来。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(4.dp))
+        OutlinedButton(onClick = onSpecify) {
+            Text("手动指定 ${e.displayName} 的目录")
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            // 说清"按谁识别"：这正是"整目录"和"这个模拟器"两种规则的分水岭
+            "识别规则按「${e.displayName}」走——存档仍是每个游戏一份，之后恢复的存档也写到这里。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
         Text(
             // 真机实测（AVD API 29）：PPSSPP 第一次启动会弹存储权限，拒绝就一个目录都建不出来，
             // 而用户此时看到的正是"还没有存档目录"——不说这一句，他会以为是我们扫错了
@@ -355,12 +411,6 @@ private fun NoRootsHint(e: EmulatorScan) {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "存档在 SD 卡或改过路径？回主页用「添加自定义」把那个目录整个接进来。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

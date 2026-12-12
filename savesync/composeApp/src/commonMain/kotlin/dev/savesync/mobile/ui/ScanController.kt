@@ -86,6 +86,14 @@ data class ScanUiState(
     val loading: Boolean = true,
     val report: ScanReport? = null,
     val error: String? = null,
+    /**
+     * 扫描真的跑过一次并且成功了（v1.65）。
+     *
+     * 不是为了状态好看：进这一页有两个入口，「添加自定义」只要弹窗、不要在背后扫一遍，
+     * 那种情况下 [report] 是 null，界面就分不清"还没扫"和"扫过但一个都没有"——
+     * 对着没扫过的页面说"没有找到支持的模拟器"就是假话（我们根本没找）。
+     */
+    val scanned: Boolean = false,
     /** 选中的根，key 见 [ScanController.keyOf]。 */
     val selected: Set<String> = emptySet(),
     /** 自动确认的条数（0 = 没有自动确认）。 */
@@ -154,6 +162,7 @@ class ScanController(
         _state.value = ScanUiState(
             loading = false,
             report = report,
+            scanned = true,
             selected = selectable,
             custom = _state.value.custom,
         )
@@ -169,6 +178,22 @@ class ScanController(
                 )
             }
         }
+    }
+
+    /**
+     * 只为「手动指定目录」进这一页时用（v1.65）：不扫描，页面停在"还没扫描"。
+     *
+     * 原来不分入口，进来就 `start()`：用户在主页点「添加自定义」，弹窗背后照样跑一遍全量扫描，
+     * 扫完还把各家候选铺在弹窗后面。用户要的是"指定一个目录"，这遍扫描从头到尾没人要过——
+     * 而它是全盘列目录，SD 卡上不便宜，且会让人以为"点一下添加，它自己乱扫"。
+     *
+     * 只把 loading 放下，不碰 report/custom：与 [openCustom] 谁先跑都无所谓。
+     */
+    fun skipInitialScan() {
+        val current = _state.value
+        // 已经在扫（或已经扫完）就别改：这个函数只负责"启动时那次不扫"
+        if (!current.loading) return
+        _state.value = current.copy(loading = false)
     }
 
     fun toggle(binding: RootBinding) {
@@ -348,6 +373,38 @@ class ScanController(
      * - 不需要先扫描：直接带着目标 emulatorId + 当前路径就开，页面上只出现这一个模拟器。
      */
     suspend fun openEditRoot(adapterId: String, currentPath: String, currentName: String? = null) {
+        openLockedType(adapterId, currentPath, currentName, missingType = "这个模拟器不支持修改目录")
+    }
+
+    /**
+     * 扫描页卡片上的「手动指定目录」（v1.65）。
+     *
+     * 场景：应用清单里有这个模拟器（`EmulatorScan` 来了），但一个存档目录都没探到。
+     * 界面原来只写一句"回主页用「添加自定义」"，而 v1.35 起那个弹窗的类型固定是"整个目录"——
+     * 对 melonDS 这种"ROM + 存档混放、靠配对识别"的模拟器，选成"整个目录"就是**用错规则**：
+     * 能绑上、能上传，但它在云端是一整包文件，恢复也按整目录覆盖，不是"每个游戏一份存档"。
+     *
+     * 所以这里锁定成**这个模拟器自己的类型**（与首页「修改存档目录」同一套），
+     * 用户在这一步说的是"melonDS 的存档在哪儿"，不是"这是个目录"。
+     *
+     * 不带旧路径：这个根还不存在，没有可预填的东西。
+     */
+    suspend fun openSpecifyRoot(adapterId: String) {
+        openLockedType(adapterId, "", null, missingType = "这个模拟器不支持手动指定目录")
+    }
+
+    /**
+     * 锁定类型地打开表单（[openEditRoot] / [openSpecifyRoot] 共用）。
+     *
+     * `missingType` 由调用方给：两个入口说"找不到类型"时的措辞不一样，共用一句会让
+     * "修改"页说"不支持修改"、而用户在扫描页点的是"指定"。
+     */
+    private suspend fun openLockedType(
+        adapterId: String,
+        path: String,
+        name: String?,
+        missingType: String,
+    ) {
         val types = runCatching { customTypes() }.getOrDefault(emptyList())
         val custom = WholeDirAdapter.isCustomEmulatorId(adapterId)
         // 自定义目录的 emulatorId 是 `custom:<名字>`，类型列表里只有模板项；按类型 id 找不到，
@@ -359,17 +416,17 @@ class ScanController(
         }
         // 判重快照里必须剔掉**自己**：这个名字当然已经在用，不剔除会一进页面就报"已经用过"
         val taken = runCatching { customNames() }.getOrDefault(emptyList())
-            .filterNot { currentName != null && WholeDirAdapter.sameName(it, currentName) }
+            .filterNot { name != null && WholeDirAdapter.sameName(it, name) }
         _state.value = _state.value.copy(
             custom = CustomRootUiState(
                 open = true,
                 types = types,
                 typeId = picked?.adapterId,
-                path = currentPath,
-                name = currentName.orEmpty(),
+                path = path,
+                name = name.orEmpty(),
                 allowRename = custom,
                 lockType = true,
-                refused = if (picked == null) "这个模拟器不支持修改目录" else null,
+                refused = if (picked == null) missingType else null,
                 takenNames = taken,
             ),
         )

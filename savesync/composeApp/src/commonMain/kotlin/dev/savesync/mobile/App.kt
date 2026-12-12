@@ -458,6 +458,9 @@ fun App(container: AppContainer, startAt: String? = null) {
 
                 Screen.Scan -> {
                     val controller = remember(s) { container.newScanController() }
+                    // 「添加自定义」只要弹窗，不要在背后扫一遍（v1.65）：进来时有没有这个请求
+                    // 决定了要不要自动扫描。取一次快照——下面那个 effect 会立刻把请求置空。
+                    val autoScan = remember(s) { customRequest == null }
                     // 在 effect 里开弹窗（不能在 composition 里改状态）；开完立刻复位，
                     // 否则从主页「扫描」再进来会又弹一次
                     LaunchedEffect(customRequest) {
@@ -472,6 +475,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                             screen = Screen.Home
                             scope.launch { refresh() }
                         },
+                        autoScan = autoScan,
                         formatClock = container.formatClock,
                         localDayIndex = container.localDayIndex,
                     )
