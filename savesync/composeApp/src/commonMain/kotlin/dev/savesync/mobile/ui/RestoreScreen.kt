@@ -24,8 +24,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +44,14 @@ import dev.savesync.mobile.sync.PullItem
 import kotlinx.coroutines.launch
 
 /**
+ * 带秒的时间格式（v1.68），只供"多版本"行使用。
+ *
+ * 默认空串：单测 / 预览里没人注入时，多版本行会退化成 [formatClock]——
+ * 宁可少一点精度，也不能在这里自己算时区（commonMain 不做时区运算）。
+ */
+private val LocalExactClock = compositionLocalOf<(Long) -> String> { { "" } }
+
+/**
  * 从云端恢复（换机下拉，UI §4.9）。
  *
  * 默认只勾"本地没有"的；"本地已有不同版本"要人主动勾——覆盖别人的档是唯一不可逆的动作，
@@ -54,6 +64,14 @@ fun RestoreScreen(
     formatClock: (Long) -> String = { "" },
     /** 本机完整 deviceId；用于顶部显示 + 把本机上传的版本标出来。 */
     deviceId: String = "",
+    /**
+     * 与 [formatClock] 同义，但**带秒**（v1.68）。
+     *
+     * 只在"同一槽位有多份版本"时用：两台设备各改一次，两次上传常常落在同一分钟里，
+     * `HH:mm` 两行一模一样，用户根本分不清哪份更新——而这正是他要挑的时刻。
+     * 默认退回 [formatClock]（单测/预览不必关心精度）。
+     */
+    formatClockExact: (Long) -> String = formatClock,
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -141,7 +159,12 @@ fun RestoreScreen(
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
                             LocalIdBanner(deviceId)
-                            RestoreList(items, controller, state.selected, formatClock, deviceId)
+                            // 精确时刻只往下递给"多版本"的版本行（见 [versionLine]）；
+                            // 走局部传递而不是给 RestoreList/GroupCard/ItemRow 各加一个参数，
+                            // 少改四处签名、也不会漏传某一层
+                            CompositionLocalProvider(LocalExactClock provides formatClockExact) {
+                                RestoreList(items, controller, state.selected, formatClock, deviceId)
+                            }
                         }
                     }
                 }
@@ -170,7 +193,7 @@ private fun LocalIdBanner(deviceId: String) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         Text(
-            "本机 ID：$short · 下方标「本机」的版本是这台设备传的",
+            "本机 ID：$short · 版本行写「来自本机」的是这台设备传的，写「另一台设备」的是别的设备传的",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -322,7 +345,9 @@ private fun ItemRow(
     deviceId: String,
 ) {
     // 一个槽位一行；多版本时点"N 个版本"展开，避免在列表里冒出好几行像多个存档。
-    var expanded by remember { mutableStateOf(false) }
+    // v1.68：云端有两份不同内容时**默认展开**——这正是"两台设备各改一次、谁也不收敛"的现场，
+    // 折起来的话用户只看到一行"已一致"，永远不会去挑
+    var expanded by remember(item.key) { mutableStateOf(item.hasParallelVersions) }
     // v1.45：不同架构/系统的版本折叠起来，默认不占据视线（但必须能展开看到）
     var showOthers by remember { mutableStateOf(false) }
     val onToggle = { controller.toggle(item.key) }
@@ -334,16 +359,18 @@ private fun ItemRow(
                 Text(item.displayName, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(2.dp))
                 val status = RestoreController.statusText(item)
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when {
-                        item.problem != null -> MaterialTheme.colorScheme.error
-                        item.local == LocalPresence.SAME -> MaterialTheme.colorScheme.onSurfaceVariant
-                        item.local == LocalPresence.DIFFERENT -> MaterialTheme.colorScheme.tertiary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            item.problem != null -> MaterialTheme.colorScheme.error
+                            // 并列版本要人来挑：这不是"出错了"，但也不能当普通状态灰着
+                            item.hasParallelVersions -> MaterialTheme.colorScheme.tertiary
+                            item.local == LocalPresence.SAME -> MaterialTheme.colorScheme.onSurfaceVariant
+                            item.local == LocalPresence.DIFFERENT -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 // 单选摘要：没勾时不预告"将恢复哪一版"，免得界面看着像已经选了
                 if (checked) {
                     item.versions.firstOrNull { it.versionKey == selectedVersion }?.let { r ->
@@ -367,7 +394,13 @@ private fun ItemRow(
             if (expanded) {
                 Column(modifier = Modifier.padding(start = 40.dp)) {
                     Text(
-                        "同一存档有多台设备传上来的版本，一次只能恢复其中一版。",
+                        if (item.hasParallelVersions) {
+                            // 挑完也不会有"收敛"的假象：另一份仍在云端，这是刻意的（不静默删档）
+                            "同一存档有多台设备传上来的不同内容，一次只能恢复其中一版。" +
+                                "没被选的那些仍留在云端，不会自动删除。"
+                        } else {
+                            "同一存档有多台设备传上来的版本，一次只能恢复其中一版。"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -435,11 +468,14 @@ private fun VersionPickRow(
 }
 
 /**
- * 版本摘要行：时间 · 大小 · 设备短 ID（本机版本追加"（本机）"）· 平台段。
+ * 版本摘要行：时间 · 大小 · 设备（本机 / 另一台设备）· 平台段。
  *
  * 平台段是 v1.45 加的：即时存档要让人一眼看出"这是不是我这台机器/这个核心存的"。
  * 与本机不同构时把差异**直接写进这一行**，而不是藏在图例里——用户在挑版本，
  * 挑的那一刻就得知道。
+ *
+ * v1.68：同一槽位有多份版本时时间带秒。两台设备各改一次、两次上传常常落在同一分钟，
+ * `HH:mm` 两行一模一样，用户没法判断哪份更新——而这正是他挑版本的那一刻。
  */
 @Composable
 private fun versionLine(
@@ -448,7 +484,14 @@ private fun versionLine(
     formatClock: (Long) -> String,
     deviceId: String,
 ): String {
-    val parts = mutableListOf("云端 ${formatClock(v.modifiedAt)}")
+    val exact = LocalExactClock.current
+    val time = if (item.versions.size > 1) {
+        // 注入进来的精确格式为空串 = 没注入（单测/预览），退回短格式而不是显示空
+        exact(v.modifiedAt).ifEmpty { formatClock(v.modifiedAt) }
+    } else {
+        formatClock(v.modifiedAt)
+    }
+    val parts = mutableListOf("云端 $time")
     if (v.sizeBytes > 0) parts += sizeText(v.sizeBytes)
     parts += DeviceLabel.sourceSuffix(v.deviceId, deviceId)
     val p = v.platform

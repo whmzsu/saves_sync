@@ -6,11 +6,13 @@ import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.SyncConfig
 import dev.savesync.mobile.spi.BackendCapabilities
+import dev.savesync.mobile.sync.LocalSnapshotRecord
 import dev.savesync.mobile.testing.FakeAdapter
 import dev.savesync.mobile.testing.FakeClock
 import dev.savesync.mobile.testing.FakeRegistry
 import dev.savesync.mobile.testing.MemoryBindingStore
 import dev.savesync.mobile.testing.MemorySettingsStore
+import dev.savesync.mobile.testing.MemorySnapshotStore
 import dev.savesync.mobile.testing.MemoryStateStore
 import dev.savesync.mobile.testing.binding
 import dev.savesync.mobile.testing.fileSlot
@@ -40,6 +42,7 @@ class HomeRepositoryTest {
         settings: MemorySettingsStore = MemorySettingsStore(),
         cloud: CloudConfig? = null,
         slots: List<dev.savesync.mobile.domain.SaveSlot> = emptyList(),
+        snapshots: MemorySnapshotStore = MemorySnapshotStore(),
     ): HomeRepository {
         val adapter = FakeAdapter("ppsspp", slots = slots)
         return HomeRepository(
@@ -47,11 +50,23 @@ class HomeRepositoryTest {
             stateStore = states,
             settings = settings,
             adapters = FakeRegistry(listOf(adapter)),
+            snapshots = snapshots,
             cloud = { cloud },
             clock = FakeClock(now),
             nameOf = { if (it == "ppsspp") "PPSSPP" else it },
         )
     }
+
+    /** 造一行快照，证明这个根参与过同步（[RootRow.everSynced] 的唯一判据）。 */
+    private fun snapshot(rootPath: String) = LocalSnapshotRecord(
+        gameId = "psp:A",
+        slotPath = "SAVEDATA/A",
+        checksum = "abc",
+        sizeBytes = 8,
+        modifiedAt = now - min,
+        slotKind = SlotKind.DIRECTORY,
+        rootPath = rootPath,
+    )
 
     private fun cfg() = CloudConfig(
         presetId = "other", baseUrl = "http://x", username = "u",
@@ -143,12 +158,65 @@ class HomeRepositoryTest {
         val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
         val states = MemoryStateStore().apply {
             markSuccess("*", now - 12 * min, now - 13 * min)
+            // 真实全量成功会给参与的模拟器各写一行；只有 '*' 那一行是 v1.19 之前的老数据
+            markSuccess("ppsspp", now - 12 * min, now - 13 * min)
             markLocalCheck("*", now - 12 * min)
         }
         val data = repo(b, states, cloud = cfg()).load()
         assertEquals(RowState.SYNCED, data.rows.single().state)
         assertEquals(now - 12 * min, data.lastFullSuccessAt)
         assertTrue(data.rhythm(now).startsWith("上次同步 12 分钟前"))
+    }
+
+    @Test
+    fun `老数据只有全量行 但根有快照 仍然算已同步`() = runBlocking<Unit> {
+        // v1.19 之前的 sync_state 只有 '*' 一行。这类设备的卡片不能因为缺 per-emulator 行就变灰——
+        // 快照表里有这个根的行，就证明它确实同步过（v1.68 收紧回落条件后要咬住这条兼容）
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/psp")) }
+        val states = MemoryStateStore().apply { markSuccess("*", now - 12 * min, now - 13 * min) }
+        val snaps = MemorySnapshotStore().apply { upsert(snapshot("/psp")) }
+        val data = repo(b, states, cloud = cfg(), snapshots = snaps).load()
+        assertEquals(RowState.SYNCED, data.rows.single().state)
+        assertTrue(data.rows.single().roots.single().everSynced)
+    }
+
+    @Test
+    fun `新加的模拟器一次都没同步过 不借用上次全量冒充已同步`() = runBlocking<Unit> {
+        // 真机撞到的场景：PPSSPP 同步成功过，用户随后新加一个自定义目录。
+        // 新目录没有任何快照，却因为全局 '*' 有成功时间而顶着绿点——用户以为它在传，其实一次都没传
+        val b = MemoryBindingStore().apply {
+            activate(binding("ppsspp", path = "/psp"))
+            activate(binding("custom:lab", rootKey = "root", path = "/sdcard/SyncLab"))
+        }
+        val states = MemoryStateStore().apply {
+            markSuccess("*", now - 12 * min, now - 13 * min)
+            markSuccess("ppsspp", now - 12 * min, now - 13 * min)
+        }
+        val snaps = MemorySnapshotStore().apply { upsert(snapshot("/psp")) }
+        val data = repo(b, states, cloud = cfg(), snapshots = snaps).load()
+
+        val custom = data.rows.single { it.emulatorId == "custom:lab" }
+        assertEquals(RowState.UNKNOWN, custom.state, "从没参与过任何一轮同步，不能是绿点")
+        assertFalse(custom.roots.single().everSynced)
+        assertEquals(RowState.SYNCED, data.rows.single { it.emulatorId == "ppsspp" }.state, "老的那行不受影响")
+    }
+
+    @Test
+    fun `多根里新加的那个标还没同步过 卡片仍是绿的`() = runBlocking<Unit> {
+        // 绿点说的是"这台设备同步过"，不能因为新挂了一个根就把整张卡片按成灰的；
+        // 但新根那一行必须自己说清楚——否则用户看到绿点就以为 states/ 也在传
+        val b = MemoryBindingStore().apply {
+            activate(binding("ppsspp", rootKey = "memstick", path = "/psp"))
+            activate(binding("ppsspp", rootKey = "states", path = "/psp-states"))
+        }
+        val states = MemoryStateStore().apply { markSuccess("ppsspp", now - min, now - min) }
+        val snaps = MemorySnapshotStore().apply { upsert(snapshot("/psp")) }
+        val data = repo(b, states, cloud = cfg(), snapshots = snaps).load()
+
+        val row = data.rows.single()
+        assertEquals(RowState.SYNCED, row.state)
+        assertTrue(row.roots.single { it.path == "/psp" }.everSynced)
+        assertFalse(row.roots.single { it.path == "/psp-states" }.everSynced, "新挂的根还没传过东西")
     }
 
     @Test

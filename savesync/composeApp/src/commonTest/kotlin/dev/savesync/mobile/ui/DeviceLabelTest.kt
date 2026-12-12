@@ -23,7 +23,7 @@ class DeviceLabelTest {
     fun `空 ID 不产生短 ID 也不标记任何版本`() {
         assertEquals("", DeviceLabel.shortId(""))
         assertFalse(DeviceLabel.isLocal(short, ""))
-        assertEquals("来自 $short", DeviceLabel.sourceSuffix(short, ""))
+        assertEquals("来自另一台设备（$short）", DeviceLabel.sourceSuffix(short, ""))
     }
 
     @Test
@@ -38,9 +38,11 @@ class DeviceLabelTest {
     }
 
     @Test
-    fun `本机版本追加本机标记 其它版本原样`() {
-        assertEquals("来自 $short（本机）", DeviceLabel.sourceSuffix(short, full))
-        assertEquals("来自 bbbbbbbb", DeviceLabel.sourceSuffix("bbbbbbbb", full))
+    fun `本机版本直说本机 其它版本说另一台设备`() {
+        // 十六进制认不出"这是不是我这台刚存的"——挑版本时这个判断是硬需求
+        assertEquals("来自本机", DeviceLabel.sourceSuffix(short, full))
+        assertEquals("来自另一台设备（bbbbbbbb）", DeviceLabel.sourceSuffix("bbbbbbbb", full))
+        assertEquals("来自另一台设备", DeviceLabel.sourceSuffix("", full), "没记设备时不要印一对空括号")
     }
 
     @Test

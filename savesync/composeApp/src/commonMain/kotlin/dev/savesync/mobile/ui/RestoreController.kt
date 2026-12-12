@@ -179,6 +179,29 @@ class RestoreController(
     companion object {
         fun statusText(item: PullItem): String = when {
             item.problem != null -> item.problem
+            // v1.68：云端挂着两份不同内容。这是"两台设备各改一次"留下的并列版本，
+            // 两边本地都各自显示"已同步"、永远不收敛——不说出来的话，用户只会觉得"怎么又不一样了"。
+            // 出口就在这一行下面：展开能逐份看见，挑一份恢复即可（另一份仍留在云端，不会自动删）
+            item.hasParallelVersions -> buildString {
+                // 云端可能挂着 3 条记录、其中 2 条内容相同（重传/重试）。只说"N 份不同内容"，
+                // 用户数到列表里 3 行会对不上；两个数都摆出来
+                if (item.versions.size > item.distinctContentCount) {
+                    append("云端 ${item.versions.size} 份版本里有 ${item.distinctContentCount} 份内容不同")
+                } else {
+                    append("云端有 ${item.distinctContentCount} 份不同内容")
+                }
+                append("（两台设备各改过一次）")
+                append(
+                    when (item.local) {
+                        LocalPresence.MISSING -> "，本机没有"
+                        LocalPresence.SAME -> "，本机与其中一份一致"
+                        LocalPresence.DIFFERENT -> "，本机这份也是改过的"
+                        LocalPresence.UNREADABLE -> "，本机读不出来"
+                    }
+                )
+                append(" · 展开挑一份")
+                if (item.local == LocalPresence.DIFFERENT) append("；勾选会覆盖本机，覆盖前会备份")
+            }
             item.local == LocalPresence.MISSING -> "云端有 · 本地没有"
             item.local == LocalPresence.SAME -> "已一致"
             // 自定义目录（整目录一份存档）的备份**不能落在这个目录里**：`savesync-bak/`

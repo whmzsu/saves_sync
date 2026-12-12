@@ -196,7 +196,10 @@ object M3SelfTest {
             capabilities = BackendCapabilities(), conditionalWrite = false,
             remoteCount = -1, connectedAt = clock.nowMillis(),
         )
-        val homeRepo = HomeRepository(bindingStore, stateStore, settingsStore, registry, { cloud }, clock)
+        val homeRepo = HomeRepository(
+            bindingStore, stateStore, settingsStore, registry,
+            factory.snapshots(), { cloud }, clock,
+        )
         val home1 = homeRepo.load()
         check("主页：有 1 行", home1.rows.size == 1, "rows=${home1.rows.size}")
         check("主页：已就绪（云盘 + 目录）", home1.ready)

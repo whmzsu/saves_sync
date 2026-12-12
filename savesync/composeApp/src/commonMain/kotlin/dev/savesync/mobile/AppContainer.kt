@@ -146,6 +146,14 @@ class AppContainer(
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
     val formatClock: (Long) -> String = { "" },
     /**
+     * 带秒的本地时间（`HH:mm:ss` / `MM/dd HH:mm:ss`，v1.68）。
+     *
+     * 只给"同一存档有多份云端版本"的列表用：两次上传常常落在同一分钟里，
+     * 短格式两行一模一样，用户没法判断哪一份更新。默认空串 = 未注入，
+     * 界面会退回 [formatClock]。
+     */
+    val formatClockSeconds: (Long) -> String = { "" },
+    /**
      * 平台本地时间，带年（`yyyy-MM-dd HH:mm`）。备份明细用：备份可能是一年前的，
      * 只显示 `MM/dd HH:mm` 会让人以为上周才覆盖过。
      */

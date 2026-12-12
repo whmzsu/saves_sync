@@ -70,6 +70,16 @@ data class RootRow(
     val label: String? = null,
     val writable: Boolean = true,
     val note: String? = null,
+    /**
+     * 这个根是否真的参与过同步（v1.68）。
+     *
+     * 判据是 `local_snapshot` 里有没有它的行——那是"上次同步时它长什么样"的唯一记录。
+     * 为什么不能只看卡片的已同步绿点：绿点来自**模拟器粒度**的 `lastSuccessAt`，
+     * 新加的根（RetroArch 新挂 `states/`、改目录后指向新路径）从没参与过任何一轮同步，
+     * 却因为同名的旧记录照样显示"已同步"——用户以为它在传，其实一次都没传。
+     * `false` 时卡片那一行会写「还没同步过」。
+     */
+    val everSynced: Boolean = true,
 )
 
 /**
@@ -200,6 +210,13 @@ class HomeRepository(
     private val stateStore: SyncStateStore,
     private val settings: SettingsStore,
     private val adapters: AdapterRegistry,
+    /**
+     * 只用来回答一个问题：这个根**同步过没有**（[RootRow.everSynced]）。
+     *
+     * 必填而不是可空：真机上忘了接线，卡片就会继续把新根说成"已同步"，
+     * 而这正是这条判据要修的毛病——宁可编译期报错。
+     */
+    private val snapshots: LocalSnapshotStore,
     private val cloud: suspend () -> CloudConfig?,
     private val clock: Clock,
     /** 允许测试注入固定的显示名映射。 */
@@ -230,9 +247,6 @@ class HomeRepository(
                 }
             }
             val st = stateStore.get(emulatorId)
-            // 全量成功会同时写 per-emulator 行；但若那行是旧版本写的（只有 '*' 有值），
-            // 回落到全局成功时间，避免"刚同步完却显示灰点"
-            val effectiveSuccess = st.lastSuccessAt ?: global.lastSuccessAt
             // 多根时给每个根标用途（RetroArch 的 saves/states）；单根不标，省一行噪音
             val multi = group.size > 1
             val roots = group.map { b ->
@@ -241,8 +255,19 @@ class HomeRepository(
                     label = if (multi) RootLabels.of(emulatorId, b.rootKey) else null,
                     writable = b.capability == RootCapability.READ_WRITE,
                     note = b.note,
+                    // 快照行 = 这个根参与过至少一轮同步。读失败按"同步过"处理：
+                    // 这是缓存表，读挂了不该把整页刷成灰点吓人
+                    everSynced = runCatching { snapshots.byRoot(b.path) }
+                        .map { it.isNotEmpty() }
+                        .getOrDefault(true),
                 )
             }
+            // 全量成功会同时写 per-emulator 行；但若那行是旧版本写的（只有 '*' 有值），
+            // 回落到全局成功时间——**前提是这台设备真的同步过东西**（v1.68）。
+            // 无条件回落会让"刚新建、一次都没同步过"的根顶上旧时间，卡片谎称已同步
+            val everSyncedAny = roots.any { it.everSynced }
+            val effectiveSuccess = st.lastSuccessAt
+                ?: global.lastSuccessAt?.takeIf { everSyncedAny }
             EmulatorRow(
                 emulatorId = emulatorId,
                 // 自定义目录优先用用户起的名字；没起名退回目录名。

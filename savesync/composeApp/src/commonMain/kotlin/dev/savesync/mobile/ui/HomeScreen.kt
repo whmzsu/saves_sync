@@ -535,7 +535,15 @@ private fun EmulatorRowCard(
                     Text(
                         text = buildString {
                             append(listOfNotNull(root.label, root.path).joinToString(" · "))
-                            if (!root.writable) append("（打不开）")
+                            append(
+                                when {
+                                    !root.writable -> "（打不开）"
+                                    // v1.68：新加的根没参与过任何一轮同步。卡片是绿点（模拟器级），
+                                    // 只看颜色会以为这行也在传——必须在路径上点名
+                                    !root.everSynced -> "（还没同步过）"
+                                    else -> ""
+                                }
+                            )
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (root.writable) {
@@ -547,7 +555,11 @@ private fun EmulatorRowCard(
                 }
             } else {
                 Text(
-                    row.path,
+                    text = row.path + if (row.roots.firstOrNull { !it.everSynced && it.writable } != null) {
+                        "（还没同步过）"
+                    } else {
+                        ""
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

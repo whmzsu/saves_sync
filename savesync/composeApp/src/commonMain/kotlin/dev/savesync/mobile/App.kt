@@ -587,6 +587,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                         onBack = { goBack() },
                         formatClock = container.formatClock,
                         deviceId = container.deviceId,
+                        formatClockExact = container.formatClockSeconds,
                     )
                 }
 

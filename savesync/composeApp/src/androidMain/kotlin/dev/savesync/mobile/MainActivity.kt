@@ -229,12 +229,15 @@ class MainActivity : ComponentActivity() {
             stateStore = stateStore,
             settings = settingsStore,
             adapters = base.adapterRegistry(),
+            snapshots = base.snapshots(),
             cloud = { configStore.load() },
             clock = clock,
         )
 
         val clockFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val secFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+        val dateSecFmt = SimpleDateFormat("MM/dd HH:mm:ss", Locale.getDefault())
         val fullFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
         return AppContainer(
@@ -423,6 +426,12 @@ class MainActivity : ComponentActivity() {
             formatClock = { ts ->
                 val age = System.currentTimeMillis() - ts
                 val f = if (age in 0 until 86_400_000L) clockFmt else dateFmt
+                synchronized(f) { f.format(Date(ts)) }
+            },
+            // 多版本列表用：同分钟两次上传靠秒区分
+            formatClockSeconds = { ts ->
+                val age = System.currentTimeMillis() - ts
+                val f = if (age in 0 until 86_400_000L) secFmt else dateSecFmt
                 synchronized(f) { f.format(Date(ts)) }
             },
             formatDateTime = { ts -> synchronized(fullFmt) { fullFmt.format(Date(ts)) } },

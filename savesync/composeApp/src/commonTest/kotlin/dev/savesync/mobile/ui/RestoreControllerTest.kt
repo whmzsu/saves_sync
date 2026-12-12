@@ -58,8 +58,53 @@ class RestoreControllerTest {
     }
 
     @Test
-    fun `不可选中的项点了也没反应`() = runTest {
-        val p = plan(
+    fun `云端两份不同内容时说清是并列版本并让人挑一份`() {
+        // 真机场景：A 改一次、B 改一次 → 两边各走 KEEP_BOTH，云端从此挂着两份不同内容，
+        // 各自本地都显示"已同步"。这一行必须自己把话说出来，否则用户只会觉得"怎么又不一样了"
+        val two = listOf(
+            RemoteSlot("v2-B", "bbbb2222", 2_000L, "bbbb2222", 100L),
+            RemoteSlot("v1-A", "aaaa1111", 1_000L, "aaaa1111", 90L),
+        )
+        val i = item("psp:C", local = LocalPresence.SAME, versions = two)
+
+        assertEquals(2, i.distinctContentCount)
+        assertTrue(i.hasParallelVersions)
+
+        val text = RestoreController.statusText(i)
+        assertTrue(text.contains("2 份不同内容"), text)
+        assertTrue(text.contains("本机与其中一份一致"), text)
+        assertTrue(text.contains("展开挑一份"), text)
+    }
+
+    @Test
+    fun `同一份内容传了两遍不算并列版本`() {
+        // 重复上传 / 重试会在云端留多条记录，但内容一样——那不是"两台设备各改一次"，不该吓人
+        val same = listOf(
+            RemoteSlot("v2", "aaaa1111", 2_000L, "deviceB", 100L),
+            RemoteSlot("v1", "aaaa1111", 1_000L, "deviceA", 90L),
+        )
+        val i = item("psp:D", versions = same)
+
+        assertEquals(1, i.distinctContentCount)
+        assertFalse(i.hasParallelVersions)
+        assertFalse(RestoreController.statusText(i).contains("份不同内容"))
+    }
+
+    @Test
+    fun `本地已与其中一份一致 但云端还有另一份 仍要让人能选`() {
+        // 从前 SAME 一律判成"不可选"，于是版本列表连展开都展开不了——
+        // 并列版本明明有另一份可换，出口却被焊死。仍不进默认勾选：覆盖要用户自己点
+        val two = listOf(
+            RemoteSlot("v2-B", "bbbb2222", 2_000L, "bbbb2222", 100L),
+            RemoteSlot("v1-A", "aaaa1111", 1_000L, "aaaa1111", 90L),
+        )
+        val i = item("psp:E", local = LocalPresence.SAME, versions = two)
+        assertTrue(i.selectable)
+        assertFalse(i.defaultSelectable, "本地已经一致的东西不能默认勾，覆盖必须是人主动点的")
+    }
+
+    @Test
+    fun `不可选中的项点了也没反应`() = runTest {        val p = plan(
             item("psp:A", local = LocalPresence.MISSING),
             item("psp:B", local = LocalPresence.SAME),
         )

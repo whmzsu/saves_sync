@@ -23,8 +23,16 @@ object DeviceLabel {
         return local.isNotEmpty() && versionDeviceId == local
     }
 
-    /** 版本行的"来自 xxx"后缀：本机版本追加"（本机）"，其余原样。 */
-    fun sourceSuffix(versionDeviceId: String, fullDeviceId: String): String =
-        if (isLocal(versionDeviceId, fullDeviceId)) "来自 $versionDeviceId（本机）"
-        else "来自 $versionDeviceId"
+    /**
+     * 版本行的"来自 xxx"后缀（v1.68）。
+     *
+     * 以前两种都写成 `来自 ab12cd34`：本机那版也要用户自己去认那串十六进制。
+     * 挑版本的时候这个判断是硬需求——"这是我这台刚存的，还是另一台传的"，看 hex 认不出来。
+     * 所以本机直说"本机"，别人的先说"另一台设备"，再把短 ID 放括号里当**辅助**（两台以上时靠它区分）。
+     */
+    fun sourceSuffix(versionDeviceId: String, fullDeviceId: String): String = when {
+        isLocal(versionDeviceId, fullDeviceId) -> "来自本机"
+        versionDeviceId.isBlank() -> "来自另一台设备"
+        else -> "来自另一台设备（$versionDeviceId）"
+    }
 }

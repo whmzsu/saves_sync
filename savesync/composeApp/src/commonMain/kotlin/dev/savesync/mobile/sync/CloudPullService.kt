@@ -112,8 +112,31 @@ data class PullItem(
             ?: versions.firstOrNull { it.platform?.samePlatformAs(localPlatform) == true }?.versionKey
             ?: versions.firstOrNull()?.versionKey
 
-    /** 可选 = 有明确去处且本地不是"已经一致"。 */
-    val selectable: Boolean get() = problem == null && local != LocalPresence.SAME && defaultVersionKey != null
+    /**
+     * 可选 = 有明确去处，且"本地已经一样"时**确实没有别的选择**。
+     *
+     * v1.68 补了后半句：云端挂着两份不同内容时，本机与其中一份一致（[LocalPresence.SAME]）
+     * 并不等于没事可做——另一份还在云端，用户可能就是要换回那一份。
+     * 从前一律把 SAME 判成不可选，界面上连版本列表都展开不了，等于把出口焊死了。
+     * 仍然不进默认勾选（[defaultSelectable] 要求本地缺失），所以不会替用户做决定。
+     */
+    val selectable: Boolean
+        get() = problem == null &&
+            (local != LocalPresence.SAME || hasParallelVersions) &&
+            defaultVersionKey != null
+
+    /**
+     * 云端这个槽位里**内容不同**的版本数（v1.68）。
+     *
+     * 为什么单独算：两台设备各改一次会走 KEEP_BOTH，云端从此挂着两份不同的内容，
+     * 而两边本地各自看着"已同步"——永远不收敛，界面上却一点痕迹都没有。
+     * 这里只数不同 checksum，同一份内容传了两遍（重复上传/重试）不算冲突。
+     */
+    val distinctContentCount: Int
+        get() = versions.map { SlotHasher.short(it.checksum) }.distinct().size
+
+    /** 云端存着两份以上不同内容 = 需要人来挑一份（页面据此默认展开版本列表）。 */
+    val hasParallelVersions: Boolean get() = distinctContentCount > 1
 
     /**
      * 默认可勾（v1.61）：在 [selectable] 之上再要求"默认那一版同架构同系统"。
