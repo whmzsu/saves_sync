@@ -206,8 +206,7 @@ class ScanService(
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                val candidates = located.distinctBy { it.path }
-                    .map { probe(adapter, it, activeKeys, active) }
+                val candidates = dedupeSameDir(located).map { probe(adapter, it, activeKeys, active) }
                 out += EmulatorScan(
                     adapterId = adapter.id,
                     displayName = instance.displayName,
@@ -229,6 +228,45 @@ class ScanService(
             }
         }
         return ScanReport(out, clock.nowMillis())
+    }
+
+    /**
+     * 同一个目录可能以多种大小写被列出来（v1.64，真机 K80 实测）。
+     *
+     * melonDS 适配器的 hint 里同时有 `Roms/` `ROMs/` `roms/` 三种写法，而部分机型的
+     * 模拟存储（FUSE/sdcardfs）**不区分大小写**：三条 hint 全命中，扫描页就出现三张
+     * 「46 个条目 · 3 个存档」一模一样的卡片（`ls -id` 三个路径同一个 inode）。用户会迷惑，
+     * 而「全选」一步就能把同一目录绑成三个根——存档数 ×3、同一文件传三次、恢复写三遍。
+     *
+     * 判据不能只看路径：真机可能真的是两个只差大小写的目录（大小写敏感的文件系统）。
+     * 所以只在**两边列出来的条目名完全一致**时才认定是同一目录——同一目录必然一致，
+     * 两个不同的目录凑巧同名同量几乎不可能。合并后保留先出现的那条（适配器 hint 的顺序里
+     * 排在前面的就是它自己优先的写法）。
+     */
+    private fun dedupeSameDir(bindings: List<RootBinding>): List<RootBinding> {
+        if (bindings.size <= 1) return bindings
+        val kept = ArrayList<RootBinding>(bindings.size)
+        val byLower = HashMap<String, RootBinding>()
+        for (b in bindings) {
+            val key = b.path.lowercase()
+            val prev = byLower[key]
+            if (prev == null) {
+                byLower[key] = b
+                kept += b
+                continue
+            }
+            if (prev.path == b.path) continue            // 完全重复（原来的 distinctBy 行为）
+            if (sameListing(prev.path, b.path)) continue // 同一目录的两个大小写别名
+            kept += b                                    // 真是两个目录：都留下
+        }
+        return kept
+    }
+
+    private fun sameListing(a: String, b: String): Boolean {
+        val la = fs.list(a) ?: return false
+        val lb = fs.list(b) ?: return false
+        if (la.size != lb.size) return false
+        return la.map { it.name }.toSet() == lb.map { it.name }.toSet()
     }
 
     /**

@@ -85,7 +85,12 @@ data class BrokenRootRow(
     val note: String,
 )
 
-/** 状态点：绿=已同步 / 黄=待上传 / 红=错误 / 灰=未确认（UI §4.2）。 */
+/**
+ * 状态点：绿=已同步 / 黄=待确认删除 / 红=错误 / 灰=未确认（UI §4.2）。
+ *
+ * PENDING 的来源只有一个：`sync_state.pendingCount`，写的是 `pendingDelete`——
+ * 本地存档消失了、云端那份先留着等用户决定。**不是"有东西等着传"**（v1.64 改文案）。
+ */
 enum class RowState { SYNCED, PENDING, ERROR, UNKNOWN }
 
 /**

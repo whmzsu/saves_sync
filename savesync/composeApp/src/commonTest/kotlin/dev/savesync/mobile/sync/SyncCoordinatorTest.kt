@@ -241,6 +241,22 @@ class SyncCoordinatorTest {
 
     private fun fNow() = 1_700_000_000_000L
 
+    /**
+     * 待确认删除必须**按模拟器分别记**（v1.64）。
+     *
+     * 之前写的是 `aggregate.pendingDelete`（跨 root 累加后的总数）：两个 root 各 1 个待办，
+     * 两张卡却都显示"2 个"——每一行都在报别人的数。真机 K80 上三张卡各挂一个数字，
+     * 就是这么来的（一半是真，一半是串号）。
+     */
+    @Test
+    fun `待确认删除按模拟器分别记 不写全局总数`() = runBlocking {
+        val f = Fixture(changed = true, reconcileResult = ReconcileResult(pendingDelete = 1))
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(1, f.state.rows["ppsspp"]!!.pendingCount, "每个 root 自己的 1，不是总数 2")
+        assertEquals(1, f.state.rows["retroarch"]!!.pendingCount)
+    }
+
     @Test
     fun `本地有变化 触发对账并落successAt`() = runBlocking {
         val f = Fixture(changed = true)

@@ -746,6 +746,49 @@ class ScanServiceTest {
             "移除后名字释放，重新添加应当通过",
         )
     }
+    /**
+     * 大小写别名（v1.64，真机 K80 上 melonDS 报了 `Roms/` `ROMs/` `roms/` 三条，`ls -id` 同一个 inode）。
+     *
+     * 三条一模一样的卡片会让用户迷惑，而「全选」一步就能把同一目录绑成三个根——
+     * 存档数 ×3、同一文件传三次、恢复写三遍。只留先出现的那条。
+     */
+    @Test
+    fun `只差大小写且内容一致的根只留一条候选`() = runBlocking<Unit> {
+        val a = "/storage/emulated/0/Roms/NDS"
+        val b = "/storage/emulated/0/ROMs/NDS"
+        val c = "/storage/emulated/0/roms/NDS"
+        val fs = MemoryFs()
+        for (dir in listOf(a, b, c)) {
+            fs.mkdir(dir)
+            fs.write("$dir/034.nds", ByteArray(4))
+        }
+        val adapter = FakeScanAdapter(
+            id = "melonds",
+            roots = listOf(a, b, c).map { binding("melonds", path = it, capability = RootCapability.UNKNOWN) },
+        )
+        val (svc, _, _) = service(fs, adapter)
+
+        val roots = svc.scan().emulators.single().roots
+        assertEquals(1, roots.size, "同一目录的三个大小写别名只能出一条候选")
+        assertEquals(a, roots.single().binding.path, "保留适配器 hint 里排在前面的那条")
+    }
+
+    /** 反过来：大小写不同**且**内容不同，就是两个真目录，一条都不许吞。 */
+    @Test
+    fun `只差大小写但内容不同的根都保留`() = runBlocking<Unit> {
+        val a = "/storage/emulated/0/Roms/NDS"
+        val b = "/storage/emulated/0/ROMs/NDS"
+        val fs = MemoryFs()
+        fs.mkdir(a); fs.write("$a/034.nds", ByteArray(4))
+        fs.mkdir(b); fs.write("$b/Zelda.nds", ByteArray(4))
+        val adapter = FakeScanAdapter(
+            id = "melonds",
+            roots = listOf(a, b).map { binding("melonds", path = it, capability = RootCapability.UNKNOWN) },
+        )
+        val (svc, _, _) = service(fs, adapter)
+
+        assertEquals(2, svc.scan().emulators.single().roots.size)
+    }
 }
 
 /** 只读挂载的假文件系统：其余都转发给 [inner]，只把写操作判失败。 */

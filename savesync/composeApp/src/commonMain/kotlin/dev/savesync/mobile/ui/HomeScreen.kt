@@ -568,9 +568,11 @@ private fun StatusDot(state: RowState) {
         RowState.ERROR -> MaterialTheme.colorScheme.error
         RowState.UNKNOWN -> MaterialTheme.colorScheme.outline
     }
+    // v1.64：PENDING 这个数来自 `pendingDelete`——本地存档消失了、云端那份先留着等用户决定，
+    // 跟"上传"正好相反。原来写"待上传"，用户就一直在等它自己传上去（真机 K80 上等了半小时）。
     val label = when (state) {
         RowState.SYNCED -> "已同步"
-        RowState.PENDING -> "待上传"
+        RowState.PENDING -> "待确认"
         RowState.ERROR -> "出错"
         RowState.UNKNOWN -> "未确认"
     }
@@ -599,7 +601,9 @@ private fun evidence(
         }
         else -> parts += "${row.stateSaveCount} 个即时存档"
     }
-    if (row.pendingCount > 0) parts += "${row.pendingCount} 个待上传"
+    // "待确认删除"而不是"待上传"（v1.64）：这个数来自 `pendingDelete`——本地存档消失了、
+    // 云端那份先留着等用户决定。写"待上传"会让人一直等它自己传上去（K80 真机上等了半小时）。
+    if (row.pendingCount > 0) parts += "${row.pendingCount} 个待确认删除"
     parts += RelativeTime.evidence(now, row.latestModifiedAt, formatClock, localDayIndex)
     return parts.joinToString(" · ")
 }

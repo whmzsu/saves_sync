@@ -210,6 +210,8 @@ class SyncCoordinator(
         var aggregate = ReconcileResult()
         /** 真正读到内容的根——落状态时只认这批，没检查过的不许替它记账。 */
         val checked = ArrayList<RootBinding>(roots.size)
+        /** 每个模拟器自己的待确认删除数（一个模拟器可能有多个根，按 emulatorId 求和）。 */
+        val pendingByEmulator = HashMap<String, Int>()
 
         for (original in roots) {
             // 手动请求在队列里 → 自动源在 root 边界让位（不打断单次写盘）
@@ -266,6 +268,10 @@ class SyncCoordinator(
             }
 
             val r = reconciler.reconcile(binding)
+            // 待确认删除要**按模拟器分开记**：直接把 aggregate 总值写给每一行（v1.64 之前）
+            // 会让三个模拟器都显示别人的数——主页三张卡各挂一个不属于自己的待办。
+            pendingByEmulator[binding.emulatorId] =
+                (pendingByEmulator[binding.emulatorId] ?: 0) + r.pendingDelete
             aggregate = aggregate.copy(
                 uploaded = aggregate.uploaded + r.uploaded,
                 downloaded = aggregate.downloaded + r.downloaded,
@@ -305,7 +311,9 @@ class SyncCoordinator(
                 if (fullCovered) stateStore.markSuccess(SYNC_ALL, finishedAt, attemptAt)
                 for (b in checked) {
                     stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
-                    stateStore.setPending(b.emulatorId, aggregate.pendingDelete, finishedAt)
+                    // 用自己的数，不写全局总数（v1.64）。这个模拟器这轮没产出待办就明确写 0，
+                    // 否则上一次的旧徽章会一直挂着——它已经不再成立。
+                    stateStore.setPending(b.emulatorId, pendingByEmulator[b.emulatorId] ?: 0, finishedAt)
                 }
             }
             // 保护性中止：不是失败，但必须留在状态里——否则下次打开一切正常，
