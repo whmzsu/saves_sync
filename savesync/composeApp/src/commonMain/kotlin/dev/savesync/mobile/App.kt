@@ -27,6 +27,7 @@ import dev.savesync.mobile.ui.FolderPicker
 import dev.savesync.mobile.ui.HomeData
 import dev.savesync.mobile.ui.HomeScreen
 import dev.savesync.mobile.ui.OpenFolderResult
+import dev.savesync.mobile.ui.PendingScreen
 import dev.savesync.mobile.ui.PeriodicSchedule
 import dev.savesync.mobile.ui.PlatformBackHandler
 import dev.savesync.mobile.ui.RestoreScreen
@@ -68,6 +69,13 @@ fun App(container: AppContainer, startAt: String? = null) {
      * 不跑全量扫描、不列其它模拟器。null = 没有进行中的改目录请求。
      */
     var editTarget by remember { mutableStateOf<EditTarget?>(null) }
+    /**
+     * 「待确认删除」要看哪个模拟器（v1.67）。null = 全部。
+     *
+     * 带 emulatorId 是为了让入口对得上：主页那一行写着"melonDS · 2 个待确认删除"，
+     * 点进去却列出所有模拟器的待确认项，用户会以为别的模拟器也出了问题。
+     */
+    var pendingTarget by remember { mutableStateOf<String?>(null) }
     /**
      * 云盘配置页的返回目标（v1.28）。
      *
@@ -125,6 +133,12 @@ fun App(container: AppContainer, startAt: String? = null) {
             }
             Screen.Restore -> {
                 screen = Screen.Home
+                scope.launch { refresh() }
+            }
+            Screen.Pending -> {
+                pendingTarget = null
+                screen = Screen.Home
+                // 清完记录后 pendingCount 变了，主页必须重读事实表——否则那个数字还挂在原处
                 scope.launch { refresh() }
             }
             Screen.Result -> {
@@ -228,6 +242,10 @@ fun App(container: AppContainer, startAt: String? = null) {
                         }
                     },
                     onRestore = { screen = Screen.Restore },
+                    onPending = { emulatorId ->
+                        pendingTarget = emulatorId
+                        screen = Screen.Pending
+                    },
                     onSyncAll = { startSync(SyncScope.All, "手动同步") },
                     onSyncOne = { id -> startSync(SyncScope.Emulator(id), "手动同步") },
                     onToggleAuto = { enabled ->
@@ -503,6 +521,18 @@ fun App(container: AppContainer, startAt: String? = null) {
                     }
                 }
 
+                Screen.Pending -> {
+                    val controller = remember(s) { container.newPendingController(pendingTarget) }
+                    PendingScreen(
+                        controller = controller,
+                        onBack = { goBack() },
+                        // 云端有版本的那些走同一条恢复链路：那边默认已勾"本地没有"的项，
+                        // 进来就是"把这几份拉回来"，不必在这里重写一套下载与校验
+                        onRestoreCloud = { screen = Screen.Restore },
+                        formatDateTime = container.formatDateTime,
+                    )
+                }
+
                 Screen.Restore -> {
                     val controller = remember(s) { container.newRestoreController() }
                     RestoreScreen(
@@ -541,6 +571,7 @@ private sealed interface Screen {
     data object Scan : Screen
     data object EditRoot : Screen
     data object Restore : Screen
+    data object Pending : Screen
     data object Result : Screen
 }
 
@@ -558,6 +589,7 @@ private fun initialScreen(name: String?): Screen = when {
     name == "cloud" -> Screen.CloudConfig
     name == "scan" -> Screen.Scan
     name == "restore" -> Screen.Restore
+    name == "pending" -> Screen.Pending
     else -> Screen.Home
 }
 

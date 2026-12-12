@@ -1,6 +1,7 @@
 package dev.savesync.mobile.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +73,13 @@ fun HomeScreen(
     onRemove: (EmulatorRow) -> Unit = {},
     /** 换机下拉（UI §4.9）：云端有、本机没有的存档。 */
     onRestore: () -> Unit = {},
+    /**
+     * 「N 个待确认删除」点进来（v1.67）。
+     *
+     * 以前这个数只能看不能点：它是"快照里记过、磁盘上没了"的槽位，同步不会替人做删除决定，
+     * 于是每轮对账都算出同一个数、永远不归零。参数是 emulatorId（那一行是哪个模拟器）。
+     */
+    onPending: (String) -> Unit = {},
     onSyncAll: () -> Unit = {},
     onSyncOne: (String) -> Unit = {},
     onToggleAuto: (Boolean) -> Unit = {},
@@ -185,6 +193,7 @@ fun HomeScreen(
                                 // 不再复用扫描页（那会在背景里列出一堆无关的模拟器）
                                 onEdit = { onEditRoot(row.emulatorId, row.absolutePath, row.displayName) },
                                 onRemove = { pendingRemove = row },
+                                onPending = { onPending(row.emulatorId) },
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -484,6 +493,7 @@ private fun EmulatorRowCard(
     onSyncOne: () -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
+    onPending: () -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -560,6 +570,20 @@ private fun EmulatorRowCard(
                 )
                 StatusDot(row.state)
             }
+            // 待确认删除做成可点的一行（v1.67）：以前它只出现在上面那行小字里，
+            // 既没人知道点哪儿，也没人知道点进去能做什么——那 2 个数字就这么挂了半个月
+            if (row.pendingCount > 0) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "${row.pendingCount} 个待确认删除 · 点这里处理",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onPending)
+                        .padding(vertical = 2.dp),
+                )
+            }
         }
     }
 }
@@ -605,9 +629,8 @@ private fun evidence(
         }
         else -> parts += "${row.stateSaveCount} 个即时存档"
     }
-    // "待确认删除"而不是"待上传"（v1.64）：这个数来自 `pendingDelete`——本地存档消失了、
-    // 云端那份先留着等用户决定。写"待上传"会让人一直等它自己传上去（K80 真机上等了半小时）。
-    if (row.pendingCount > 0) parts += "${row.pendingCount} 个待确认删除"
+    // 「待确认删除」**不在这行里**（v1.67）：它是个能点进去处理的入口，混在这串小字里
+    // 只会被当成又一个统计数字（真机上用户就是这么理解"2 个待确认删除"的）
     parts += RelativeTime.evidence(now, row.latestModifiedAt, formatClock, localDayIndex)
     return parts.joinToString(" · ")
 }

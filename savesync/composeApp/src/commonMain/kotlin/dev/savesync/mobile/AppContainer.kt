@@ -17,6 +17,7 @@ import dev.savesync.mobile.ui.FolderApps
 import dev.savesync.mobile.ui.FolderBlock
 import dev.savesync.mobile.ui.OpenFolderResult
 import dev.savesync.mobile.ui.HomeData
+import dev.savesync.mobile.ui.PendingController
 import dev.savesync.mobile.ui.RestoreController
 import dev.savesync.mobile.ui.ScanController
 import dev.savesync.mobile.ui.SyncOutcome
@@ -115,6 +116,18 @@ class AppContainer(
         RestoreController(
             planner = { Result.failure(IllegalStateException("尚未连接云盘")) },
             puller = { _, _ -> PullOutcome() },
+        )
+    },
+    /**
+     * 待确认删除页（v1.67）：参数是那一行的 `emulatorId`，进页只看这个模拟器。
+     *
+     * 每次进入新建：列表来自事实表 + 云端版本数，"进来时读一次"才是准的；
+     * 缓存一份到下次再进，会看见已经处理过的条目。
+     */
+    val newPendingController: (String?) -> PendingController = { _ ->
+        PendingController(
+            loader = { dev.savesync.mobile.sync.PendingReport() },
+            clearer = { _ -> },
         )
     },
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */

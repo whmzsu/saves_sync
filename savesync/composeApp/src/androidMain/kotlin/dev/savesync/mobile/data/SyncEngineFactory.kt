@@ -17,10 +17,13 @@ import dev.savesync.mobile.sync.AdapterRegistry
 import dev.savesync.mobile.sync.BindingRootResolver
 import dev.savesync.mobile.sync.Clock
 import dev.savesync.mobile.sync.CloudPullService
+import dev.savesync.mobile.sync.CloudVersionCounter
 import dev.savesync.mobile.sync.CustomRootType
 import dev.savesync.mobile.sync.DavRemoteReconciler
 import dev.savesync.mobile.sync.FileLocalScanner
 import dev.savesync.mobile.sync.ManifestPublisher
+import dev.savesync.mobile.sync.PendingEntry
+import dev.savesync.mobile.sync.PendingService
 import dev.savesync.mobile.sync.SyncCoordinator
 import dev.savesync.mobile.sync.SyncTrigger
 import dev.savesync.mobile.sync.VersionRetention
@@ -202,4 +205,31 @@ class SyncEngineFactory(
     fun versions() = versions
     fun bindingStore() = bindingStore
     fun stateStore() = stateStore
+
+    /**
+     * 待确认删除（v1.67）。云盘没连时照样返回实例：页面要能列出"有哪些、在哪个目录"，
+     * 只是版本数全是 -1，界面据此不给清理入口（见 `PendingEntry.cloudVersions`）。
+     */
+    fun createPendingService(): PendingService {
+        val b = backend
+        return PendingService(
+            bindings = bindingStore,
+            snapshots = snapshots,
+            versions = versions,
+            stateStore = stateStore,
+            fs = fs,
+            // 与对账同一口径：适配器认得出来的才算"还在"，不是"文件在不在"
+            currentKeys = { binding ->
+                registry.byEmulatorId(binding.emulatorId)
+                    ?.identify(binding).orEmpty()
+                    .map { PendingEntry.keyOf(it.game.gameId, it.relativePath) }
+                    .toSet()
+            },
+            cloud = b?.let { backend ->
+                CloudVersionCounter { gameId, slotPath ->
+                    backend.list(gameId, slotPath).map { it.size }
+                }
+            },
+        )
+    }
 }

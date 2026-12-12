@@ -58,6 +58,7 @@ import dev.savesync.mobile.sync.BackupUsageService
 import dev.savesync.mobile.sync.CloudPullService
 import dev.savesync.mobile.sync.RootValidator
 import dev.savesync.mobile.sync.ScanService
+import dev.savesync.mobile.sync.PendingService
 import dev.savesync.mobile.sync.SyncCoordinator
 import dev.savesync.mobile.ui.HomeRepository
 import dev.savesync.mobile.ui.RestoreController
@@ -68,6 +69,7 @@ import dev.savesync.mobile.ui.FolderBlock
 import dev.savesync.mobile.ui.FolderUriKind
 import dev.savesync.mobile.ui.InstalledApp
 import dev.savesync.mobile.ui.OpenFolderResult
+import dev.savesync.mobile.ui.PendingController
 import dev.savesync.mobile.ui.dedupeFolderApps
 import dev.savesync.mobile.ui.SyncOutcome
 import dev.savesync.mobile.sync.PullOutcome
@@ -357,6 +359,24 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             },
+            // 待确认删除（v1.67）：列表与清理都碰磁盘与网络，明确切 IO；
+            // 每次调用重建 service——进页读一次、清完再读一次，两次之间用户可能刚连上云盘
+            newPendingController = { emulatorId ->
+                PendingController(
+                    loader = {
+                        withContext(Dispatchers.IO) {
+                            buildPendingService(database, http, configStore, credentials, settingsStore)
+                                .load(emulatorId)
+                        }
+                    },
+                    clearer = { entries ->
+                        withContext(Dispatchers.IO) {
+                            buildPendingService(database, http, configStore, credentials, settingsStore)
+                                .clearAll(entries, System.currentTimeMillis())
+                        }
+                    },
+                )
+            },
             formatClock = { ts ->
                 val age = System.currentTimeMillis() - ts
                 val f = if (age in 0 until 86_400_000L) clockFmt else dateFmt
@@ -435,6 +455,33 @@ class MainActivity : ComponentActivity() {
             // 恢复也是"覆盖本地"，份数与自动同步共用同一个设置（v1.40）
             backupKeep = settingsStore.backupKeep(),
         ).createPullService()
+    }
+
+    /**
+     * 待确认删除的服务实例（v1.67）。
+     *
+     * 与恢复页的区别：**云盘没配也要能建**——那一页要在离线时照样列出"本机记着哪些槽位、
+     * 分别在哪个目录"，只是版本数给 -1、不给清理入口。所以这里的 `dav` 可能是 null。
+     */
+    private suspend fun buildPendingService(
+        database: SaveSyncDb,
+        http: HttpClient,
+        configStore: SqlDelightCloudConfigStore,
+        credentials: AndroidCredentialStore,
+        settingsStore: SqlDelightSettingsStore,
+    ): PendingService {
+        val cfg = configStore.load()
+        val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)?.takeIf { it.isNotEmpty() }
+        val dav = if (cfg != null && password != null) {
+            DavConfig(cfg.baseUrl, cfg.username, password)
+        } else {
+            null
+        }
+        return SyncEngineFactory(
+            this, database, http, dav,
+            backupKeep = settingsStore.backupKeep(),
+            cloudKeep = settingsStore.cloudKeep(),
+        ).createPendingService()
     }
 
     private fun toOutcome(r: SyncCoordinator.RunResult?): SyncOutcome {
