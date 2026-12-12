@@ -106,8 +106,8 @@ android {
         // ② 「同步存档（N）」的 N 去掉：那是 pendingDelete 的总数（等你决定删不删的条数），
         //    点同步并不会处理它；字段同时改名 pendingDecisionTotal，防止再被当成"待同步数"。
         // versionCode 每次发版必须 +1
-        versionCode = 22
-        versionName = "0.3.19"
+        versionCode = 23
+        versionName = "0.3.20"
     }
 
     signingConfigs {

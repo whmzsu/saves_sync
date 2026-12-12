@@ -144,6 +144,11 @@ class FakeAdapter(
     var writeBackFailure: String? = null
     val written = mutableListOf<String>()
 
+    /** 根级说明（v1.71）：模拟"有档没采集"这类扫描器要说的话。 */
+    var notice: String? = null
+
+    override suspend fun rootNotice(binding: RootBinding): String? = notice
+
     override suspend fun discover() = emptyList<dev.savesync.mobile.spi.EmulatorInstance>()
     override suspend fun locate(instance: dev.savesync.mobile.spi.EmulatorInstance) = emptyList<RootBinding>()
 

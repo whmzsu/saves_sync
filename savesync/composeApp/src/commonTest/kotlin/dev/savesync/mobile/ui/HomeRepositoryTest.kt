@@ -43,8 +43,10 @@ class HomeRepositoryTest {
         cloud: CloudConfig? = null,
         slots: List<dev.savesync.mobile.domain.SaveSlot> = emptyList(),
         snapshots: MemorySnapshotStore = MemorySnapshotStore(),
+        notice: String? = null,
     ): HomeRepository {
         val adapter = FakeAdapter("ppsspp", slots = slots)
+        adapter.notice = notice
         return HomeRepository(
             bindings = bindings,
             stateStore = states,
@@ -217,6 +219,20 @@ class HomeRepositoryTest {
         assertEquals(RowState.SYNCED, row.state)
         assertTrue(row.roots.single { it.path == "/psp" }.everSynced)
         assertFalse(row.roots.single { it.path == "/psp-states" }.everSynced, "新挂的根还没传过东西")
+    }
+
+    @Test
+    fun `扫不到的根说明挂在根上 不混进探针 note`() = runBlocking<Unit> {
+        // v1.71：RetroArch 布局不符时这个根贡献 0 个槽位。只显示"0 个存档"会被读成
+        // "我的档没了"——原因必须能看见；而且要走独立字段，不能塞进 note
+        // （note 会被探针的 warning 顶掉，`ScanService.caveat` 那次教训）
+        val b = MemoryBindingStore().apply { activate(binding("ppsspp", path = "/ra/states")) }
+        val notice = "根下 44 个存档是平铺的，都没有采集"
+        val data = repo(b, cloud = cfg(), notice = notice).load()
+
+        val row = data.rows.single()
+        assertEquals(notice, row.roots.single().layoutNotice)
+        assertNull(row.note, "根级说明不是探针结论，别占那个字段")
     }
 
     @Test

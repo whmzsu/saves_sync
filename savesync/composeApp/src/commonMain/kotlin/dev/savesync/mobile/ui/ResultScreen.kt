@@ -151,8 +151,13 @@ fun ResultScreen(
                     }
                     if (outcome.pendingDelete > 0) {
                         Spacer(Modifier.height(8.dp))
+                        // v1.71 改口：这句原来说"在本地消失了"。可"没认出来"和"被删了"
+                        // 长得一样——RetroArch 把存档平铺在根下、melonDS 关掉"存档跟 ROM 放一起"，
+                        // 文件都还在、只是适配器配不上（真机 34 个平铺档全被说成"消失了"）。
+                        // 用户看到"消失"第一反应是去找回收站，先给事实、别下结论
                         Text(
-                            "${outcome.pendingDelete} 个存档在本地消失了，云端先保留，等你确认。",
+                            "${outcome.pendingDelete} 个存档这次没认出来（文件被删、目录或模拟器设置变了都可能），" +
+                                "云端仍保留，等你确认。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

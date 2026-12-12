@@ -105,6 +105,29 @@ interface EmulatorAdapter {
     fun saveKindOfSlot(slotPath: String): SaveKind = SaveKind.BATTERY
 
     /**
+     * 可选（v1.71）：这个根现在有**扫不到**的情况要告诉用户；null = 一切正常。
+     *
+     * 为什么不能只靠"0 个存档"表达：RetroArch 的存档布局受 4 个开关影响，"有档但没采集"
+     * 与"真的没档"在卡片上都是 `0 个存档`——前者是配置问题、动一下开关就能解决，
+     * 后者无事可做。混成一个数字，用户只会以为自己的档丢了。
+     *
+     * 与原 `RootBinding.note` 分开：那个字段被探针的 warning 顶掉过（见 `ScanService` 的
+     * `caveat`），根级说明必须走独立通道。
+     */
+    suspend fun rootNotice(binding: RootBinding): String? = null
+
+    /**
+     * 可选（v1.71）：这个**云端槽位**在当前支持范围内能不能恢复；返回非 null 即不能，原文作为原因。
+     *
+     * 与 [restoreBlocker] 的分工：那个判"目标旁边缺不缺配套文件"（要看盘），
+     * 这个判"槽位本身的形态还支持吗"（只看路径）。RetroArch 划掉了扁平布局之后，
+     * 历史上按扁平上传的槽位（`slotPath` 没有核心层）就落进这一类：
+     * 写得进去，但排过序的 RetroArch 读不到——属于"恢复成功、进游戏还是旧档"，
+     * 必须在勾选前就说清楚，而不是让它默默写到一个没人读的位置。
+     */
+    fun restoreBlockerOfSlot(slotPath: String): String? = null
+
+    /**
      * 可选（v1.62）：恢复前问适配器"本机能不能写这个档"。
      *
      * 云端只记 `(gameId, slotPath)`，恢复目标 = 本机确认过的根 + slotPath。有些模拟器的存档

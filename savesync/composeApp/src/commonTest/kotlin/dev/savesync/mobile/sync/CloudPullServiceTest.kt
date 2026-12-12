@@ -279,6 +279,28 @@ class CloudPullServiceTest {
         assertTrue(item.selectable)
     }
 
+    /**
+     * v1.71：路径形态闸门。
+     *
+     * RetroArch 划掉扁平布局之后，历史上按扁平上传的槽位（`EBOOT.state1` 这种没有核心层的）
+     * 写进去也没人读——排过序的 RetroArch 只认 `states/<core>/`。必须在勾选前就说清楚，
+     * 而不是"恢复成功、进游戏还是旧档"。
+     */
+    @Test
+    fun `槽位形态闸门拦下的项进 problem 且不可选`() = runTest {
+        val k = kit(
+            adapters = listOf(SlotBlockerAdapter("这一版没记录核心")),
+            refs = listOf(RemoteSlotRef("psp:ULJM05440", "EBOOT.state1", SlotKind.FILE)),
+        )
+        seedFile(k, path = "EBOOT.state1")
+
+        val item = k.service.plan().getOrThrow().items.single()
+
+        assertEquals(LocalPresence.MISSING, item.local, "本地确实缺失——拦下不是因为本地状态")
+        assertEquals("这一版没记录核心", item.problem)
+        assertFalse(item.selectable)
+    }
+
     @Test
     fun `云端没有版本的死条目不再列出`() = runTest {
         // 清单只是索引：版本被淘汰/手工删光后，条目还留在某台设备的清单里。
@@ -420,6 +442,17 @@ class CloudPullServiceTest {
         override suspend fun identify(binding: RootBinding) = emptyList<SaveSlot>()
         override suspend fun writeBack(slot: SaveSlot, source: ResourceRef) = Result.success(Unit)
         override fun restoreBlocker(targetPath: String): String? = reason
+    }
+
+    /** 只看路径形态的闸门（v1.71）：模拟 RetroArch 对扁平槽位的判定。 */
+    private class SlotBlockerAdapter(private val reason: String) : EmulatorAdapter {
+        override val id = "ppsspp"
+        override val packageNames = listOf("fake.ppsspp")
+        override suspend fun discover() = emptyList<EmulatorInstance>()
+        override suspend fun locate(instance: EmulatorInstance) = emptyList<RootBinding>()
+        override suspend fun identify(binding: RootBinding) = emptyList<SaveSlot>()
+        override suspend fun writeBack(slot: SaveSlot, source: ResourceRef) = Result.success(Unit)
+        override fun restoreBlockerOfSlot(slotPath: String): String? = reason
     }
 
     /** 闸门写错抛异常的适配器：不能拖垮整页。 */

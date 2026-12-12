@@ -24,11 +24,18 @@ import dev.savesync.mobile.spi.PackageInventory
  * 真实布局是 **`saves/<core>/<ROM名>.srm`**，不是 `saves/<ROM名>.srm`。
  * 把 `core` 当成游戏名，RetroArch 下所有游戏的存档身份会整体错位。
  *
- * 两种布局都要认，且**可以同时出现**（换过 core 配置的机器上就混着）：
+ * **只支持 core 分层布局（v1.71，划边界）**：
  * ```
- * saves/snes9x/Super Mario World.srm    ← 分层（sort_savefiles_enable = true）
- * saves/Super Mario World.srm           ← 扁平（false）
+ * saves/snes9x/Super Mario World.srm    ← 支持
+ * saves/Super Mario World.srm           ← 不支持：不采集，只在根上说明
  * ```
+ * 为什么不再两种都认：扁平路径里**没有核心名**，`gameId` 只能退化成
+ * `retroarch:_flat/<rom>`，于是同一个游戏在"开排序/没开排序"两台机器上是两个身份；
+ * 更要命的是恢复侧——B 机按上传方的扁平路径写到 `states/` 根下，而排过序的 RetroArch
+ * 只读 `states/<core>/`，"恢复完成、进游戏还是旧档"（真机实测）。决定核心的那条信息
+ * 在扁平布局里根本不存在，无从补，所以只能划成不支持，让用户把 RA 配置对齐默认值。
+ * 目前 RA 的默认就是分层（`DEFAULT_SORT_SAVEFILES_ENABLE` / `_SAVESTATES_ENABLE` 均为 true），
+ * 但**新默认不改写旧配置**，所以老机器、掌机固件、手动关过的那批仍是扁平。
  *
  * **两个根（v1.46）**：`saves/` 与 `states/` 是兄弟目录，各绑一条。
  * 只绑 `saves/` 的那一版在真机上漏掉了整批即时存档（斑鸠 4.4 MB、超级马里奥 4 68 KB
@@ -136,37 +143,97 @@ class RetroArchAdapter(
         return bindingFromCfg(plan, raw)
     }
 
-    override suspend fun identify(binding: RootBinding): List<SaveSlot> {
+    override suspend fun identify(binding: RootBinding): List<SaveSlot> = scan(binding)?.slots.orEmpty()
+
+    override suspend fun rootNotice(binding: RootBinding): String? {
+        val scan = scan(binding) ?: return null
+        val parts = mutableListOf<String>()
+        if (scan.flatFiles > 0) parts += "根下 ${scan.flatFiles} 个存档平铺"
+        if (scan.nestedFiles > 0) parts += "${scan.nestedFiles} 个文件压在两层子目录里"
+        if (parts.isEmpty()) return null
+        return parts.joinToString("、") +
+            "，未采集——要开「按核心名称分文件夹排序」（存档与即时存档都开），旧档需手动挪进核心目录"
+    }
+
+    /**
+     * 这个云端槽位还支持吗（v1.71）。
+     *
+     * 判据就是"路径里有没有核心层"，与 [identify] 同口径：`<core>/<文件>` 才认。
+     * 扁平槽位（`EBOOT.state1` 这种）是在"没开排序"的机器上传的，`gameId` 里 core 段是
+     * `_flat` 占位符，**核心名从来没有被记录过**——不知道往哪个核心目录放，就没法恢复。
+     * 猜一个 `snes9x/` 出来只会重演"恢复成功、进游戏还是旧档"。
+     */
+    override fun restoreBlockerOfSlot(slotPath: String): String? =
+        if (slotPath.contains('/')) {
+            null
+        } else {
+            "这一版是在 RetroArch 没开「按核心名称排序」时传的，没记录核心，放不进核心子目录；" +
+                "把 RetroArch 的排序设置改成默认后再重新同步一次"
+        }
+
+    /**
+     * 扫一个根（v1.71 起**只认 core 分层**）。
+     *
+     * 为什么收紧：扁平布局下核心名不在路径里，`gameId` 退化成 `retroarch:_flat/<rom>`，
+     * 于是同一个游戏在"开排序/没开排序"两台机器上是两个身份——B 机恢复 A 机的档时
+     * 只能按上传方的布局写到 `states/` 根下，而排过序的 RetroArch 只读 `states/<core>/`，
+     * 结果是"恢复完成、进游戏还是旧档"。真正的判据（哪个核心）在扁平布局里根本不存在，
+     * 只能划成不支持，把选择权交给用户的配置。
+     *
+     * 边界（只有第一条是支持的）：
+     * - `states/snes9x/x.state` —— 采集
+     * - `states/x.state`        —— 平铺：计数，不采集（`sort_savestates_enable = false`）
+     * - `states/snes9x/GBA/x.state` —— 两层：计数，不采集（`sort_savestates_by_content_enable = true`）
+     */
+    private suspend fun scan(binding: RootBinding): RootScan? {
         // states 根只认即时存档：万一里面混进 `.srm`，它会和 saves 根下同名的电池存档
         // 抢同一个 (gameId, slotPath)——两条绑定各说各的"已同步"，云端却只有一份
         val statesOnly = when (binding.rootKey) {
             ROOT_KEY -> false
             ROOT_KEY_STATES -> true
-            else -> return emptyList()
+            else -> return null
         }
-        if (binding.capability != RootCapability.READ_WRITE) return emptyList()
+        if (binding.capability != RootCapability.READ_WRITE) return null
 
-        val entries = fs.list(binding.path) ?: return emptyList()
+        val entries = fs.list(binding.path) ?: return null
         val out = ArrayList<SaveSlot>()
-        // 布局按**条目**判，不按整目录判：分层与扁平可以在同一台机器上共存
+        var flat = 0
+        var nested = 0
         for (entry in entries) {
-            if (entry.isDirectory) {
-                // 本系统的备份目录不是 core：`savesync-bak/`（覆盖前备份）就落在这里。
-                // v1.41 之前它叫 `.savesync-bak`，靠点开头躲过这一层；现在不隐藏了，必须点名跳过，
-                // 否则每轮扫描都要进去把备份文件白读一遍（它们扩展名对不上，不会变成槽位，纯浪费）
-                if (entry.name.startsWith(".") || SaveBackup.isBackupDir(entry.name)) continue
-                val core = entry.name
-                for (f in fs.list(entry.path) ?: emptyList()) {
-                    if (f.isDirectory || f.name.startsWith(".")) continue
-                    slotOf(f, core, f.name, f.size, f.lastModified, statesOnly)?.let { out += it }
+            // 本系统的备份目录不是 core：`savesync-bak/`（覆盖前备份）就落在这里。
+            // v1.41 之前它叫 `.savesync-bak`，靠点开头躲过这一层；现在不隐藏了，必须点名跳过，
+            // 否则每轮扫描都要进去把备份文件白读一遍（它们扩展名对不上，不会变成槽位，纯浪费）
+            if (entry.name.startsWith(".") || SaveBackup.isBackupDir(entry.name)) continue
+            if (!entry.isDirectory) {
+                // 平铺：认得出是存档，但布局不支持。计数而不是静默丢弃——"0 个存档"
+                // 和"有 44 个但没采集"对用户是两件完全不同的事
+                if (kindOf(entry.name, statesOnly) != null) flat++
+                continue
+            }
+            val core = entry.name
+            for (f in fs.list(entry.path) ?: emptyList()) {
+                if (f.name.startsWith(".")) continue
+                if (f.isDirectory) {
+                    nested += countIn(f.path, statesOnly)
+                    continue
                 }
-            } else {
-                if (entry.name.startsWith(".") || SaveBackup.isBackupDir(entry.name)) continue
-                slotOf(entry, null, entry.name, entry.size, entry.lastModified, statesOnly)?.let { out += it }
+                slotOf(f, core, f.name, f.size, f.lastModified, statesOnly)?.let { out += it }
             }
         }
-        return out.sortedBy { it.relativePath }
+        return RootScan(out.sortedBy { it.relativePath }, flat, nested)
     }
+
+    /** 只数不采：`by_content` 打开后多出来的那一层，报个数让用户知道有多少档没进来。 */
+    private suspend fun countIn(path: String, statesOnly: Boolean): Int =
+        (fs.list(path) ?: emptyList()).count { !it.isDirectory && kindOf(it.name, statesOnly) != null }
+
+    private data class RootScan(
+        val slots: List<SaveSlot>,
+        /** 根下平铺的存档文件数（未采集）。 */
+        val flatFiles: Int,
+        /** 两层子目录里的存档文件数（未采集）。 */
+        val nestedFiles: Int,
+    )
 
     /**
      * `.srm` 是电池存档，`.state` / `.state.auto` / `.state1` 是即时存档，**扩展名不同即不同槽位**（§5.7）。
@@ -174,22 +241,18 @@ class RetroArchAdapter(
      */
     private fun slotOf(
         entry: dev.savesync.mobile.fs.FsEntry,
-        core: String?,
+        core: String,
         fileName: String,
         size: Long,
         mtime: Long,
-        /** true = 这个槽位在 `states/` 根下，电池存档一律不认（见 [identify]）。 */
+        /** true = 这个槽位在 `states/` 根下，电池存档一律不认（见 [scan]）。 */
         statesOnly: Boolean = false,
     ): SaveSlot? {
-        val isBattery = BATTERY_EXTS.any { fileName.endsWith(it, ignoreCase = true) }
-        val stateMatch = STATE_RE.find(fileName)
-        if (!isBattery && stateMatch == null) return null
-        if (isBattery && statesOnly) return null
-
-        val stem = if (isBattery) {
+        val kind = kindOf(fileName, statesOnly) ?: return null
+        val stem = if (kind == SaveKind.BATTERY) {
             fileName.substringBeforeLast('.')
         } else {
-            fileName.substring(0, stateMatch!!.range.first)
+            fileName.substring(0, STATE_RE.find(fileName)!!.range.first)
         }
         if (stem.isEmpty()) return null
 
@@ -204,17 +267,29 @@ class RetroArchAdapter(
                 sourceEmulator = id,
             ),
             kind = SlotKind.FILE,
-            relativePath = if (core == null) fileName else "$core/$fileName",
+            relativePath = "$core/$fileName",
             checksum = "",
             sizeBytes = size,
             modifiedAt = mtime,
             localRef = ResourceRef.FsPath(entry.path),
-            saveKind = if (isBattery) SaveKind.BATTERY else SaveKind.STATE,
-            // 即时存档跨核心一定读不出（v1.45）：把 core 写进版本名，恢复时按它分组。
-            // 扁平布局拿不到 core，`SaveVariant.retroArch(null)` 会写 `ra-unknown`——
-            // 明说"不知道"，比装作兼容安全
-            variant = if (isBattery) null else SaveVariant.retroArch(core),
+            saveKind = kind,
+            // 即时存档跨核心一定读不出（v1.45）：把 core 写进版本名，恢复时按它分组
+            variant = if (kind == SaveKind.BATTERY) null else SaveVariant.retroArch(core),
         )
+    }
+
+    /**
+     * 这个文件名算不算一个存档，算的话是哪种。
+     *
+     * 单一口径：采集（[slotOf]）与"平铺/深层计数"（[scan]）都调它。分开写两份的话，
+     * 会出现"说明里说 44 个没采集、实际扫走 3 个"这种自相矛盾的数字。
+     */
+    private fun kindOf(fileName: String, statesOnly: Boolean): SaveKind? {
+        val isBattery = BATTERY_EXTS.any { fileName.endsWith(it, ignoreCase = true) }
+        val isState = STATE_RE.containsMatchIn(fileName)
+        if (!isBattery && !isState) return null
+        if (isBattery && statesOnly) return null
+        return if (isBattery) SaveKind.BATTERY else SaveKind.STATE
     }
 
     /**

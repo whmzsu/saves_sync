@@ -234,7 +234,8 @@ private fun AllGoneWarning(paths: List<String>) {
             }
             Text(
                 "整批消失通常不是删档，而是设置或路径变了（例如 melonDS 关掉了 " +
-                    "\"Save next to ROM file\"，或者 ROM 被移走）。先去原来的设置/目录看一眼，" +
+                    "\"Save next to ROM file\"、ROM 被移走，或者 RetroArch 的存档没有按核心" +
+                    "分文件夹排序）。先去原来的设置/目录看一眼，" +
                     "确认真的不要了再清理——清理会把这批同步记录一起抹掉。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -322,9 +323,12 @@ private fun PendingRow(
                 Text(
                     when {
                         entry.canRestore -> "云端还有版本，可以恢复"
-                        // 文件还在时最该说的不是"能不能清"，而是"清它不会删东西、以及怎么让它自己好"
+                        // 文件还在时最该说的不是"能不能清"，而是"清它不会删东西、以及怎么让它自己好"。
+                        // 不写具体动作（v1.71）：成因有两类——配对的 ROM 被移走（melonDS）、
+                        // 存档布局不符合支持范围（RetroArch 平铺）。写死"把 ROM 放回去"对后一类是错的，
+                        // 逐类给指引放在主页那张卡上
                         entry.filePresent ->
-                            "文件还在，不会被删除；把配对的 ROM 放回目录后会自动重新认出"
+                            "文件还在，不会被删除；目录或模拟器设置改好之后会自动重新认出"
                         else -> "只有一条记录，没有可恢复的版本"
                     },
                     style = MaterialTheme.typography.labelSmall,

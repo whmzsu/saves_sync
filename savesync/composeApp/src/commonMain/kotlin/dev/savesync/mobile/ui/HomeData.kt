@@ -80,6 +80,13 @@ data class RootRow(
      * `false` 时卡片那一行会写「还没同步过」。
      */
     val everSynced: Boolean = true,
+    /**
+     * 这个根有"扫不到"的情况（v1.71）——目前只有 RetroArch 的布局不符会填。
+     *
+     * 与 [note] 分开存：`note` 会被探针的 warning 顶掉（`ScanService.caveat` 那次教训），
+     * 而这句话是关于"为什么 N 个档没进来"，被顶掉就等于没写。
+     */
+    val layoutNotice: String? = null,
 )
 
 /**
@@ -260,6 +267,13 @@ class HomeRepository(
                     everSynced = runCatching { snapshots.byRoot(b.path) }
                         .map { it.isNotEmpty() }
                         .getOrDefault(true),
+                    // 扫不到的原因要能看见：布局不符时这个根贡献 0 个槽位，
+                    // 只显示"0 个存档"会被读成"我的档没了"
+                    layoutNotice = if (b.capability == RootCapability.READ_WRITE) {
+                        runCatching { adapter?.rootNotice(b) }.getOrNull()
+                    } else {
+                        null
+                    },
                 )
             }
             // 全量成功会同时写 per-emulator 行；但若那行是旧版本写的（只有 '*' 有值），

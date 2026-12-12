@@ -368,7 +368,12 @@ class CloudPullService(
         // 恢复前的适配器闸门（v1.62）：目标旁边缺配套文件（如 melonDS 的同名 ROM）时，
         // 就算本地 MISSING 也不给默认勾、勾选前就能看见原因。写进 problem 后 selectable 自动为 false。
         // 适配器抛异常不能拖垮整页恢复列表——跟 saveKindOfSlot 一样容错。
+        //
+        // 两道闸门（v1.71）：[EmulatorAdapter.restoreBlocker] 看盘（缺配套文件），
+        // [EmulatorAdapter.restoreBlockerOfSlot] 看路径形态（RetroArch 划掉扁平布局后，
+        // 历史上按扁平上传的槽位写进去也没人读——必须在这里说清楚，不能让它默默写）
         val blocker = runCatching { adapter.restoreBlocker(localPath) }.getOrNull()
+            ?: runCatching { adapter.restoreBlockerOfSlot(ref.slotPath) }.getOrNull()
         return PullItem(
             ref = ref,
             emulatorId = adapter.id,

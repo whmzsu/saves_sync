@@ -552,6 +552,15 @@ private fun EmulatorRowCard(
                             MaterialTheme.colorScheme.error
                         },
                     )
+                    // 根级说明紧跟它自己那一条路径（v1.71）：RetroArch 布局不符时下面写
+                    // "N 个存档是平铺的、没采集"。放在整块末尾会分不清是哪个根的
+                    root.layoutNotice?.let { notice ->
+                        Text(
+                            notice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -563,6 +572,13 @@ private fun EmulatorRowCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                row.roots.firstOrNull()?.layoutNotice?.let { notice ->
+                    Text(
+                        notice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
             }
             // 坏掉的根：原样展示探针给的原因，不翻译成"出错了"
             if (row.needsReconfirm && row.note != null) {

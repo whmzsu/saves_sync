@@ -10,6 +10,8 @@ import dev.savesync.mobile.testing.MemoryFs
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -45,28 +47,69 @@ class RetroArchAdapterTest {
         assertEquals(42L, slot.modifiedAt)
     }
 
+    /**
+     * v1.71 划边界：扁平布局**不再采集**。
+     *
+     * 扁平路径里没有核心名，`gameId` 只能退化成 `retroarch:_flat/<rom>`；同一个游戏在
+     * "开排序/没开排序"两台机器上于是成了两个身份，而恢复侧只能按上传方的布局写回根下，
+     * 排过序的 RetroArch 又只读 `states/<core>/`——真机上就是"恢复完成、进游戏还是旧档"。
+     */
     @Test
-    fun `扁平布局的 core 段为 _flat`() = runBlocking<Unit> {
+    fun `扁平布局不再采集 只在根上说明`() = runBlocking<Unit> {
         val fs = MemoryFs().write("$saves/Super Mario World.srm", ByteArray(8))
+        val a = adapter(fs)
 
-        val slot = adapter(fs).identify(binding()).single()
+        assertTrue(a.identify(binding()).isEmpty(), "扁平路径无从得知核心名，不能当成槽位")
 
-        assertEquals("retroarch:_flat/Super Mario World", slot.game.gameId)
-        assertEquals("Super Mario World.srm", slot.relativePath)
+        val notice = assertNotNull(a.rootNotice(binding()), "有档没采集必须说出来，否则卡片只剩 0 个存档")
+        assertTrue(notice.contains("1 个存档平铺"), notice)
+        assertTrue(notice.contains("按核心名称分文件夹排序"), "要给出可操作的下一步：$notice")
     }
 
     @Test
-    fun `两种布局共存时都能认出来`() = runBlocking<Unit> {
+    fun `分层与扁平共存时只采集分层 平铺只计数`() = runBlocking<Unit> {
         val fs = MemoryFs()
             .write("$saves/snes9x/Super Mario World.srm", ByteArray(8))
             .write("$saves/Pokemon Emerald.srm", ByteArray(8))
-
-        val ids = adapter(fs).identify(binding()).map { it.game.gameId }.toSet()
+        val a = adapter(fs)
 
         assertEquals(
-            setOf("retroarch:snes9x/Super Mario World", "retroarch:_flat/Pokemon Emerald"),
-            ids,
+            setOf("retroarch:snes9x/Super Mario World"),
+            a.identify(binding()).map { it.game.gameId }.toSet(),
         )
+        assertTrue(a.rootNotice(binding())!!.contains("1 个存档平铺"))
+    }
+
+    @Test
+    fun `全部分层时没有根说明`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$saves/snes9x/Game.srm", ByteArray(8))
+
+        assertNull(adapter(fs).rootNotice(binding()))
+    }
+
+    @Test
+    fun `按内容目录分层的两层结构不采集且说明`() = runBlocking<Unit> {
+        // sort_savestates_by_content_enable = true 时是 <core>/<内容目录>/<文件>。
+        // 以前只下钻一层，第二层被静默跳过 —— 一个档都认不出，主页还显示"已同步"
+        val fs = MemoryFs().write("$states/snes9x/RPGs/Pokemon Emerald.state", ByteArray(8))
+        val a = adapter(fs)
+
+        assertTrue(a.identify(binding(rootKey = "states", path = states)).isEmpty())
+        val notice = assertNotNull(a.rootNotice(binding(rootKey = "states", path = states)))
+        assertTrue(notice.contains("两层子目录"), notice)
+    }
+
+    @Test
+    fun `扁平槽位不可恢复 分层槽位放行`() {
+        val a = adapter(MemoryFs())
+
+        assertEquals(
+            "这一版是在 RetroArch 没开「按核心名称排序」时传的，没记录核心，放不进核心子目录；" +
+                "把 RetroArch 的排序设置改成默认后再重新同步一次",
+            a.restoreBlockerOfSlot("EBOOT.state1"),
+        )
+        assertNull(a.restoreBlockerOfSlot("snes9x/EBOOT.state1"))
+        assertNull(a.restoreBlockerOfSlot("mgba/Pokemon Emerald.srm"))
     }
 
     @Test

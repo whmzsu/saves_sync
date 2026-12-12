@@ -140,17 +140,25 @@ object AdapterSelfTest {
                     "${v.capability} ${v.message ?: ""}")
 
                 val slots = retro.identify(root.copy(capability = v.capability))
-                check("RetroArch 枚举出存档槽位", slots.isNotEmpty(), "slots=${slots.size}")
+                val notice = retro.rootNotice(root.copy(capability = v.capability))
+                // v1.71：扁平布局不再采集。所以"一个槽位都没有"是合法结果，
+                // 前提是根上有说明——否则用户只会看到 0 个存档，以为档丢了
+                check("RetroArch 枚举出存档槽位（或说明为何没有）", slots.isNotEmpty() || notice != null,
+                    "slots=${slots.size} notice=${notice ?: "null"}")
                 check(
                     "分层布局识别出 core 段",
                     slots.any { it.game.gameId == "retroarch:snes9x/Super Mario World" },
                     slots.joinToString { it.game.gameId },
                 )
                 check(
-                    "扁平布局识别为 _flat",
-                    slots.any { it.game.gameId.startsWith("retroarch:${dev.savesync.mobile.domain.GameIds.FLAT_CORE}/") },
-                    slots.filter { it.game.gameId.contains("_flat") }.joinToString { it.game.gameId },
+                    "扁平布局不再进槽位（核心名无从得知）",
+                    slots.none { it.game.gameId.startsWith("retroarch:${dev.savesync.mobile.domain.GameIds.FLAT_CORE}/") },
+                    slots.filter { it.game.gameId.contains(dev.savesync.mobile.domain.GameIds.FLAT_CORE) }
+                        .joinToString { it.game.gameId },
                 )
+                if (notice != null) {
+                    check("根说明指明是布局问题", notice.contains("平铺") || notice.contains("两层"), notice)
+                }
                 val raBattery = slots.firstOrNull { it.game.gameId == "retroarch:snes9x/Super Mario World" }
                 if (raBattery != null) {
                     check("RetroArch 显示名=文件名去扩展名", raBattery.game.displayName == "Super Mario World",
