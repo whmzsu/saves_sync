@@ -112,9 +112,11 @@ android {
         // ② 手输 user folder 也能绑上：SPI 加带默认实现的 `normalizeRootPath`，
         //    让适配器在落库前把路径下钻到身份目录——事后再改写目标会被写后核对判成"内容不符"。
         // ③ 恢复页/主页的模拟器名改为统一走 EmulatorNames，消掉第二份映射表。
+        // ④ ColorOS 的 `GET_INSTALLED_APPS` 是**运行时权限**（prot=dangerous），
+        //    v1.79 起声明并在真有的机型上请求；用户拒绝才退回 KnownPackages 逐个查。
         // versionCode 每次发版必须 +1
-        versionCode = 30
-        versionName = "0.3.27"
+        versionCode = 31
+        versionName = "0.3.28"
     }
 
     signingConfigs {

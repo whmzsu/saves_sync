@@ -7,15 +7,19 @@ package dev.savesync.mobile.spi
  *
  * Android 11 起 `getInstalledPackages()` 只返回"对本应用可见"的包，可见性由 manifest 的
  * `<queries>` 声明决定。正常情况下 targetSdk < 30 不受这条限制，我们的 `targetSdk 29`
- * 本该直接拿全量——但 **ColorOS 14（OnePlus 9R）用私有权限 `GET_INSTALLED_APPS` 把
- * `getInstalledPackages()` 裁成"只返回自己"**（日志原文：
- * `ApplicationPackageManagerExtImpl: … doesn't have GET_INSTALLED_APPS perm, return self!`）。
- * 后果是所有适配器都以为"模拟器没装"，扫描页对已装的 Azahar / RetroArch 一律报"没有找到"。
+ * 本该直接拿全量——但 **ColorOS 14（OnePlus 9R）用运行时权限
+ * `com.android.permission.GET_INSTALLED_APPS` 把 `getInstalledPackages()` 裁成"只返回自己"**
+ * （日志原文：`ApplicationPackageManagerExtImpl: … doesn't have GET_INSTALLED_APPS perm, return self!`）。
+ * 这个权限 `prot=dangerous`（`dumpsys package permissions` 实测，sourcePackage=oplus），
+ * 用户允许后全量即恢复——v1.79 起 manifest 已声明、启动时按机型探测并请求（见 `MainActivity`）。
+ * 后果未授权时是所有适配器都以为"模拟器没装"，扫描页对已装的 Azahar / RetroArch 一律报
+ * "没有找到"。
  *
  * 绕法就是**不问"装了哪些"，改问"这几个装了没"**：逐个 `getPackageInfo(pkg, 0)`。
  * 这些包已写进 manifest `<queries>`，按 Android 11+ 的正式语义一定可见，
- * 不依赖任何厂商私有权限。代价是这份清单与 manifest、与各适配器的 `packageNames`
- * 三处必须一致——`ArchitectureGuardTest` 有守护用例比对三者，漏一处直接红。
+ * 不依赖任何厂商权限——所以**用户拒绝授权时这条路仍然有效**，它就是兜底路径。
+ * 代价是这份清单与 manifest、与各适配器的 `packageNames` 三处必须一致——
+ * `ArchitectureGuardTest` 有守护用例比对三者，漏一处直接红。
  */
 object KnownPackages {
 

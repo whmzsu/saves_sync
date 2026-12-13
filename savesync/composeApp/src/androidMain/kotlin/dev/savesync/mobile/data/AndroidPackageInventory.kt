@@ -14,13 +14,14 @@ import kotlinx.coroutines.withContext
  * ## 两条查询路径，不能只留一条
  *
  * `targetSdk 29` 按理不受 Android 11 的包可见性限制，`getInstalledPackages(0)` 直接拿全量。
- * 但 **ColorOS 14 用私有权限 `GET_INSTALLED_APPS` 把它裁成"只返回自己"**（OnePlus 9R 实测，
- * 见 [KnownPackages] 的说明）。这种情况下全量查询的返回值**不是空表而是只有自己**，
- * 光判"空"发现不了——必须判"除自己以外还有没有别人"。
+ * 但 **ColorOS 14 用运行时权限 `com.android.permission.GET_INSTALLED_APPS` 把它裁成"只返回自己"**
+ * （OnePlus 9R 实测，`prot=dangerous`，用户允许后即恢复全量，见 [KnownPackages] 的说明）。
+ * 这种情况下全量查询的返回值**不是空表而是只有自己**，光判"空"发现不了——必须判
+ * "除自己以外还有没有别人"。
  *
- * 所以：全量查得到 >1 个包就走全量（AOSP / MIUI / 盒子上都是这条）；
- * 只剩自己就按 [KnownPackages] 逐个 `getPackageInfo` 查——这些包都在 manifest `<queries>`
- * 里声明过，按 Android 11+ 正式语义一定可见，不依赖任何厂商私有权限。
+ * 所以：全量查得到 >1 个包就走全量（AOSP / MIUI / 盒子 / 已授权的 ColorOS 都是这条）；
+ * 只剩自己（用户没给权限或拒了）就按 [KnownPackages] 逐个 `getPackageInfo` 查——这些包都在
+ * manifest `<queries>` 里声明过，按 Android 11+ 正式语义一定可见，不依赖任何厂商权限。
  */
 class AndroidPackageInventory(private val context: Context) : PackageInventory {
 
@@ -33,7 +34,11 @@ class AndroidPackageInventory(private val context: Context) : PackageInventory {
         }.getOrDefault(emptyMap())
 
         // "只有自己" = 被裁过。不能用 isEmpty() 判断：被裁时返回的是 [自己]，不是空表
-        if (all.keys.any { it != context.packageName }) return@withContext all
+        if (all.keys.any { it != context.packageName }) {
+            Log.i(TAG, "全量查询 ${all.size} 个包")
+            return@withContext all
+        }
+        Log.i(TAG, "全量查询只有自己（${all.size} 个），改为逐个查询 ${KnownPackages.ALL.size} 个已知包")
 
         val fallback = HashMap<String, String?>()
         for (pkg in KnownPackages.ALL) {

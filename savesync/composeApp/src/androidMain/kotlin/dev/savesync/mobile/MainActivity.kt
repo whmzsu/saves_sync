@@ -101,7 +101,34 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
             Log.i("SaveSync", "storage permission result=$granted")
             storageReady.value = true
+            requestInstalledAppsIfNeeded()
         }
+
+    /**
+     * ColorOS 私有运行时权限 `com.android.permission.GET_INSTALLED_APPS`（v1.79）。
+     *
+     * 没这个权限时 `getInstalledPackages()` 被裁成只返回自己，扫描页对已装的模拟器一律
+     * 报"没有找到"。它 `prot=dangerous`，用户点"允许"就恢复全量——不是 signature 权限。
+     *
+     * 只在真有这个权限的机型上请求：`getPermissionInfo` 抛 NameNotFoundException 说明是
+     * AOSP 系（权限不存在，request 也是立即 denied），直接跳过，避免无谓的调用。
+     * 用户拒绝也不影响功能，[dev.savesync.mobile.data.AndroidPackageInventory] 会退回
+     * 按 KnownPackages 逐个查。
+     */
+    private val installedAppsLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Log.i("SaveSync", "GET_INSTALLED_APPS result=$granted")
+        }
+
+    private fun requestInstalledAppsIfNeeded() {
+        val declared = runCatching { packageManager.getPermissionInfo(INSTALLED_APPS_PERM, 0) }
+            .getOrNull() ?: return
+        Log.i("SaveSync", "GET_INSTALLED_APPS declared, prot=${declared.protection}")
+        if (checkSelfPermission(INSTALLED_APPS_PERM) == PackageManager.PERMISSION_GRANTED) return
+        runCatching { installedAppsLauncher.launch(INSTALLED_APPS_PERM) }.onFailure {
+            Log.w("SaveSync", "request GET_INSTALLED_APPS failed", it)
+        }
+    }
 
     /**
      * 系统目录选择器（v1.27）。SAF 只当"目录浏览器"用：拿到 tree URI 后解出绝对路径回传，
@@ -154,6 +181,7 @@ class MainActivity : ComponentActivity() {
 
         if (hasStoragePermission()) {
             storageReady.value = true
+            requestInstalledAppsIfNeeded()
         } else {
             permissionLauncher.launch(
                 arrayOf(
@@ -768,4 +796,9 @@ class MainActivity : ComponentActivity() {
 
     private fun hasStoragePermission(): Boolean =
         checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private companion object {
+        /** OPPO/ColorOS 私有运行时权限，只在 OPPO 系机型上存在（见 [requestInstalledAppsIfNeeded]）。 */
+        const val INSTALLED_APPS_PERM = "com.android.permission.GET_INSTALLED_APPS"
+    }
 }

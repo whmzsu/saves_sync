@@ -199,13 +199,20 @@ Android 14 / GLES 3.2 / Vulkan 1.1.0）三项都过，此后**3DS 的真机验�
 
 ### 这一步逼出来的两个真 bug（都不是 3DS 特有）
 
-1. **ColorOS 用私有权限裁掉 `getInstalledPackages`。** 9R 上装着 Azahar 与 RetroArch，
-   扫描页却一律报"没有找到支持的模拟器"，而 `installed()` 里加的"空表"日志也不打——
+1. **ColorOS 裁掉 `getInstalledPackages`（第一版判错，v1.79 已改）。** 9R 上装着 Azahar 与
+   RetroArch，扫描页却一律报"没有找到支持的模拟器"，而 `installed()` 里加的"空表"日志也不打——
    因为它返回的**不是空表，而是只有自己那一条**（`ApplicationPackageManagerExtImpl:
    … doesn't have GET_INSTALLED_APPS perm, return self!`）。`targetSdk 29` 豁免不了，
-   加 `<queries>` 也无效。修法：`AndroidPackageInventory` 判断"除自己以外没有别人"后，
-   改为按 `spi/KnownPackages` 逐个 `getPackageInfo`（白名单内一定可见）。
-   守门用例 `KnownPackagesTest` 比对全部适配器的 `packageNames`。
+   加 `<queries>` 也无效。
+   **第一版把 `GET_INSTALLED_APPS` 当成"厂商私有、拿不到"的权限**，改成按 `spi/KnownPackages`
+   逐个 `getPackageInfo` 绕过。后来 `dumpsys package permissions` 打脸：
+   `Permission [com.android.permission.GET_INSTALLED_APPS] sourcePackage=oplus prot=dangerous`
+   ——它是**普通运行时权限**，用户点一下"允许"就恢复全量（9R 实测 1 → 395 个包）。
+   第一版之所以认定"拿不到"，是因为按 `android.permission.*` 前缀去查，名字少写了
+   `com.android.permission` 这段，自然查不到。
+   现在的做法：manifest 声明该权限（非 OPPO 机型上它不存在，request 立即 denied、不弹窗、
+   无副作用），`MainActivity` 用 `getPermissionInfo` 探测后请求；`KnownPackages` 白名单
+   **保留为用户拒绝授权时的兜底**，守门用例 `KnownPackagesTest` 继续比对全部适配器的 `packageNames`。
 
 2. **`FileOps.mkdirs` 只建最后一级，3DS 的 `data/00000001/` 是两层新目录。**
    恢复报 `写入失败：…/cache/savesync-pull-…/data/00000001/savedata.dat`——路径看着完全正常。

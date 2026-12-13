@@ -15,11 +15,21 @@
     <!-- 自建 WebDAV 大量是 http（群晖/OpenMediaVault/rclone 默认不配证书），
          不透明明文会直接 UnknownServiceException。UI 侧仍提示"建议 HTTPS"（密码是明文传输）。 -->
 
+    <!-- OPPO/ColorOS 私有运行时权限（v1.79）。`dumpsys package` 实测原文：
+             Permission [com.android.permission.GET_INSTALLED_APPS] sourcePackage=oplus prot=dangerous
+        也就是说它是**普通运行时权限**，不是 signature|privileged——用户点一下"允许"就能拿，
+         之前判成"厂商私有、拿不到"是错的（漏了 `com.android.permission` 这个前缀，按
+         `android.permission.*` 去查当然是查不到）。拿到以后 `getInstalledPackages()` 恢复全量。
+         非 OPPO 机型上这个权限根本不存在，request 会立即返回 denied、不弹窗、无副作用，
+         所以声明在这里是安全的；是否请求由 MainActivity 用 getPermissionInfo 探测后决定。 -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
+
     <!-- 包可见性（v1.78 修正）。原注释写的是「targetSdk 30+ 才需要，29 不受限」——
          这条在 **ColorOS 14（OnePlus 9R）上不成立**：`getInstalledPackages(0)` 返回的表被
-         过滤成只剩少数几个包，已装着的 Azahar 与 RetroArch 都读不到，扫描页对两者一律报
+         过滤成只剩自己，已装着的 Azahar 与 RetroArch 都读不到，扫描页对两者一律报
          "没有找到支持的模拟器"；而同机 `queryIntentActivities` 却能正常列出第三方应用。
-         所以按官方推荐声明 queries 白名单，不再依赖 targetSdk 的隐式豁免。
+         下面两块配合使用：queries 是**逐个查的兜底路径**（用户拒绝上面那个权限时走这里，
+         按 Android 11+ 正式语义声明过就一定可见）；权限拿到时走全量查询。
          **加适配器时必须同步这里**——`ArchitectureGuardTest` 有一条守护用例比对
          各适配器的 packageNames 与本清单，漏了会直接红。 -->
     <queries>
