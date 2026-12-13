@@ -105,9 +105,16 @@ android {
         //    只会让用户以为"它自己找到了"。
         // ② 「同步存档（N）」的 N 去掉：那是 pendingDelete 的总数（等你决定删不删的条数），
         //    点同步并不会处理它；字段同时改名 pendingDecisionTotal，防止再被当成"待同步数"。
+        // 0.3.27 = 3DS 接入（X 档第一条落地）：
+        // ① 新增 ThreeDsAdapter：根 = `<user folder>/sdmc/Nintendo 3DS/<id0>/<id1>`，
+        //    槽位 = `title/00040000/<tid8>` 整个游戏目录（`.metadata` 与存档目录成对，
+        //    切细就得新增 SlotKind，代价远大于收益）。
+        // ② 手输 user folder 也能绑上：SPI 加带默认实现的 `normalizeRootPath`，
+        //    让适配器在落库前把路径下钻到身份目录——事后再改写目标会被写后核对判成"内容不符"。
+        // ③ 恢复页/主页的模拟器名改为统一走 EmulatorNames，消掉第二份映射表。
         // versionCode 每次发版必须 +1
-        versionCode = 29
-        versionName = "0.3.26"
+        versionCode = 30
+        versionName = "0.3.27"
     }
 
     signingConfigs {

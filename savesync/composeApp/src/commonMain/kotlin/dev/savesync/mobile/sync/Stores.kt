@@ -164,6 +164,8 @@ interface AdapterRegistry {
             // v1.60：melonDS 独立前缀。共用 nds: 会让 melonDS 的 .sav 被交给
             // DraStic 适配器写回（扩展名/路径都不对），这正是 v1.59 那类认错主人
             "melonds" -> "melonds"
+            // v1.78：3DS 的槽位是**目录**，交给任何单文件适配器写回都是坏档
+            "3ds" -> "3ds"
             else -> return null
         }
         return all().firstOrNull { it.id == ownerId }

@@ -8,6 +8,7 @@ import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.spi.RootPath
 
 /** 一个候选根的"证据"：让用户能判断"0 个存档"到底是没玩过还是探错了目录（UI §4.2）。 */
 data class RootEvidence(
@@ -304,7 +305,15 @@ class ScanService(
         if (!typed.startsWith("/")) {
             return CustomProbeResult.Refused("要填绝对路径（以 / 开头），例如 ${type.pathHint}")
         }
-        val path = fs.canonical(typed)
+        val canonicalTyped = fs.canonical(typed)
+        // 适配器可下钻（v1.78）：有些模拟器的"用户能选的目录"与"引擎需要的根"不是同一层
+        // （3DS 的 user folder 下面还有 sdmc/Nintendo 3DS/<id0>/<id1>）。归一必须发生在
+        // **落库之前**——事后再改写目标，写后核对盯着老路径，必然报"写回后内容不符"。
+        val path = when (val r = adapter.normalizeRootPath(canonicalTyped)) {
+            is RootPath.Refused -> return CustomProbeResult.Refused(r.reason)
+            is RootPath.Resolved -> fs.canonical(r.path)
+            RootPath.Unchanged -> canonicalTyped
+        }
         when (fs.kind(path)) {
             EntryKind.DIRECTORY -> Unit
             EntryKind.FILE -> return CustomProbeResult.Refused("$path 是一个文件，不是目录")
@@ -353,6 +362,9 @@ class ScanService(
             displayPath = typed,
             source = RootSource.USER_SELECTED,
             customLabel = if (custom) label else null,
+            // 下钻过就说清"实际同步的是哪一层"：否则卡片显示的是 user folder，
+            // 而云端槽位路径是相对更深一层的 title/…，用户对不上号
+            note = if (path != canonicalTyped) "已定位到 $path" else null,
         )
         // 路径判重在探针**之前**：重叠是路径本身的事实，不必先往用户存储里写一个探针文件；
         // 而且这一步失败时，界面不该显示"探针通过"。

@@ -11,8 +11,9 @@ import dev.savesync.mobile.util.sha256Hex
  * - PSP：`psp:<SAVEDATA 目录名>`，如 `psp:ULJM05440`
  * - RetroArch：`retroarch:<core>/<ROM名去扩展名>`，如 `retroarch:snes9x/Super Mario World`
  * - NDS：`nds:<存档文件名去扩展名>`，如 `nds:Pokemon White`
+ * - 3DS：`3ds:<16 位标题 ID>`，如 `3ds:00040000001a0000`
  *
- * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `custom` 五个值，**core 不进 platform**。
+ * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `custom` 六个值，**core 不进 platform**。
  */
 data class GameIdentity(
     val platform: String,
@@ -44,6 +45,18 @@ object GameIds {
     /** 自定义目录（v1.35）：不解析任何模拟器规则，整个目录就是一个存档。 */
     const val PLATFORM_CUSTOM = "custom"
 
+    /**
+     * 3DS（Azahar / Citra / Lime3DS）：身份是**标题 ID**，不是文件名。
+     *
+     * 与 `nds` / `melonds` 都不共用：那两家的键是"文件名去扩展名"，3DS 的键是
+     * 16 位十六进制的 title id（存档目录名就是它）。共用前缀会让恢复页把 3DS 的
+     * 目录型槽位交给单文件适配器写回——v1.59 那类"认错主人"。
+     *
+     * 键里**不含路径**：`<id0>/<id1>` 两层在真机上可能不同（本机样本恰好全 0），
+     * 进了键就会让同一份存档在换机后变成两个身份，云端旧版本再也对不上。
+     */
+    const val PLATFORM_3DS = "3ds"
+
     /** 扁平布局（`sort_savefiles_enable = false`）下没有 core 段，用这个占位保持键结构一致。 */
     const val FLAT_CORE = "_flat"
 
@@ -66,6 +79,14 @@ object GameIds {
      * 也是按文件名找存档，用户改 ROM 名时模拟器同样会读不到旧档，两边一致。
      */
     fun melonds(stem: String): String = "$PLATFORM_MELONDS:$stem"
+
+    /**
+     * 3DS 的 `gameId`：`3ds:<tid16>`，如 `3ds:00040000001a0000`。
+     *
+     * 入参统一折叠成小写：3DS 自己的目录名是小写，但用户可能从别处粘贴大写；
+     * 大小写不同的两个键在云端就是两个游戏。
+     */
+    fun threeDs(titleId: String): String = "$PLATFORM_3DS:${titleId.lowercase()}"
 
     /**
      * 自定义目录的 `gameId`：`custom:<名称>`。

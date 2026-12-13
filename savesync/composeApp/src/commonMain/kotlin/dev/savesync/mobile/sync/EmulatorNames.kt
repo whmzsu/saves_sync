@@ -24,6 +24,8 @@ object EmulatorNames {
         // 加新适配器时**必须**在这里登记，兜底只负责"别把内部 id 原样抛给用户"。
         emulatorId == "drastic" -> "DraStic"
         emulatorId == "melonds" -> "melonDS"
+        // v1.78：3DS 是平台名（三家 fork 共用一份存档格式），卡片标题就写平台
+        emulatorId == "3ds" -> "3DS"
 
         // 未知适配器（注册表扩展 / 老数据）：至少首字母大写，别把内部 id 原样抛给用户
         else -> emulatorId.replaceFirstChar { it.uppercase() }

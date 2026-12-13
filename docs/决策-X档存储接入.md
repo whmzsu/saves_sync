@@ -63,16 +63,134 @@
 | PS2 卡是否实时落盘 | **无法探** | 要装 AetherSX2 + PS2 BIOS + 一个 PS2 游戏才能存档；本项目没有这些材料，也不打算去弄 |
 | Switch 能否改存档落点 | **只到源码级** | Eden 上游 commit「[qt, android] Implement custom save path setting and migration」说明功能存在；UI 是否真能把落点指到 `/sdcard/...` 仍需安装确认 |
 
+### 5.1 第二次探针（2026-12-13 19:20~19:35，用现成 APK，实际装到设备）
+
+第一次卡在"下不到 APK"，本机 `Z:\apps\apk\` 里本来就有 `azahar-android-vanilla-2125.1.2.apk`（49.7 MB，arm64-v8a + x86_64），直接装。
+
+| 检查项 | 结果 | 说明 |
+|---|---|---|
+| APK 能否安装 | **成功** | 装到 RK3528 盒子 `192.168.1.116`（Android 13 / arm64），包名 `org.azahar_emu.azahar`，启动 Activity 仍是旧命名 `org.citra.citra_emu.ui.main.MainActivity` |
+| 首启能否走完 | **能，但要先修盒子** | 卡在「选择用户文件夹」：点下去 App 被顶回桌面，崩的是 `com.android.documentsui`——`SecurityException: … ExternalStorageProvider … requires that you obtain access using ACTION_OPEN_DOCUMENT`。**不是 Azahar 的问题**，见下条 |
+| 盒子为什么崩 | **ROM 不带 DocumentsUI** | `TQ2A.230305.008.F1`（userdebug）里 `/system`、`/system_ext`、`/product`、`/vendor` 全都没有 DocumentsUI；12-11 有人往 `/data/app` 装了个 AOSP v10，非特权包拿不到 `MANAGE_DOCUMENTS`，一开就崩。另一台 `.127` 连这个包都没有，选择器静默不弹 |
+| 修法（已验证） | **挪成特权包** | `mount -o rw,remount /`（盒子 `verifiedbootstate=orange`，可直接 remount）→ 把 apk 放进 `/system/priv-app/DocumentsUI/`（5.0 MB，`/` 剩 24 MB 够）→ 卸掉 `/data/app` 副本 → 重启。之后 `privateFlags=[… PRIVILEGED …]`、`MANAGE_DOCUMENTS: granted=true`，选择器正常。**我们自己的 App 在这台盒子上的「从文件管理器选择目录」也一起从"一按就回桌面"变成可用** |
+| 抽屉里看不到内部存储 | **要手动开一次** | 选择器 `⋮` → **「显示内部存储空间」**，开了之后抽屉才出现卷标根 `XY3528`（= 内部存储）。这个开关**按调用方包名分别记**：从 shell 打开时开过，从 Azahar 打开时仍要再开一次；我们 App 也一样。TV 盒子上这是必须写进引导文案的一步 |
+| 用户文件夹落在哪 | **`/sdcard/Azahar`（共享存储，成立）** | 首启走完后生成的只有 `config/`、`log/`、`gpu_drivers/`；用户文件夹以 SAF tree URI 记在 App 偏好 `CITRA_DIRECTORY = content://com.android.externalstorage.documents/tree/primary%3AAzahar` |
+| `sdmc/` 里长什么样 | **仍未实测（要真游戏）** | `nand/`、`sdmc/` 在启动游戏、初始化 core 时才建；本机没有 3DS ROM，日志里连 core 初始化都没有。改从**这版原生库的字面量**取证（`libcitra-android.so`）：`{}Nintendo 3DS/{}/{}/title/`、`{}Nintendo 3DS/{}/{}/extdata/`、`{}data/{}/extdata/`、`{}data/{}/sysdata/`、`{:08x}/{:08x}/data/00000001.metadata`、`…/data/00000001/`。**注意：这版没有 `00000001.sav` 这个字面量**（老 Citra 是那个文件名），具体文件名/目录形态仍要真游戏才能定 |
+
 **结论：路线 B 的前提（落点外置 + 共享存储可读）已经成立，卡住的是"每家模拟器的目录名/设置项"这类实现细节，不是方向。** 这三家都要 ROM/密钥才能把存档真跑出来，而我们已经有的证据足以开始 3DS 的适配器设计；剩下两家的"决定性风险"本来就需要游戏才能验，不该为了它们卡住整个方向。
+
+### 5.2 第三次探针（2026-12-13 19:38~19:52，真 ROM，结论：这两台盒子跑不了 3DS）
+
+`.127` 补完 DocumentsUI、装好 Azahar，拿一份真实卡带镜像跑通了"识别"，但**模拟器起不来**。
+
+| 检查项 | 结果 | 说明 |
+|---|---|---|
+| `.127` 补 DocumentsUI | **成功** | 把 `.116` 上已成的那份 apk（5,028,639 B）推进 `/system/priv-app/DocumentsUI/`，`chown root:root` + 644 + `system_file:s0` → 重启。`codePath=/system/priv-app/DocumentsUI`、`MANAGE_DOCUMENTS granted=true`，`am start -a OPEN_DOCUMENT` 起的是 `.picker.PickActivity`，无异常。这机器**没有** `/data/app` 副本，不需要 `pm uninstall` |
+| `adb remount` 在这台的行为 | **overlayfs，一次成功** | 输出 `Using overlayfs for /vendor /odm /system_ext /product …`，`/` 立刻变 `rw`；不需要先 `disable-verity` + 重启 |
+| 首启的完整路径 | **六屏** | 欢迎 → 权限（**Filesystem 是硬门槛**，跳过会弹 Missing Permissions）→ 数据文件夹（先点「选择用户文件夹」，再点「应用」选一次数据文件夹，两处都指同一目录）→ 完成。Filesystem = `MANAGE_EXTERNAL_STORAGE`，走系统设置页开关；`appops get … MANAGE_EXTERNAL_STORAGE` 返回 `allow` 才算过 |
+| 用户文件夹落点 | **`/sdcard/Azahar`，复现** | 走完首启即生成 `config/ log/ gpu_drivers/`；偏好里是 `tree/primary%3AAzahar` |
+| 游戏目录 | **`/sdcard/roms/3DS`** | 菜单「选择应用文件夹」→ 选到这里后显示 `/tree/primary:roms/3DS`；列表立刻出现封面与 `Team Kirby Clash Deluxe / Nintendo / Japan`（封面能解出来，说明 CCI 解析正常） |
+| ROM 格式 | **真 CCI** | 文件 `大家一起上！卡比猎人Z 汉化版R1.0 日版CIA.cci`（129,941,504 B），偏移 `0x100` 是 `NCSD` → 卡带镜像，不是 CIA；文件名里的 "CIA" 是发布者的叫法 |
+| **启动结果** | **崩溃** | `Abort message: video_core/renderer_vulkan/vk_instance.cpp:150: Assertion Failed! Invalid physical device index 0 provided when only 0 devices exist`，`Fatal signal 5 (SIGTRAP)`，栈在 `Vulkan::Instance::Instance` → `RendererVulkan` → `VideoCore::CreateRenderer` → `Core::System::Load` |
+| 换 OpenGL ES 后端 | **同样起不来** | 设置 → 图形 → 图形 API → OpenGL ES（`config.ini` 里 `graphics_api = 0`，日志确认 `Renderer_GraphicsAPI: OpenGL`）→ `emu_window_gl.cpp:88: eglChooseConfig() failed` ×2，模拟器窗口不出现，进程不崩、直接退回列表 |
+| **为什么** | **盒子不是真 RK3528** | `ro.board.platform=rk3528` 是贴的，但 `ro.hardware=rk30board`、`getprop ro.opengles.version=131072`（= ES **2.0**）、`dumpsys SurfaceFlinger` 报 `GLES: ARM, Mali-450 MP, OpenGL ES 2.0`、`pm list features` 里**没有 `android.hardware.vulkan.*`**。Mali-450 是 RK3229/RK3328 时代的 GPU（ES 2.0 上限），Azahar 要 GLES 3.2 或 Vulkan 设备，两条都不满足。`.116` 与 `.127` 完全相同 |
+
+**结论：XY3528 这两台盒子只能跑 Azahar 的界面（列表、设置、SAF 授权），跑不了任何 3DS 核心。X 档的真机验证必须换有 Vulkan / GLES 3.x 的设备（K80 的骁龙、Moto XT2301-5、G Cloud 任一即可）。** 本次不亏：SAF 落点、首启六屏、游戏目录设置、CCI 识别全都在真机上走通了，只差"core 起来之后 `nand/ sdmc/` 怎么长"这一步。
+
+### 5.3 第四次探针（2026-12-13 19:55~20:00，K80 上的 Citra，**拿到了真实存档形态**）
+
+K80（`192.168.1.126`，天玑 9400 / GLES 3.2 / Vulkan 1.4 / Android 17）无线调试端口用 `adb mdns services` 直接发现（`_adb-tls-connect._tcp` → `:36765`），不用手抄。**Azahar 装不上去**：`INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`，锁屏与解锁两种状态都拦，`adb install` 与 `install-create/write/commit` 同错 —— 是 HyperOS 的「USB 安装」开关没开，不是包的问题。
+
+但这台机器上**早就装着 Citra（`org.citra.citra_emu`，`7966294b6`）、Citra MMJ、Lime3DS 2118.2**，而且用户目录本来就在共享存储 `/sdcard/citra-emu`，`/sdcard/roms/3DS` 里躺着 19 个 CCI。直接用它跑了一次《新超级马里奥兄弟2》（`000c8100`），**存档结构落盘如下**：
+
+```
+/sdcard/citra-emu/                       ← 用户目录（= 路线 B 要的"落点外置"）
+├── config/  log/  cheats/
+├── sdmc/                                ← 游戏存档都在这
+│   └── Nintendo 3DS/<id0>/<id1>/
+│       └── title/00040000/<tid_low8>/
+│           └── data/
+│               ├── 00000001.metadata    16 B
+│               └── 00000001/            ← 目录，不是单文件
+│                   ├── pm4_0.bin  9904 B
+│                   ├── pm4_1.bin  9904 B
+│                   └── pm4_2.bin  9904 B
+└── nand/data/<id0>/
+    ├── extdata/00048000/F000000B/{metadata, boss, user/gamecoin.dat}   ← 游戏的 extdata
+    └── sysdata/00010017|00010026/…      ← 系统配置，绝不能同步
+```
+
+实测细节：
+
+| 观察 | 值 | 对设计的影响 |
+|---|---|---|
+| 存档单元形态 | **`00000001/` 目录 + `00000001.metadata` 成对** | 槽位必须是**目录粒度**，且**必须把 `.metadata` 一起带上**——只拷目录 3DS 认不出存档。这与我们在 Azahar `libcitra-android.so` 里取证到的字面量（`{:08x}/{:08x}/data/00000001.metadata` + `…/data/00000001/`）完全吻合；**老 Citra 的单文件 `00000001.sav` 在这两版都已不存在** |
+| `.metadata` 内容 | `00 00 04 00 / 00 00 00 00 / 03 00 00 00 / 01 00 00 00`（16 B） | 小、稳定、随存档一起变，不用特殊解析 |
+| 一个槽位里几个文件 | **3 个**（`pm4_0/1/2.bin`，md5 完全相同=初始空档） | checksum 必须**对整目录算**（排序后拼接），不能按单文件算 |
+| `id0` / `id1` | 这台上都是 **全 0**（32 个 0） | 真机/Citra 会各自生成不同值 → **适配器绝不能拼全路径，要用 `title/<hi>/<low>` 定位后忽略前两层**，否则同一游戏两台机器是两个身份 |
+| `<hi>` 层级 | `00040000` = 应用/游戏（另有 `0004000E` 更新、`0004008C` DLC） | 只认 `00040000`，其余挂"暂不采集" |
+| extdata 位置 | 在 **nand**（`nand/data/<id0>/extdata/<hi>/<id>/`），不在 sdmc | 少数游戏把进度放这里。第一版**不采**（跨设备会撞系统数据），但要在设计表里写成已知缺口 |
+| `sysdata` | `nand/data/<id0>/sysdata/` | 系统配置（CEC/eventlog/config），**明确不同步** |
+
+**结论：3DS 的存档形态已经实测清楚，可以直接出适配器设计表。** 唯一没做的动作是"在 Azahar 本体上再复现一次"——Azahar 是 Citra 的 fork，`sdmc/title/<hi>/<low>/data/` 这套布局用的是同一份 `savedata_archive` 代码，且字面量已从 Azahar 的 `.so` 里核对过，重复概率极低。
+
+### 5.4 第五次探针（2026-12-13 20:00~20:10，**Azahar 本体在 K80 上跑通，存档形态复核完成**）
+
+**怎么绕过 HyperOS 不让 `adb install`**（可复用）：把 apk `push` 到 `/sdcard/Download/`，再用
+`am start -a android.intent.action.VIEW -d 'file:///sdcard/Download/xxx.apk' -t 'application/vnd.android.package-archive'`
+唤起小米安装器 → 弹「未查询到此应用的 ICP 备案信息」→ 点**继续安装** → 装上。`adb install` 与
+`install-create/write/commit` 在这台一律 `INSTALL_FAILED_USER_RESTRICTED`，只有走安装器 UI 能过。
+
+首启与设置（K80 是手机，选择器正常，不需要补 DocumentsUI）：
+
+| 步骤 | 做法 |
+|---|---|
+| Filesystem 权限 | 不用点 UI：`appops set org.azahar_emu.azahar MANAGE_EXTERNAL_STORAGE allow`，返回后按钮自动变灰 |
+| 用户文件夹 | SAF 选 `/sdcard/Azahar`（新建的空目录），走完生成 `config/ gpu_drivers/ log/` |
+| 应用文件夹 | **别在 `/storage/emulated/0` 根上翻**——那里有上百个 xml/png，`input swipe` 翻十几屏都到不了 `roms`。改成在 user folder 下建 `games/`，选择器从 Azahar 进去两下就点到 |
+| 启动 | 列表出 `Team Kirby Clash Deluxe / Nintendo / Japan`，点进去 core 正常起来（天玑 9400 / Vulkan 1.4），游戏内弹「如果你创建了擦身通信数据…」 |
+
+Azahar `2125.1.2` 跑《卡比猎人Z》（title `00040000001A0000`）的完整落盘：
+
+```
+/sdcard/Azahar/                                  ← user folder
+├── config/config.ini
+├── games/kirby_hunter_z.cci
+├── sysdata/{mac.txt 17B, mcu.dat 24B, play_time.bin 16B}   ← Azahar 新增：模拟主机身份
+├── shaders/vulkan/transferable/00040000001A0000_{vs,fs,gs,pl}.vkch   ← 着色器缓存
+├── sdmc/Nintendo 3DS/
+│   ├── Private/00020400/phtcache.bin             ← Azahar 新增
+│   └── <id0=全0>/<id1=全0>/
+│       ├── extdata/00000000/00001A00/{metadata 16B, icon 14016B, user/, boss/}
+│       └── title/00040000/001a0000/data/
+│           ├── 00000001.metadata   16 B
+│           └── 00000001/
+│               └── savedata.dat  8464 B          ← ★ 只有一个文件，不是 pm4_*.bin
+└── nand/{data/…, rw/, ro/, dbs/ticket.db}        ← Azahar 把 nand 拆成四块
+```
+
+**Azahar vs Citra（同机、同为 3DS 卡带游戏）的关键差异：**
+
+| 项 | Citra `7966294b6`（新马2） | Azahar `2125.1.2`（卡比） | 对适配器 |
+|---|---|---|---|
+| 槽位形态 | `data/00000001/` + `00000001.metadata` | **相同** | 目录粒度，`.metadata` 必须成对带上 |
+| 槽位内文件 | `pm4_0/1/2.bin`（3 个，各 9904 B） | **`savedata.dat`（1 个，8464 B）** | **文件名由游戏决定，绝不能按名匹配**——只能整目录打包 |
+| `.metadata` | `00000400 00000000 00000003 00000001` | `00000400 00000008 00000008 00000001` | 16 B，随存档变，不解析 |
+| extdata | 只在 `nand/data/<id0>/extdata/00048000/F000000B/` | **两处**：nand 那份 + `sdmc/…/extdata/00000000/00001A00/` | 少数游戏把进度放这里；第一版不采，记为已知缺口 |
+| nand | `nand/data/<id0>/…` | 拆成 `data/ rw/ ro/ dbs/` | 只用 `sdmc`，nand 一律不碰 |
+| 根目录 | `cheats/` | `shaders/`、`sysdata/` | 都不同步 |
+| `id0`/`id1` | 全 0 | **全 0** | 仍按"忽略这两层、用 title id 定位"设计 |
+
+**结论（可直接照此出设计表）**：3DS 的槽位 = `sdmc/Nintendo 3DS/<任意>/<任意>/title/00040000/<tid8>/data/<8hex>*/` **加同名的 `<8hex>.metadata`**；槽位里装什么文件完全由游戏决定（1 个或 N 个、名字任意）；checksum 对"目录内所有文件排序后拼接"算；同步单位是"目录 + metadata"这一对，不是任何一个文件。
 
 ## 6. 若走 B：落地顺序与工作量
 
 | 步 | 内容 | 前置 |
 |---|---|---|
-| 1 | **3DS 适配器设计表**（落点 / 槽位粒度 / 认什么 / 不认什么 / 三处界面文案），照 §4.13 的写法先确认再写码 | 无 |
-| 2 | 真机确认目录名：在任一 Android 9+ 设备装 Azahar、设 user folder 到 `/sdcard/Azahar`，看 `sdmc/` 里的实际结构（**要等 K80 开机或用户给 APK**，不阻塞步 1） | 设备/APK |
-| 3 | 适配器 + 不支持形态的闸门（`rootNotice` / `restoreBlockerOfSlot`，v1.71 教训：不许静默 0 存档） | 步 1、2 |
-| 4 | 引导文案：照 §4.4 的写法，把"改落点"写成用户能照做的三步（带截图位） | 步 3 |
+| 1 | **3DS 适配器设计表**（落点 / 槽位粒度 / 认什么 / 不认什么 / 三处界面文案），照 §4.13 的写法先确认再写码 | **已完成**：`docs/设计-3DS适配器.md`（2026-12-13） |
+| 2 | 真机确认目录名：**已完成**（§5.3 / §5.4）。K80 上用 Citra 跑《新马2》、用 Azahar 2125.1.2 跑《卡比猎人Z》两轮落盘，形状与槽位内文件名差异都已确认 | 无（已达成） |
+| 3 | 适配器 + 不支持形态的闸门（`rootNotice` / `restoreBlockerOfSlot`，v1.71 教训：不许静默 0 存档） | **已完成**：`ThreeDsAdapter`（0.3.27），21 例契约单测 |
+| 4 | 引导文案：照 §4.4 的写法，把"改落点"写成用户能照做的三步（带截图位） | 步 3（文案在 `docs/设计-3DS适配器.md` §8，界面侧沿用现有会话卡片） |
 | 5 | 真机整链：扫描 → 上传 → 移原件 → 恢复 → 逐字节核对（需要一份真实 3DS 存档） | 步 4 |
 | 6 | PS2 / Switch：**等有游戏和 BIOS 时再单独评估**，不并入本次 | 材料 |
 

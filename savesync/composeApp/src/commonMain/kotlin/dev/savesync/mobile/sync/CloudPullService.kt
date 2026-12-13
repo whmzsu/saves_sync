@@ -682,17 +682,14 @@ class CloudPullService(
         }
     }
 
-    /** 适配器 SPI 没有"显示名"（那是 `EmulatorInstance` 的字段），这里按 id 给个人类可读名。 */
-    private fun emulatorNameOf(emulatorId: String): String = when (emulatorId) {
-        "ppsspp" -> "PPSSPP"
-        "retroarch" -> "RetroArch"
-        "drastic" -> "DraStic"
-        "melonds" -> "melonDS"
-        WholeDirAdapter.ID -> "自定义目录"
-        // 走到这里的都是新加适配器时忘了登记：宁可露出原始 id（一眼能看出漏了），
-        // 也不要拿别的名字顶上——恢复页的分组标题就是用户判断"这是谁的档"的唯一依据
-        else -> emulatorId
-    }
+    /**
+     * 适配器 SPI 没有"显示名"（那是 `EmulatorInstance` 的字段），这里按 id 给个人类可读名。
+     *
+     * **委托给 [EmulatorNames] 而不是自己再排一张表**（v1.78）：从前这里与 `EmulatorNames.of`
+     * 是两份独立映射，加适配器时漏登记一处，同一张卡片在主页叫 `melonDS`、在恢复页叫
+     * `Melonds`——名字是用户判断"这是谁的档"的唯一依据，两个口径就等于说谎。
+     */
+    private fun emulatorNameOf(emulatorId: String): String = EmulatorNames.of(emulatorId)
 
     /**
      * 显示名只用于列表标题：存档目录名去掉扩展名，取不到就原样显示。

@@ -6,6 +6,7 @@ import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
+import dev.savesync.mobile.emulator.ThreeDsAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.AndroidFileOps
 import dev.savesync.mobile.fs.SaveBackup
@@ -64,6 +65,9 @@ class SyncEngineFactory(
         // NDS（v1.60）：melonDS 的根就是 ROM 目录本身（.sav/.mlN 与 ROM 混放），
         // 只认"同名 ROM + .sav"配对；写回有扩展名白名单，绝不动 ROM
         MelonDsAdapter(fs, inventory),
+        // 3DS（v1.78）：根 = <user folder>/sdmc/Nintendo 3DS/<id0>/<id1>，槽位 = 整个游戏目录。
+        // 不新增 SlotKind、不改上传/下载/核对链——形态刚落在既有 DIRECTORY 能力里
+        ThreeDsAdapter(fs, inventory),
         // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
         WholeDirAdapter(fs),
     )
@@ -118,6 +122,14 @@ class SyncEngineFactory(
                 label = "melonDS 的 ROM 目录",
                 rootKey = MelonDsAdapter.ROOT_KEY,
                 pathHint = "/storage/emulated/0/Roms/NDS",
+            )
+            // 3DS（v1.78）：用户填 user folder 或 id 目录都行，
+            // 适配器会归一（见 ThreeDsAdapter.normalizeRootPath），rootKey 与 locate 一致
+            ThreeDsAdapter.ID -> CustomRootType(
+                adapterId = ThreeDsAdapter.ID,
+                label = "3DS",
+                rootKey = ThreeDsAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/Azahar",
             )
             else -> null
         }

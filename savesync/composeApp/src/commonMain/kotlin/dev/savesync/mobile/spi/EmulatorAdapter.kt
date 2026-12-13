@@ -64,6 +64,21 @@ interface EmulatorAdapter {
      */
     suspend fun candidatePaths(instance: EmulatorInstance): List<String> = emptyList()
 
+    /**
+     * 可选（v1.78）：把手输路径归一成**真正的存档根**，见 [RootPath]。
+     *
+     * 默认 [RootPath.Unchanged]：绝大多数适配器的"用户可选目录"就是存档根，
+     * 用户填什么就用什么（老适配器一行都不用改）。
+     *
+     * 只有"用户能选的层级 ≠ 引擎需要的根"时才实现，3DS 是第一个：Azahar 让用户选
+     * user folder，而存档在 `<user folder>/sdmc/Nintendo 3DS/<id0>/<id1>/title/…`。
+     * 归一必须在绑定落库前完成，事后改写目标会被写后核对判成"内容不符"。
+     *
+     * 实现方注意：**只能返回已存在的目录**，不许 `mkdirs`。替用户造出一个空根，
+     * 下一轮巡检会把它读成"存档全没了"（M0 那个毁档形态）。
+     */
+    fun normalizeRootPath(path: String): RootPath = RootPath.Unchanged
+
     /** 该 root 下有哪些同步单元。 */
     suspend fun identify(binding: RootBinding): List<SaveSlot>
 
