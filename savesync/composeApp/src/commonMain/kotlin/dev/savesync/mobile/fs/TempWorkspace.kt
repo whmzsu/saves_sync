@@ -20,6 +20,27 @@ import dev.savesync.mobile.domain.SlotKind
 object TempWorkspace {
 
     /**
+     * 一条下载链的临时区会话（v1.73）：管住"同一个前缀下每次新建的名字"。
+     *
+     * 两条链以前各自持有一个 `token` 计数器和一份 `prepareTemp()`，代码一模一样。
+     * 序号必须随每次调用 +1——同一毫秒内连恢复两个存档时，光靠时间戳会撞名，
+     * 后一个把前一个的临时文件当成自己的，校验通过却写回错档。
+     */
+    class Session(
+        private val fs: FileOps,
+        private val dir: String,
+        private val prefix: String,
+        private val now: () -> Long,
+    ) {
+        private var seq = 0
+
+        fun prepare(kind: SlotKind): String =
+            TempWorkspace.prepare(fs, dir, prefix, kind, now(), seq++)
+
+        fun remove(path: String) = TempWorkspace.remove(fs, path)
+    }
+
+    /**
      * 超过这个年龄的目录视为上次残留。
      *
      * 一小时足够宽：文件型槽位几秒、400 MB 目录在实测中十几秒。宁可多留一会儿，

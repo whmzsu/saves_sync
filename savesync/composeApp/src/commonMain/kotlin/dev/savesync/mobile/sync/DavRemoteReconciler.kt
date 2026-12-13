@@ -83,7 +83,7 @@ class DavRemoteReconciler(
 
     private val backupRoot: String = backupDir ?: tempDir
 
-    private var token = 0
+    private val workspace = TempWorkspace.Session(fs, tempDir, TEMP_PREFIX) { clock.nowMillis() }
 
     override suspend fun reconcile(binding: RootBinding): ReconcileResult {
         if (binding.capability != RootCapability.READ_WRITE) return ReconcileResult()
@@ -285,7 +285,7 @@ class DavRemoteReconciler(
         remote: RemoteSlot,
         now: Long,
     ) {
-        val tmp = prepareTemp(slot.kind)
+        val tmp = workspace.prepare(slot.kind)
         try {
             backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
             // 校验放在**写回之前**（v1.50）：文件槽位由 backend.download 逐字节校验，
@@ -332,7 +332,7 @@ class DavRemoteReconciler(
             )
         } finally {
             // 成功失败都不留副本（v1.54）：私有缓存里的整份存档，用户看不见也删不掉
-            TempWorkspace.remove(fs, tmp)
+            workspace.remove(tmp)
         }
     }
 
@@ -454,9 +454,6 @@ class DavRemoteReconciler(
     }
 
     // ── 临时区与备份 ────────────────────────────────────────────────────────────
-
-    private fun prepareTemp(kind: SlotKind): String =
-        TempWorkspace.prepare(fs, tempDir, TEMP_PREFIX, kind, clock.nowMillis(), token++)
 
     /**
      * 覆盖前留一手。返回 `false` = 没备份成功，调用方**不许覆盖**。

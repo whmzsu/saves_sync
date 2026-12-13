@@ -58,6 +58,19 @@ class TempWorkspaceTest {
     }
 
     @Test
+    fun `Session 连建两个工作区不会撞名`() {
+        // 同一毫秒内恢复两个存档：只靠时间戳会重名，后一个把前一个的临时文件当自己的
+        val fs = fs()
+        val session = TempWorkspace.Session(fs, tempDir, "pull") { now }
+
+        val a = session.prepare(SlotKind.FILE)
+        val b = session.prepare(SlotKind.FILE)
+
+        assertEquals("$tempDir/pull-$now-0", a)
+        assertEquals("$tempDir/pull-$now-1", b, "序号必须递增，不能用同一个时间戳给两份工作区")
+    }
+
+    @Test
     fun `sweep 只删超龄的 留下刚建的`() {
         val fs = fs()
         val stale = "$tempDir/pull-${now - TempWorkspace.STALE_AFTER_MS - 1}-0"

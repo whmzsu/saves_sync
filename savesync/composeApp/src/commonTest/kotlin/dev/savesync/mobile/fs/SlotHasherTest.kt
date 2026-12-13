@@ -78,6 +78,22 @@ class SlotHasherTest {
     }
 
     @Test
+    fun `verifiedLeaves 与 directory 共用同一套收集和非空判据`() = runBlocking<Unit> {
+        // 恢复链要拿叶子做写回后核对，同步链只要聚合值；两者必须走同一个入口，
+        // 否则"能传上去但下不来"会在某次改动后悄悄出现
+        val f = fs().mkdir("/d").write("/d/a", "1".encodeToByteArray())
+        val leaves = SlotHasher.verifiedLeaves(f, "/d")
+        assertEquals(1, leaves?.size)
+        assertEquals(
+            SlotHasher.directory(f, "/d"),
+            SlotHasher.aggregateHashes(leaves!!.map { it.rel to it.sha256 }),
+            "两条链算出来的 checksum 必须一字不差",
+        )
+        assertNull(SlotHasher.verifiedLeaves(fs().mkdir("/empty"), "/empty"))
+        assertNull(SlotHasher.verifiedLeaves(fs(), "/missing"))
+    }
+
+    @Test
     fun `内容相同则 checksum 相同 与文件顺序无关`() = runBlocking<Unit> {
         val f1 = fs().write("/d/a", "1".encodeToByteArray()).write("/d/b", "2".encodeToByteArray())
         val f2 = fs().write("/d/b", "2".encodeToByteArray()).write("/d/a", "1".encodeToByteArray())

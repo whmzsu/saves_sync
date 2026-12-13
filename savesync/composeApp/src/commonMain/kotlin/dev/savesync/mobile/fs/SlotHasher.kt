@@ -70,10 +70,21 @@ object SlotHasher {
 
     // ── 目录 ──────────────────────────────────────────────────────────────────
 
+    /**
+     * 收集目录叶子并确认非空；`null` = 读不到、某层太深，或目录为空。
+     *
+     * 抽出来的原因（v1.73）：下载侧两处都要"同一套叶子 + 同一个非空判据"——
+     * 同步链只要聚合值，恢复链还要拿叶子清单做写回后的逐文件核对。
+     * 以前两处各写一遍 `collectLeaves + isEmpty`，公式虽同、入口有两个，改一处就会漂移。
+     */
+    suspend fun verifiedLeaves(fs: FileOps, root: String): List<Leaf>? {
+        val leaves = collectLeaves(fs, root) ?: return null
+        return leaves.takeIf { it.isNotEmpty() }
+    }
+
     /** 目录槽位完整 checksum；`null` = 目录读不到、其中某个文件读不到，或目录为空。 */
     suspend fun directory(fs: FileOps, root: String): String? {
-        val leaves = collectLeaves(fs, root) ?: return null
-        if (leaves.isEmpty()) return null
+        val leaves = verifiedLeaves(fs, root) ?: return null
         return aggregateHashes(leaves.map { it.rel to it.sha256 })
     }
 

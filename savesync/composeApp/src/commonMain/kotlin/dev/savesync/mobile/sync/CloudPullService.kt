@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.GameIdentity
 import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.domain.PlatformTag
 import dev.savesync.mobile.emulator.WholeDirAdapter
+import dev.savesync.mobile.emulator.isCustomRoot
 import dev.savesync.mobile.domain.RemoteSlot
 import dev.savesync.mobile.domain.ResourceRef
 import dev.savesync.mobile.domain.RootBinding
@@ -77,6 +78,12 @@ data class PullItem(
      * 即时存档是内存快照，"能不能用不保证"这条提醒必须独立成块，不能被电池存档淹没。
      */
     val saveKind: SaveKind = SaveKind.BATTERY,
+    /**
+     * 写回目标是自定义根（v1.73）。备份落点按它决定，与同步链 `backupLocal()` 同源。
+     * 不能拿适配器 ID 常量代替：适配器 ID 是 `custom`，
+     * 而 `binding.emulatorId` 是 `custom:<名字>`，两套字符串判据不能互推。
+     */
+    val isCustomRoot: Boolean = false,
 ) {
     val key: String get() = ref.key
 
@@ -237,7 +244,7 @@ class CloudPullService(
 
     private val backupRoot: String = backupDir ?: tempDir
 
-    private var token = 0
+    private val workspace = TempWorkspace.Session(fs, tempDir, TEMP_PREFIX) { clock.nowMillis() }
 
     // ── 计划 ────────────────────────────────────────────────────────────────────
 
@@ -382,6 +389,7 @@ class CloudPullService(
             localPlatform = profile.tag(variantOf(adapter, ref)),
             tagged = allVersions.any { it.platform != null },
             saveKind = saveKind,
+            isCustomRoot = binding.isCustomRoot,
         )
     }
 
@@ -459,7 +467,7 @@ class CloudPullService(
             ?.firstOrNull { it.versionKey == selectedVersion.versionKey }
             ?: throw IllegalStateException("选中的云端版本已消失，请重新扫描")
 
-        val tmp = prepareTemp(ref.slotKind)
+        val tmp = workspace.prepare(ref.slotKind)
         try {
             backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
             // 目录型版本没有逐字节校验（文件型由 backend.download 做），必须在**覆盖本地之前**补上：
@@ -474,7 +482,9 @@ class CloudPullService(
             // 覆盖前留一手（v1.38）。恢复页文案承诺"会留 .bak"，而这里此前**根本没有备份**——
             // 用户以为能退回，其实退不回。备份失败就不覆盖：这是唯一不可逆的动作
             if (fs.kind(item.localPath) != EntryKind.MISSING) {
-                val custom = adapter.id == WholeDirAdapter.ID
+                // v1.73：判据从 binding 带出来，与同步链 backupLocal() 同源。
+                // 以前这里拿适配器 ID 常量猜"是不是自定义根"，等于引擎替备份层做判据
+                val custom = item.isCustomRoot
                 val root = if (custom) backupRoot else item.rootPath
                 val rel = if (custom) {
                     "${SaveBackup.segment(ref.gameId)}/${WholeDirAdapter.ROOT_SLOT}"
@@ -540,7 +550,7 @@ class CloudPullService(
         } finally {
             // 无论成功、失败还是被取消都删掉这一份副本（v1.54）：它落在应用私有缓存，
             // 用户既看不见也删不掉。进程被杀时这里不会执行，由 plan() 的 sweep 兜底
-            TempWorkspace.remove(fs, tmp)
+            workspace.remove(tmp)
         }
     }
 
@@ -559,9 +569,10 @@ class CloudPullService(
         remote: RemoteSlot,
     ): List<SlotHasher.Leaf> {
         if (kind != SlotKind.DIRECTORY) return emptyList()
-        val leaves = SlotHasher.collectLeaves(fs, tmp)
-            ?: throw IllegalStateException("下载下来的目录读不出来（云端版本可能损坏）")
-        if (leaves.isEmpty()) throw IllegalStateException("下载下来的目录是空的（云端版本可能损坏）")
+        // v1.73：与 SlotHasher.directory()（同步链用）共用同一个收集 + 非空判据入口，
+        // 避免两处各写一遍 collectLeaves + isEmpty 后悄悄漂移。
+        val leaves = SlotHasher.verifiedLeaves(fs, tmp)
+            ?: throw IllegalStateException("下载下来的目录读不出来或是空的（云端版本可能损坏）")
         val actual = SlotHasher.aggregateHashes(leaves.map { it.rel to it.sha256 })
         if (SlotHasher.short(actual) != SlotHasher.short(remote.checksum)) {
             throw CorruptRemoteVersionException(remote.versionKey, remote.checksum, SlotHasher.short(actual))
@@ -622,9 +633,6 @@ class CloudPullService(
         return "写回后内容不符：$rel（应为 ${SlotHasher.short(want.sha256)}…/${want.size} 字节，实际 $actual）。" +
             "下载内容已校验通过，问题出在写入本地"
     }
-
-    private fun prepareTemp(kind: SlotKind): String =
-        TempWorkspace.prepare(fs, tempDir, TEMP_PREFIX, kind, clock.nowMillis(), token++)
 
     private suspend fun sizeOf(slot: SaveSlot): Long = when (slot.kind) {
         // 列父目录取 size：不必为了一个数字把内容读一遍
