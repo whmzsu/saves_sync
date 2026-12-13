@@ -403,6 +403,11 @@ class MainActivity : ComponentActivity() {
                         service?.pull(plan, selection)
                             ?: PullOutcome(failed = 1, errors = listOf("请先连接云盘"))
                     },
+                    deleter = { ref, versionKey ->
+                        val service = buildPullService(database, http, configStore, credentials, settingsStore)
+                        service?.deleteVersion(ref, versionKey)
+                            ?: Result.failure(IllegalStateException("请先连接云盘（或云盘密码已失效）"))
+                    },
                 )
             },
             // 待确认删除（v1.67）：列表与清理都碰磁盘与网络，明确切 IO；

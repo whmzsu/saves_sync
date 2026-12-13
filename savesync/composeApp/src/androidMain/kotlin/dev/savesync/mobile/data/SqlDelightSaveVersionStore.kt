@@ -43,6 +43,10 @@ class SqlDelightSaveVersionStore(private val db: SaveSyncDb) : SaveVersionStore 
         )
     }
 
+    override suspend fun deleteByKey(versionKey: String) {
+        q.deleteByKey(versionKey)
+    }
+
     private fun Save_version.toDomain() = SaveVersion(
         versionKey = versionKey,
         gameId = gameId,

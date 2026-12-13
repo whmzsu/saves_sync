@@ -43,6 +43,8 @@ interface SaveVersionStore {
     suspend fun latest(gameId: String, slotPath: String): SaveVersion?
     suspend fun bySlot(gameId: String, slotPath: String): List<SaveVersion>
     suspend fun insert(version: SaveVersion)
+    /** 云端版本删除成功后移除其 base 记录（v1.74）；只影响这一条，不动同槽位其它版本。 */
+    suspend fun deleteByKey(versionKey: String)
 
     /**
      * 每个槽位的最新一条 PRESENT 记录（v1.19）。

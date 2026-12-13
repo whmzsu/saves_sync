@@ -87,6 +87,10 @@ class MemoryVersionStore : SaveVersionStore {
         if (rows.none { it.versionKey == version.versionKey }) rows += version
     }
 
+    override suspend fun deleteByKey(versionKey: String) {
+        rows.removeAll { it.versionKey == versionKey }
+    }
+
     override suspend fun latestPerSlot(): List<SaveVersion> =
         rows.filter { it.state == VersionState.PRESENT }
             .groupBy { it.gameId to it.slotPath }
@@ -492,11 +496,15 @@ class FakeDavBackend(
         return Result.success(target)
     }
 
+    /** v1.74：记录被归档掉的 versionKey，供删除单测断言。 */
+    val archivedKeys = mutableListOf<String>()
+
     override suspend fun archive(remote: dev.savesync.mobile.domain.RemoteSlot): Result<Unit> {
         archiveError?.let { return Result.failure(IllegalStateException(it)) }
         for (versionsInSlot in this.remote.values) {
             versionsInSlot.removeAll { it.versionKey == remote.versionKey }
         }
+        archivedKeys += remote.versionKey
         return Result.success(Unit)
     }
 }

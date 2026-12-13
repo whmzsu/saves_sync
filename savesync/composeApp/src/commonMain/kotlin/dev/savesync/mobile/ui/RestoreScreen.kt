@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,14 @@ import kotlinx.coroutines.launch
 private val LocalExactClock = compositionLocalOf<(Long) -> String> { { "" } }
 
 /**
+ * 云端版本删除能力（v1.74）：`null` = 当前装配不支持（老构造器 / 自测），版本行不显示删除按钮。
+ * 与 [LocalExactClock] 一样走局部传递，避免给四层组件都加参数。
+ *
+ * 回调参数是 `(itemKey, versionKey)`：槽位键与版本键都要，缺一无法精确删掉某一版。
+ */
+private val LocalCloudDelete = compositionLocalOf<((String, String) -> Unit)?> { null }
+
+/**
  * 从云端恢复（换机下拉，UI §4.9）。
  *
  * 默认只勾"本地没有"的；"本地已有不同版本"要人主动勾——覆盖别人的档是唯一不可逆的动作，
@@ -75,8 +84,34 @@ fun RestoreScreen(
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
+    /** 待二次确认的删除目标：`(itemKey, versionKey)`。null = 没有待确认项。 */
+    var confirmDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(Unit) { controller.start() }
+
+    confirmDelete?.let { (itemKey, versionKey) ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("删除这一版云端存档？") },
+            text = {
+                Text(
+                    "这一版会移入回收站，90 天内可找回。本机文件不会动，同槽位的其它版本也不动。\n\n" +
+                        "注意：如果另一台设备本地还留着同一份存档，下次同步会把它重新上传。" +
+                        "这是可回滚的清理，不是永久删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    scope.launch { controller.deleteVersion(itemKey, versionKey) }
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text("取消") }
+            },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -162,7 +197,14 @@ fun RestoreScreen(
                             // 精确时刻只往下递给"多版本"的版本行（见 [versionLine]）；
                             // 走局部传递而不是给 RestoreList/GroupCard/ItemRow 各加一个参数，
                             // 少改四处签名、也不会漏传某一层
-                            CompositionLocalProvider(LocalExactClock provides formatClockExact) {
+                            CompositionLocalProvider(
+                                LocalExactClock provides formatClockExact,
+                                LocalCloudDelete provides (
+                                    if (controller.canDeleteCloud && state.deletingKey == null) {
+                                        { itemKey, versionKey -> confirmDelete = itemKey to versionKey }
+                                    } else null
+                                    ),
+                            ) {
                                 RestoreList(items, controller, state.selected, formatClock, deviceId)
                             }
                         }
@@ -371,19 +413,17 @@ private fun ItemRow(
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
-                // 单选摘要：没勾时不预告"将恢复哪一版"，免得界面看着像已经选了
-                if (checked) {
-                    item.versions.firstOrNull { it.versionKey == selectedVersion }?.let { r ->
-                        Text(versionLine(r, item, formatClock, deviceId), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                // 单选摘要：没勾时不预告"将恢复哪一版"，免得界面看着像已经选了。
+                // 只有一版时用**默认那一版**而不是 `remote`——默认版本已按平台同构挑过，
+                // 显示最新一版会把"将恢复哪一版"说错。
+                // v1.74：单版本行也得能删——绝大多数存档只有一个版本，只有展开区能删等于功能对它们失效。
+                val summary = if (checked) {
+                    item.versions.firstOrNull { it.versionKey == selectedVersion }
                 } else if (item.versions.size == 1) {
-                    // 只有一版时折不了，直接显示；用**默认那一版**而不是 `remote`——
-                    // 默认版本已经按平台同构挑过，显示最新一版会把"将恢复哪一版"说错
-                    item.versions.firstOrNull { it.versionKey == item.defaultVersionKey }?.let { r ->
-                        Text(versionLine(r, item, formatClock, deviceId), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    item.versions.firstOrNull { it.versionKey == item.defaultVersionKey }
+                } else null
+                if (summary != null) {
+                    VersionSummaryWithDelete(summary, item, formatClock, deviceId)
                 }
             }
         }
@@ -439,6 +479,35 @@ private fun ItemRow(
     }
 }
 
+/**
+ * 单版本条目的摘要行（v1.74）：文字与展开区的版本行同源，右侧同样挂「删除这版」。
+ *
+ * 不这么做的话，绝大多数"云端只有一版"的存档根本没有展开区，删除入口对它们整体失效——
+ * 而那正是最常见的情形。两处共用 [versionLine] 生成文字，避免排版/文案漂移。
+ */
+@Composable
+private fun VersionSummaryWithDelete(
+    v: dev.savesync.mobile.domain.RemoteSlot,
+    item: PullItem,
+    formatClock: (Long) -> String,
+    deviceId: String,
+) {
+    val onDelete = LocalCloudDelete.current
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            versionLine(v, item, formatClock, deviceId),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (onDelete != null && item.problem == null) {
+            TextButton(onClick = { onDelete(item.key, v.versionKey) }) {
+                Text("删除这版", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
 /** 版本列表里的一行（单选）。展开区与"其它平台"共用，避免两处排版漂移。 */
 @Composable
 private fun VersionPickRow(
@@ -449,6 +518,7 @@ private fun VersionPickRow(
     formatClock: (Long) -> String,
     deviceId: String,
 ) {
+    val onDelete = LocalCloudDelete.current
     Row(
         modifier = Modifier.fillMaxWidth().clickable {
             controller.selectVersion(item.key, v.versionKey)
@@ -463,7 +533,15 @@ private fun VersionPickRow(
             style = MaterialTheme.typography.labelSmall,
             color = if (chosen) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
         )
+        // 被拦的条目（无落点/路径不安全）不给删：连恢复都不能，删了只会让条目凭空消失；
+        // 删除能力未装配（老构造器/自测）时也不显示。
+        if (onDelete != null && item.problem == null) {
+            TextButton(onClick = { onDelete(item.key, v.versionKey) }) {
+                Text("删除这版", style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
 }
 

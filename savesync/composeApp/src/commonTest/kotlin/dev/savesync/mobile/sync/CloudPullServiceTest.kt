@@ -7,6 +7,7 @@ import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.spi.EmulatorAdapter
@@ -865,6 +866,63 @@ class CloudPullServiceTest {
             "上次被杀留下的老目录要清掉",
         )
         assertEquals(dev.savesync.mobile.fs.EntryKind.DIRECTORY, k.fs.kind(fresh), "正在用的工作区不能删")
+    }
+
+    // ── 云端版本删除（v1.74）─────────────────────────────────────────────────
+
+    @Test
+    fun `deleteVersion 归档目标版本并清掉它的 base 记录`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        val ref = RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)
+        val plan = k.service.plan().getOrThrow()
+        val target = plan.items.first().versions.first()
+        k.versions.insert(
+            SaveVersion(target.versionKey, "psp:ULJM05440", ref.slotPath, target.checksum,
+                1_000L, "other", null, VersionState.PRESENT, null, SlotKind.FILE)
+        )
+
+        val result = k.service.deleteVersion(ref, target.versionKey)
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf(target.versionKey), k.backend.archivedKeys)
+        assertTrue(k.versions.bySlot("psp:ULJM05440", ref.slotPath).isEmpty(), "base 记录要跟着清")
+    }
+
+    @Test
+    fun `deleteVersion 目标已不在云端时不归档也不动本地记录`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        val ref = RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)
+        k.versions.insert(
+            SaveVersion("vGONE", "psp:ULJM05440", ref.slotPath, "abcd1234",
+                1_000L, "other", null, VersionState.PRESENT, null, SlotKind.FILE)
+        )
+
+        val result = k.service.deleteVersion(ref, "vGONE")
+
+        assertTrue(result.isFailure)
+        assertTrue(k.backend.archivedKeys.isEmpty(), "不存在的版本不能调 archive")
+        assertEquals(1, k.versions.bySlot("psp:ULJM05440", ref.slotPath).size, "本地记录不能误删")
+    }
+
+    @Test
+    fun `deleteVersion 归档失败时保留本地记录`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        val ref = RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)
+        val plan = k.service.plan().getOrThrow()
+        val target = plan.items.first().versions.first()
+        k.versions.insert(
+            SaveVersion(target.versionKey, "psp:ULJM05440", ref.slotPath, target.checksum,
+                1_000L, "other", null, VersionState.PRESENT, null, SlotKind.FILE)
+        )
+        k.backend.archiveError = "服务端 MOVE 失败"
+
+        val result = k.service.deleteVersion(ref, target.versionKey)
+
+        assertTrue(result.isFailure)
+        assertEquals(1, k.versions.bySlot("psp:ULJM05440", ref.slotPath).size, "没删成就不能清 base")
     }
 
     /** 写回时"手抖改了内容"的适配器：只用于验证写回后的核对真的会抓。 */

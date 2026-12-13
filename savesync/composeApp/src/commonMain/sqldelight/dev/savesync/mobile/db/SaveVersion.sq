@@ -55,5 +55,10 @@ WHERE gameId = ?
 deleteByGame:
 DELETE FROM save_version WHERE gameId = ?;
 
+-- 云端版本删除（v1.74）：MOVE 进 _trash 成功后，本地这条 base 记录随之移除。
+-- 只删一条：同槽位其它版本（含冲突组其它成员）必须保留，否则 base 会凭空回退。
+deleteByKey:
+DELETE FROM save_version WHERE versionKey = ?;
+
 clearAll:
 DELETE FROM save_version;

@@ -116,6 +116,7 @@ class AppContainer(
         RestoreController(
             planner = { Result.failure(IllegalStateException("尚未连接云盘")) },
             puller = { _, _ -> PullOutcome() },
+            deleter = null,
         )
     },
     /**

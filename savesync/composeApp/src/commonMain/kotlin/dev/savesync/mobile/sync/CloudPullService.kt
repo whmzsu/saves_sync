@@ -434,6 +434,26 @@ class CloudPullService(
      * 一个槽位只恢复一版——即使同一 slot 下用户在 UI 上勾了多版，这里也只取它列出的第一个，
      * 绝不把两版先后写进同一个本地路径（那等于让最后下载的那版静默覆盖前面那版）。
      */
+    /**
+     * 删除一个云端版本（v1.74）：`MOVE` 进 `_trash/`，90 天可回滚。
+     *
+     * 三条约束：
+     * 1. **先 list 再 archive**——后端 `archive` 要 `slotOf` 上下文，而恢复页每次操作都新建
+     *    service，上下文不带着；这里先 list 一次填上，同时确认目标版本确实还在（防并发下重复删）。
+     * 2. **不写墓碑**（用户定）：别的设备看到的是"云端没这版" = Absent，若它本地还留着同样的
+     *    文件，下一轮同步会保守地重新上传。界面必须把这句说清楚。
+     * 3. 只删被点名的那条 base 记录，**不动本机文件、不动同槽位其它版本**。
+     */
+    suspend fun deleteVersion(ref: RemoteSlotRef, versionKey: String): Result<Unit> = runCatching {
+        val present = backend.list(ref.gameId, ref.slotPath).getOrThrow()
+        if (present.none { it.versionKey == versionKey }) {
+            throw IllegalStateException("这一版已经不在云端了（可能刚被另一台设备删除）")
+        }
+        val remote = present.first { it.versionKey == versionKey }
+        backend.archive(remote).getOrThrow()
+        versions.deleteByKey(versionKey)
+    }
+
     suspend fun pull(plan: PullPlan, selection: Set<String>): PullOutcome {
         val chosen = plan.items.mapNotNull { item ->
             if (!item.selectable) return@mapNotNull null

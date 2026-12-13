@@ -407,4 +407,62 @@ class RestoreControllerTest {
 
         assertTrue(c.state.value.selected.isEmpty(), "已选中任意版本时点整行=取消，不该悄悄换成新版")
     }
+
+    // ── 云端版本删除（v1.74）─────────────────────────────────────────────────
+
+    @Test
+    fun `删除云端版本后重取清单并说明会被重传`() = runTest {
+        val i = item("psp:A", versions = listOf(
+            RemoteSlot("v1-old", "aaaa1111", 1_000L, "other", 100L),
+            RemoteSlot("v2-new", "bbbb2222", 2_000L, "other", 100L),
+        ))
+        var plans = 0
+        val deleted = mutableListOf<String>()
+        val c = RestoreController(
+            planner = { plans++; Result.success(plan(i)) },
+            puller = { _, _ -> PullOutcome() },
+            deleter = { _, key -> deleted += key; Result.success(Unit) },
+        )
+        c.start()
+
+        val ok = c.deleteVersion(i.key, "v1-old")
+
+        assertTrue(ok)
+        assertEquals(listOf("v1-old"), deleted)
+        assertEquals(2, plans, "删除改了云端事实，必须重取清单")
+        assertTrue(c.state.value.message!!.contains("重新上传"), "要说清不写墓碑会被重传")
+    }
+
+    @Test
+    fun `没有删除能力或被拦的条目都拒删`() = runTest {
+        val okItem = item("psp:A")
+        val blocked = item("psp:B", problem = "还没有确认存档目录")
+        val noAbility = RestoreController({ Result.success(plan(okItem)) }, { _, _ -> PullOutcome() })
+        noAbility.start()
+        assertFalse(noAbility.deleteVersion(okItem.key, okItem.versions.first().versionKey))
+
+        var called = 0
+        val withAbility = RestoreController(
+            { Result.success(plan(blocked)) }, { _, _ -> PullOutcome() },
+            deleter = { _, _ -> called++; Result.success(Unit) },
+        )
+        withAbility.start()
+        assertFalse(withAbility.deleteVersion(blocked.key, blocked.versions.first().versionKey))
+        assertEquals(0, called, "连恢复都不能的条目不该能删")
+    }
+
+    @Test
+    fun `删除失败保留原清单并给出原因`() = runTest {
+        val i = item("psp:A")
+        val c = RestoreController(
+            { Result.success(plan(i)) }, { _, _ -> PullOutcome() },
+            deleter = { _, _ -> Result.failure(IllegalStateException("服务端 MOVE 失败")) },
+        )
+        c.start()
+
+        assertFalse(c.deleteVersion(i.key, i.versions.first().versionKey))
+        assertTrue(c.state.value.message!!.contains("删除失败"))
+        assertTrue(c.state.value.message!!.contains("MOVE 失败"))
+        assertEquals(null, c.state.value.deletingKey)
+    }
 }

@@ -1,6 +1,7 @@
 package dev.savesync.mobile.ui
 
 import dev.savesync.mobile.sync.LocalPresence
+import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.sync.PullItem
@@ -29,16 +30,21 @@ data class RestoreUiState(
     val pulling: Boolean = false,
     val outcome: PullOutcome? = null,
     val message: String? = null,
+    /** 正在删除的版本键（v1.74）；非空时该行的删除按钮禁用、整页不许恢复。 */
+    val deletingKey: String? = null,
 ) {
     val selectedCount: Int get() = selected.size
-    val canRestore: Boolean get() = plan != null && !pulling && !loading && selected.isNotEmpty()
+    val canRestore: Boolean get() = plan != null && !pulling && !loading && deletingKey == null && selected.isNotEmpty()
     val finished: Boolean get() = outcome != null
 }
 
 class RestoreController(
     private val planner: suspend () -> Result<PullPlan>,
     private val puller: suspend (PullPlan, Set<String>) -> PullOutcome,
+    /** 删除云端版本（v1.74）；null = 不支持（老装配/自测），UI 会隐藏删除入口。 */
+    private val deleter: (suspend (RemoteSlotRef, String) -> Result<Unit>)? = null,
 ) {
+    val canDeleteCloud: Boolean get() = deleter != null
 
     private val _state = MutableStateFlow(RestoreUiState())
     val state: StateFlow<RestoreUiState> = _state.asStateFlow()
@@ -127,6 +133,43 @@ class RestoreController(
             .toSet()
         val next = if (select) current.selected + keys else current.selected - allKeys
         _state.value = current.copy(selected = next, message = null)
+    }
+
+    /**
+     * 删除一个云端版本（v1.74）：二次确认在 UI 层做，这里只管执行与刷新。
+     *
+     * 成功后重新拉一次清单（删除改了云端事实，本地快照必须跟着重取），再给出明确说明：
+     * 进回收站可回滚，但**别的设备本地还留着同一份时下一轮会重新上传**——不写墓碑的代价，
+     * 必须由界面说清楚，不能让用户以为删了就永久没了。
+     */
+    suspend fun deleteVersion(itemKey: String, versionKey: String): Boolean {
+        val current = _state.value
+        val plan = current.plan ?: return false
+        val item = plan.items.firstOrNull { it.key == itemKey } ?: return false
+        val delete = deleter ?: return false
+        if (item.problem != null) return false
+        if (item.versions.none { it.versionKey == versionKey }) return false
+        if (current.deletingKey != null) return false
+
+        _state.value = current.copy(deletingKey = versionKey, message = null)
+        val result = runCatching { delete(item.ref, versionKey) }.getOrElse { Result.failure(it) }
+        return result.fold(
+            onSuccess = {
+                start()
+                _state.value = _state.value.copy(
+                    message = "这一版已移入回收站（90 天内可找回）。" +
+                        "如果另一台设备本地还留着同一份存档，下次同步会重新上传。",
+                )
+                true
+            },
+            onFailure = {
+                _state.value = _state.value.copy(
+                    deletingKey = null,
+                    message = "删除失败：${it.message ?: "未知原因"}",
+                )
+                false
+            },
+        )
     }
 
     /** 返回是否全部成功；失败明细留在 [RestoreUiState.outcome]。 */
