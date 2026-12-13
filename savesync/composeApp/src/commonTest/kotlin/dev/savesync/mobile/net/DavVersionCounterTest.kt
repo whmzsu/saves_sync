@@ -72,6 +72,50 @@ class DavVersionCounterTest {
     }
 
     @Test
+    fun `同一槽位两种内容才算冲突 重复上传同内容不算`() = runTest {
+        // 口径必须与恢复页 distinctContentCount 一致（都按版本名里的 checksum8 去重）：
+        // 同一份内容被两台设备各传一次不算冲突，否则主页会把普通的重复上传报成"要你挑一版"
+        val game = "$games/psp_X"
+        val slot = "$game/SAVEDATA/X"
+        val a = "$slot/v20261210T090008Z-d34612c0-aaaaaaaa"
+        val aAgain = "$slot/v20261211T090008Z-11111111-aaaaaaaa"
+        val b = "$slot/v20261212T090008Z-d34612c0-bbbbbbbb"
+        val otherGame = "$games/psp_Y"
+        val otherSlot = "$otherGame/SAVEDATA/Y"
+        val only = "$otherSlot/v20261210T090008Z-d34612c0-cccccccc"
+        val tree = mapOf(
+            games to listOf(entry(game, dir = true), entry(otherGame, dir = true)),
+            game to listOf(entry("$game/SAVEDATA", dir = true)),
+            "$game/SAVEDATA" to listOf(entry(slot, dir = true)),
+            slot to listOf(entry(a, dir = true), entry(aAgain, dir = true), entry(b, dir = true)),
+            otherGame to listOf(entry(otherSlot, dir = true)),
+            otherSlot to listOf(entry(only, dir = true)),
+        )
+
+        val stats = DavVersionCounter.stats(propfindOf(tree))!!
+        assertEquals(4, stats.versions)
+        // 槽位 X 有 a / a（同内容）与 b（不同）→ 1 个冲突槽位；槽位 Y 只有一份 → 不算
+        assertEquals(1, stats.conflictingSlots)
+    }
+
+    @Test
+    fun `没数完时两个数一起返回 null 不许只信其中一个`() = runTest {
+        val game = "$games/psp_X"
+        val slot = "$game/SAVEDATA/X"
+        val tree = mapOf(
+            games to listOf(entry(game, dir = true), entry("$games/psp_Y", dir = true)),
+            game to listOf(entry("$game/SAVEDATA", dir = true)),
+            "$game/SAVEDATA" to listOf(entry(slot, dir = true)),
+            slot to listOf(
+                entry("$slot/v20261210T090008Z-d34612c0-aaaaaaaa", dir = true),
+                entry("$slot/v20261211T090008Z-d34612c0-bbbbbbbb", dir = true),
+            ),
+        )
+        // 已经看到 1 个"像冲突"的槽位，但另一支没读完，所以冲突数也不可信
+        assertNull(DavVersionCounter.stats(propfindOf(tree, broken = setOf("$games/psp_Y"))))
+    }
+
+    @Test
     fun `games 本体读不到也算没数完`() = runTest {
         assertNull(DavVersionCounter.count(propfindOf(emptyMap(), broken = setOf(games))))
     }

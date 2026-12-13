@@ -134,6 +134,24 @@ class SyncEngineFactory(
         WebDavBackend(http, it, deviceId, fs, AndroidDeviceProfile.current()) { clock.nowMillis() }
     }
 
+    /**
+     * 删掉一个云端版本之后**立刻重数一遍**（v1.76）。
+     *
+     * 主页那条「N 个存档在云端有两份不同内容」读的是缓存（`CloudConfig.conflictSlots`）。
+     * 缓存只在**同步链**里刷新（云端动过 / 超过 6 小时），而删除发生在**恢复链**——
+     * 那条路不走 `SyncCoordinator`。不在这里补一次，用户删完回主页会看到一条
+     * "点进去什么都没有"的提示：即便标着「上次同步时数的」，那也是在把人往空处引。
+     *
+     * 失败一律吞掉并返回 `false`：删除本身已经成功，这个数只是主页上的一行字，
+     * 不能因此把删除报成失败。
+     */
+    suspend fun refreshRemoteCounts(now: Long): Boolean {
+        val b = backend ?: return false
+        return runCatching {
+            AndroidRemoteCounts(b, SqlDelightCloudConfigStore(db.appSettingQueries)).refresh(now)
+        }.getOrDefault(false)
+    }
+
     fun create(
         configProvider: () -> dev.savesync.mobile.domain.SyncConfig,
         /** 巡检顺带修目录健康（v1.23）：由 `ScanService` 提供，不传则不同步期维护。 */

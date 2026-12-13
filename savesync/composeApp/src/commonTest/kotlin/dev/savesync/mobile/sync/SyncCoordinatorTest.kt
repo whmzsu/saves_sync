@@ -41,10 +41,10 @@ class SyncCoordinatorTest {
     }
 
     /** 云端存档数端口：记下"重数了几次、最后一次写的时刻"，其余什么都不做。 */
-    private class FakeCounts(var at: Long) : RemoteCounts {
+    private class FakeCounts(var at: Long, var conflicts: Int = 0) : RemoteCounts {
         var refreshCalls = 0
         var lastWriteAt = 0L
-        override suspend fun measured(): Pair<Int, Long> = 7 to at
+        override suspend fun measured(): RemoteMeasurement = RemoteMeasurement(7, conflicts, at)
         override suspend fun refresh(now: Long): Boolean {
             refreshCalls++
             lastWriteAt = now

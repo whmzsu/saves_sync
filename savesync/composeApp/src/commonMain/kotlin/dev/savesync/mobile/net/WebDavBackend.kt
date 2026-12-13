@@ -595,7 +595,14 @@ class WebDavBackend(
      *
      * 返回 null = 没数完（有目录没读到）：调用方**不许**把它写成 0。
      */
-    suspend fun countVersions(): Int? = DavVersionCounter.count { path ->
+    suspend fun countVersions(): Int? = countVersionStats()?.versions
+
+    /**
+     * 数云端份数，顺便数"有几个槽位存在两份不同内容"（v1.76）。
+     *
+     * 与 [countVersions] 同一次遍历：`DavVersionCounter.stats` 本来就走到了每个版本文件名。
+     */
+    suspend fun countVersionStats(): DavVersionCounter.Stats? = DavVersionCounter.stats { path ->
         val resp = request("PROPFIND", path, PROPFIND_DEPTH1, depth = "1")
         when (resp.status.value) {
             207 -> DavXml.parse(resp.bodyAsText())

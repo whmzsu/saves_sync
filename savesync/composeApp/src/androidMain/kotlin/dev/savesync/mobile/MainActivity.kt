@@ -405,8 +405,28 @@ class MainActivity : ComponentActivity() {
                     },
                     deleter = { ref, versionKey ->
                         val service = buildPullService(database, http, configStore, credentials, settingsStore)
-                        service?.deleteVersion(ref, versionKey)
+                        val result = service?.deleteVersion(ref, versionKey)
                             ?: Result.failure(IllegalStateException("请先连接云盘（或云盘密码已失效）"))
+                        // 删成功后立刻重数（v1.76）：主页那条"有 N 个存档在云端有两份不同内容"
+                        // 读的是缓存，而删除发生在恢复链、不会被同步链的刷新策略看见。
+                        // 不补这一下，用户删完回主页会被一条点进去什么都没有的提示引走。
+                        if (result.isSuccess) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val cfg = configStore.load()
+                                    val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)
+                                        ?.takeIf { it.isNotEmpty() }
+                                    if (cfg != null && password != null) {
+                                        SyncEngineFactory(
+                                            this@MainActivity, database, http,
+                                            DavConfig(cfg.baseUrl, cfg.username, password),
+                                            backupKeep = settingsStore.backupKeep(),
+                                        ).refreshRemoteCounts(System.currentTimeMillis())
+                                    }
+                                }
+                            }
+                        }
+                        result
                     },
                 )
             },

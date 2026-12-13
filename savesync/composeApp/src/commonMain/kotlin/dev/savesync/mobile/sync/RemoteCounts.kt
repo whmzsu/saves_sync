@@ -1,19 +1,39 @@
 package dev.savesync.mobile.sync
 
 /**
+ * 上一次"数云端"的结果（v1.76）。
+ *
+ * 三个值同一次遍历得来（`DavVersionCounter.stats`），共用 [measuredAt] 当新鲜度。
+ * 两个计数都用 **-1 表示"从未量过"**，与"量到 0"严格区分：写成 0 的话，
+ * "不知道有没有冲突"会被界面读成"没有冲突"，那条提示就永远不会出现。
+ */
+data class RemoteMeasurement(
+    val versions: Int,
+    val conflictSlots: Int,
+    val measuredAt: Long,
+) {
+    companion object {
+        /** 从未量过。 */
+        val UNKNOWN = RemoteMeasurement(versions = -1, conflictSlots = -1, measuredAt = 0L)
+    }
+}
+
+/**
  * 云端存档数的读写端口（v1.56）。
  *
  * 主页那一行「已连接 · 云端 N 份存档版本」里的 N 以前只在「测试连接」时量一次，
  * 之后**永远不更新**：同步把云端改了，那个数就成了旧账，只能靠"上次测到"的过去时绕开。
  * 这个端口让同步成功后把真实份数写回去——数出来的就是现在的云端，界面就能用现在时。
  *
+ * v1.76 起同一个数还带出「有几个槽位存在两份不同内容」，主页据此提示去恢复页挑一版。
+ *
  * 为什么不在协调器里直接调 `WebDavBackend`：协调器在 commonMain，只有端口；
  * 计数要整树 PROPFIND、写回要碰 `app_setting`，两件都是平台侧的事。
  */
 interface RemoteCounts {
 
-    /** 上次记录的份数与测量时刻；`(-1, 0)` = 从未量过。 */
-    suspend fun measured(): Pair<Int, Long>
+    /** 上次测量结果；[RemoteMeasurement.UNKNOWN] = 从未量过。 */
+    suspend fun measured(): RemoteMeasurement
 
     /**
      * 重新数一遍云端并写回。

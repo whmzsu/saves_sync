@@ -124,6 +124,13 @@ data class HomeData(
      */
     val remoteCount: Int = -1,
     /**
+     * 上次数云端时，有**两份以上不同内容**的槽位数（v1.76）；**-1 = 从未量过**。
+     *
+     * 与 [remoteCount] 同一次遍历得来（`DavVersionCounter.stats`），共用 [cloudMeasuredAt]
+     * 当新鲜度。-1 是"不知道"，0 是"量过、没有冲突"——混成一个数会让主页永远不提示。
+     */
+    val conflictSlots: Int = -1,
+    /**
      * [remoteCount] 那次测量的时刻（`CloudConfig.connectedAt`）。
      *
      * 单看 [remoteCount] 不知道新旧，只有和 `lastFullSuccessAt` 比较才能判断它是否已经过期
@@ -320,6 +327,7 @@ class HomeRepository(
         return HomeData(
             cloudConfigured = config != null,
             remoteCount = config?.remoteCount ?: -1,
+            conflictSlots = config?.conflictSlots ?: -1,
             cloudMeasuredAt = config?.connectedAt ?: 0L,
             autoSyncEnabled = auto,
             periodMinutes = period,

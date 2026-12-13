@@ -164,6 +164,8 @@ fun HomeScreen(
             RhythmBar(state, now, syncing, onToggleAuto)
             // 坏掉的根必须先于列表出现：否则用户只看到"N 个存档"变成 0，以为档没了
             BrokenBanner(state.brokenRoots, onScan)
+            // 并列版本（v1.76）：不主动去恢复页就永远发现不了的事，主页得提一句
+            ParallelBanner(state, onRestore)
             Spacer(Modifier.height(16.dp))
 
             when {
@@ -322,10 +324,47 @@ private fun BrokenBanner(roots: List<BrokenRootRow>, onScan: () -> Unit) {
     }
 }
 
+/**
+ * 「N 个存档在云端有两份不同内容」（v1.76）。
+ *
+ * 与 [BrokenBanner] 同位置、不同语义：坏根是**故障**（红），这条是**需要人来挑一次**（tertiary）。
+ * 文案由 [ParallelHintText] 决定，这里只管画——判据不许在 composable 里就地拼。
+ */
+@Composable
+private fun ParallelBanner(state: HomeData, onRestore: () -> Unit) {
+    val text = ParallelHintText.of(
+        configured = state.cloudConfigured,
+        conflictSlots = state.conflictSlots,
+        lastResult = state.lastResult,
+        // 与 CloudLineText 同一条判据：同步发生在测量之后就说明这个数是旧账
+        stale = state.lastFullSuccessAt?.let { it > state.cloudMeasuredAt } ?: false,
+    ) ?: return
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+    ) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                ParallelHintText.DETAIL,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            TextButton(onClick = onRestore) { Text("去挑一版") }
+        }
+    }
+}
+
 /** 顶部一行：连没连云盘 + 云端存档数（UI §4.2 态 B 的第一行）。 */
 @Composable
-private fun CloudLine(state: HomeData, onConnect: () -> Unit) {
-    Row(
+private fun CloudLine(state: HomeData, onConnect: () -> Unit) {    Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -73,7 +73,7 @@ class HomeRepositoryTest {
     private fun cfg() = CloudConfig(
         presetId = "other", baseUrl = "http://x", username = "u",
         capabilities = BackendCapabilities(), conditionalWrite = false,
-        remoteCount = 12, connectedAt = now,
+        remoteCount = 12, connectedAt = now, conflictSlots = 2,
     )
 
     @Test
@@ -116,6 +116,8 @@ class HomeRepositoryTest {
         val data = repo(MemoryBindingStore(), cloud = cfg()).load()
         assertTrue(data.cloudConfigured)
         assertEquals(12, data.remoteCount)
+        // v1.76：冲突槽位数与份数同一时刻、同一次遍历得来，主页据此提示去恢复页挑一版
+        assertEquals(2, data.conflictSlots)
         assertFalse(data.ready, "必须两个条件都满足")
     }
 

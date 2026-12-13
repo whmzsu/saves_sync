@@ -24,24 +24,53 @@ object DavVersionCounter {
     /** 计数的总请求预算：13 个游戏目录实测 34 次；给到 200 足够，又不会让预检卡太久。 */
     const val MAX_PROPFIND = 200
 
+    /** 一次遍历顺手得到的两件事（v1.76）。 */
+    data class Stats(
+        /** 云端版本份数（与 [count] 同一个数）。 */
+        val versions: Int,
+        /**
+         * 有 **2 份以上不同内容** 的槽位数（v1.76）。
+         *
+         * 口径与恢复页 `PullItem.hasParallelVersions` **完全一致**：同一槽位目录下，
+         * 版本文件名里的 `checksum8` 去重后 ≥ 2。`list()` 填 `RemoteSlot.checksum` 用的
+         * 就是这个 8 位段（`WebDavBackend.list`），所以主页的数与恢复页展开的条数对得上——
+         * 这是"同一概念只能有一个判据源"那条硬规则的延续：两个数对不上就是新的主页 2 个、
+         * 点进去 0 个。
+         */
+        val conflictingSlots: Int,
+    )
+
     /**
      * @param propfind 拉一个目录的直接子项。**约定**：目录不存在（404）返回空表——
      *   刚装好还没传过档的云端就是这个样子，那不是失败；读不到（网络/权限/非 207）返回 null。
      * @return 份数；**null = 没数完**（有目录没读到、或预算/层数用光）。
      *   调用方绝不能把它当成 0：把"没数完"写成"0 份"，用户会以为云端是空的。
      */
-    suspend fun count(propfind: suspend (path: String) -> List<DavEntry>?): Int? {
+    suspend fun count(propfind: suspend (path: String) -> List<DavEntry>?): Int? =
+        stats(propfind)?.versions
+
+    /**
+     * 数份数 **顺便** 数"有几个槽位存在两份不同内容"（v1.76）。
+     *
+     * 冲突数不多花一次请求：`countUnder` 本来就走到了每个版本的文件名，
+     * 而版本名自带 `checksum8`。按**版本条目所在的目录**（= 槽位目录）分组即可。
+     *
+     * @return null = 没数完，两个数都不可信（不能只信其中一个）。
+     */
+    suspend fun stats(propfind: suspend (path: String) -> List<DavEntry>?): Stats? {
         val gamesRoot = "${DavProtocol.ROOT}/${DavProtocol.GAMES}"
         val top = propfind(gamesRoot) ?: return null
         val games = top.filter { it.isCollection && !samePath(it.path, gamesRoot) }.take(MAX_GAMES)
         val budget = intArrayOf(MAX_PROPFIND)
         var total = 0
+        // 槽位目录 → 该槽位出现过的 checksum 前 8 位（去重后 >1 就是"两份不同内容"）
+        val bySlot = mutableMapOf<String, MutableSet<String>>()
         for (game in games) {
             // 预算耗尽 = 后面的游戏目录没数到，这时的数字只能偏小
             if (budget[0] <= 0) return null
-            total += countUnder(propfind, game.path, 1, budget) ?: return null
+            total += countUnder(propfind, game.path, 1, budget, bySlot) ?: return null
         }
-        return total
+        return Stats(versions = total, conflictingSlots = bySlot.count { it.value.size > 1 })
     }
 
     /** 递归数 [path] 下的版本条目；[depth] 从 1 起算。返回 null = 这一支没读完。 */
@@ -50,6 +79,7 @@ object DavVersionCounter {
         path: String,
         depth: Int,
         budget: IntArray,
+        bySlot: MutableMap<String, MutableSet<String>>,
     ): Int? {
         if (depth > MAX_SLOT_DEPTH) return 0
         if (budget[0] <= 0) return null
@@ -58,12 +88,16 @@ object DavVersionCounter {
         var n = 0
         for (e in entries) {
             if (samePath(e.path, path)) continue
-            if (DavProtocol.parseVersionKey(e.name) != null) {
+            val key = DavProtocol.parseVersionKey(e.name)
+            if (key != null) {
                 n++
+                // 版本条目的**父目录**就是这个存档的槽位；同一个槽位在不同设备/不同时间
+                // 传上来的版本都落在同一个目录下，按 checksum8 去重即"内容不同的份数"
+                bySlot.getOrPut(path.trimEnd('/')) { mutableSetOf() } += key.checksum8
                 continue
             }
             if (!e.isCollection) continue
-            n += countUnder(propfind, e.path, depth + 1, budget) ?: return null
+            n += countUnder(propfind, e.path, depth + 1, budget, bySlot) ?: return null
         }
         return n
     }

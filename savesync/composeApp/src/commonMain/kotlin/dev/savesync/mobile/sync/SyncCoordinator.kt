@@ -383,7 +383,7 @@ class SyncCoordinator(
         if (!fullCovered || !remoteChecked) return
         val moved = aggregate.uploaded + aggregate.downloaded + aggregate.keptBoth +
             aggregate.pruned + aggregate.quarantined > 0
-        val measuredAt = runCatching { counts.measured().second }.getOrDefault(0L)
+        val measuredAt = runCatching { counts.measured().measuredAt }.getOrDefault(0L)
         if (!RemoteCountPolicy.shouldRefresh(moved, measuredAt, at)) return
         // 慢速云盘上整树计数可能要好几秒：超时就放弃（下一轮再来），不能把"同步中"拖成无限等待。
         // 取消会一路抛到 Ktor 的请求上，这一轮的上传/下载早已落盘，不会被打断

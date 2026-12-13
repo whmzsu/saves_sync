@@ -19,6 +19,14 @@ data class CloudConfig(
     val remoteCount: Int,
     val connectedAt: Long,
     /**
+     * 上次数云端时，有**两份以上不同内容**的槽位数（v1.76）；**-1 = 从未量过**。
+     *
+     * 与 [remoteCount] 同一时刻、同一次遍历得到（`DavVersionCounter.stats`），所以
+     * `connectedAt` 同时是这两个数的新鲜度。**-1 与 0 必须分开**：-1 是"不知道"，
+     * 0 是"量过，没有冲突"——把不知道写成 0，主页就永远不会提示这件事。
+     */
+    val conflictSlots: Int = -1,
+    /**
      * 上次成功清扫 `_trash/` 的时刻（v1.57）；0 = 从没扫过。
      *
      * 放在云配置里而不是另开一张表：它描述的是"这个云盘上的家务进度"，
@@ -48,7 +56,7 @@ object CloudConfigCodec {
         "${PREFIX}cap.atomicWrite", "${PREFIX}cap.serverLock", "${PREFIX}cap.versionHistory",
         "${PREFIX}cap.serverMerge", "${PREFIX}cap.offlineQueue",
         "${PREFIX}conditionalWrite", "${PREFIX}remoteCount", "${PREFIX}connectedAt",
-        "${PREFIX}trashSweptAt",
+        "${PREFIX}conflictSlots", "${PREFIX}trashSweptAt",
     )
 
     fun toMap(c: CloudConfig): Map<String, String> = buildMap {
@@ -64,6 +72,7 @@ object CloudConfigCodec {
         put("${PREFIX}conditionalWrite", bool(c.conditionalWrite))
         put("${PREFIX}remoteCount", c.remoteCount.toString())
         put("${PREFIX}connectedAt", c.connectedAt.toString())
+        put("${PREFIX}conflictSlots", c.conflictSlots.toString())
         put("${PREFIX}trashSweptAt", c.trashSweptAt.toString())
     }
 
@@ -85,6 +94,7 @@ object CloudConfigCodec {
             conditionalWrite = map["${PREFIX}conditionalWrite"]?.toBool() ?: false,
             remoteCount = map["${PREFIX}remoteCount"]?.toIntOrNull() ?: -1,
             connectedAt = map["${PREFIX}connectedAt"]?.toLongOrNull() ?: 0L,
+            conflictSlots = map["${PREFIX}conflictSlots"]?.toIntOrNull() ?: -1,
             trashSweptAt = map["${PREFIX}trashSweptAt"]?.toLongOrNull() ?: 0L,
         )
     }

@@ -32,6 +32,21 @@ class CloudConfigCodecTest {
     }
 
     @Test
+    fun `conflictSlots 单独往返 且缺字段回落为 从未量过`() {
+        // -1 与具体值必须能互相区分：写成 0 会让"不知道有没有冲突"变成"没有冲突"，
+        // 主页那条提示就永远不出现（v1.76）
+        val measured = config.copy(conflictSlots = 3)
+        assertEquals(3, CloudConfigCodec.fromMap(CloudConfigCodec.toMap(measured))!!.conflictSlots)
+        val unknown = config.copy(conflictSlots = -1)
+        assertEquals(-1, CloudConfigCodec.fromMap(CloudConfigCodec.toMap(unknown))!!.conflictSlots)
+        val legacy = mapOf(
+            CloudConfigCodec.KEY_CONFIGURED to "1",
+            "cloud.baseUrl" to "https://x/dav/",
+        )
+        assertEquals(-1, CloudConfigCodec.fromMap(legacy)!!.conflictSlots, "老配置没有这个键，必须是\"不知道\"")
+    }
+
+    @Test
     fun `未配置时返回 null`() {
         assertNull(CloudConfigCodec.fromMap(emptyMap()))
         assertNull(CloudConfigCodec.fromMap(mapOf("other" to "x")))
@@ -60,7 +75,9 @@ class CloudConfigCodecTest {
     fun `编码结果不含密码 也不含明文凭据`() {
         val map = CloudConfigCodec.toMap(config)
         assertTrue(map.values.none { it.contains("password", ignoreCase = true) })
-        assertEquals(13, map.size)
+        // 字段数钉死是故意的：往这张表里加字段前，先想一遍"它会不会把密码带进来"。
+        // v1.76 → 14（cloud.conflictSlots，一个整数计数）
+        assertEquals(14, map.size)
     }
 
     @Test
