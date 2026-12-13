@@ -406,6 +406,10 @@ class CloudPullServiceTest {
         // 恢复页靠这个把同一个模拟器拆成两张卡（v1.47）
         assertEquals(SaveKind.STATE, state.saveKind)
         assertEquals(SaveKind.BATTERY, battery.saveKind)
+        // 标题带核心名（v1.75）：同一个 ROM 在 snes9x 与 bsnes 下是两份互不相识的存档，
+        // 只给文件名时两行字面一模一样，用户挑版本没有任何依据
+        assertEquals("mgba · Pokemon", battery.displayName)
+        assertEquals("mgba · Pokemon", state.displayName)
     }
 
     @Test

@@ -693,7 +693,14 @@ class CloudPullService(
         else -> emulatorId
     }
 
-    /** 显示名只用于列表标题：存档目录名去掉扩展名，取不到就原样显示。 */
+    /**
+     * 显示名只用于列表标题：存档目录名去掉扩展名，取不到就原样显示。
+     *
+     * **RetroArch 带核心前缀**（v1.75，`snes9x · Super Mario World`）：只给文件名的话，
+     * 同一个 ROM 在 `snes9x` 与 `bsnes` 下两行字面一模一样，用户挑版本时没有任何依据；
+     * 而它们本来就是两份互不相识的存档（core 是 `gameId` 键的一部分，换核心当换游戏）。
+     * 扁平老数据 `coreOf == null`，保持原名——那种条目已被 `restoreBlockerOfSlot` 拦掉。
+     */
     private fun displayNameOfSlot(ref: RemoteSlotRef): String {
         // 自定义目录：槽位名恒为 `root`（见 WholeDirAdapter），标题要用 gameId 里的名字，
         // 否则恢复页上一排都是 "root"
@@ -702,7 +709,9 @@ class CloudPullService(
         }
         val tail = ref.slotPath.substringAfterLast('/').ifEmpty { ref.gameId.substringAfterLast('/') }
         val stem = tail.substringBeforeLast('.')
-        return stem.ifEmpty { tail }
+        val name = stem.ifEmpty { tail }
+        val core = GameIds.coreOf(ref.gameId)
+        return if (core != null) "$core · $name" else name
     }
 
     private companion object {
