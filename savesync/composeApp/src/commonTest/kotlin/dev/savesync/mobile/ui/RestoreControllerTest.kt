@@ -411,7 +411,7 @@ class RestoreControllerTest {
     // ── 云端版本删除（v1.74）─────────────────────────────────────────────────
 
     @Test
-    fun `删除云端版本后重取清单并说明会被重传`() = runTest {
+    fun `删除云端版本后重取清单并说明别的设备会跟着删`() = runTest {
         val i = item("psp:A", versions = listOf(
             RemoteSlot("v1-old", "aaaa1111", 1_000L, "other", 100L),
             RemoteSlot("v2-new", "bbbb2222", 2_000L, "other", 100L),
@@ -430,7 +430,7 @@ class RestoreControllerTest {
         assertTrue(ok)
         assertEquals(listOf("v1-old"), deleted)
         assertEquals(2, plans, "删除改了云端事实，必须重取清单")
-        assertTrue(c.state.value.message!!.contains("重新上传"), "要说清不写墓碑会被重传")
+        assertTrue(c.state.value.message!!.contains("不会马上传回来"), "v1.77 起同步会读回收站跟着删，旧说法不再成立")
     }
 
     @Test

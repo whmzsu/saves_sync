@@ -119,6 +119,14 @@ data class ReconcileResult(
      * 用户有权知道"云端有一版是坏的"，否则他只会看到一次莫名其妙的下载。
      */
     val quarantined: Int = 0,
+    /**
+     * 跟随其他设备删除的槽位数（v1.77）：云端这个槽位空了、本机快照还在，而回收站里
+     * 躺着一份和本机逐字节相同的归档版本——那一版是被人删掉的，不是丢了，于是**不再上传**。
+     *
+     * 与 [uploaded] 分开：它俩在用户眼里是相反的两件事（"传上去了" vs "特意没传"）。
+     * 混进 [uploaded] 就等于报了个假的传输数，混进 [failed] 更糟——什么都没出错。
+     */
+    val converged: Int = 0,
 )
 
 interface RemoteReconciler {

@@ -9,6 +9,8 @@ import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.spi.ArchivedVersion
+import dev.savesync.mobile.spi.ArchivedVersionReader
 import dev.savesync.mobile.spi.BackendCapabilities
 import dev.savesync.mobile.spi.RemoteEnumerator
 import dev.savesync.mobile.spi.RemoteSlotRef
@@ -89,7 +91,7 @@ class WebDavBackend(
      */
     private val profile: DeviceProfile = DeviceProfile(),
     private val nowMillis: () -> Long = { 0L },
-) : StorageBackend, RemoteEnumerator {
+) : StorageBackend, RemoteEnumerator, ArchivedVersionReader {
 
     private var probed: BackendCapabilities? = null
     override val capabilities: BackendCapabilities
@@ -299,17 +301,36 @@ class WebDavBackend(
     /**
      * 归档名里的归档时刻（毫秒）；不是归档版本就返回 null。
      *
-     * 只认"去掉结尾 `-<毫秒>` 之后还能被 [DavProtocol.parseVersionKey] 认出来"的名字——
-     * 这样既不会把槽位目录名当版本（否则一条 DELETE 就能删掉整个槽位的回收站），
-     * 也不会因为版本名里多了平台段（`a64-o34-ra-snes9x`）就认不出来。
+     * 判据在 [DavProtocol.parseArchivedName]：墓碑收敛（[archivedVersions]）用的是同一份，
+     * 两边各写一遍必然出现"清扫认得、收敛不认得"的半瘫状态。
      */
-    private fun archivedAtOf(name: String): Long? {
-        val cut = name.lastIndexOf('-')
-        if (cut <= 0) return null
-        val at = name.substring(cut + 1).toLongOrNull() ?: return null
-        if (at <= 0L) return null
-        return if (DavProtocol.parseVersionKey(name.substring(0, cut)) != null) at else null
-    }
+    private fun archivedAtOf(name: String): Long? = DavProtocol.parseArchivedName(name)?.archivedAt
+
+    /**
+     * 读回收站里某个槽位归档过哪些版本（v1.77，[ArchivedVersionReader]）。
+     *
+     * 只发一次 `PROPFIND Depth:1`，打的是**这个槽位自己的回收站目录**
+     * （`_trash/<game>/<槽位路径…>`），不是整棵树——只有"云端这个槽位空了、本机快照还在"
+     * 的形态才会问，一轮里通常零次或一两次。
+     *
+     * 404 = 这个槽位从没删过东西，返回空列表（不是错误）；其它非 207 一律失败返回，
+     * 由调用方当成"没有墓碑"处理——回收站读不到不能挡住同步。
+     */
+    override suspend fun archivedVersions(gameId: String, slotPath: String): Result<List<ArchivedVersion>> =
+        runCatching {
+            val dir = "${DavProtocol.ROOT}/${DavProtocol.TRASH}/${DavProtocol.esc(gameId)}/" +
+                DavProtocol.escPath(slotPath)
+            val resp = request("PROPFIND", dir, PROPFIND_DEPTH1, depth = "1")
+            when (resp.status.value) {
+                404 -> return@runCatching emptyList()
+                207 -> Unit
+                else -> throw DavException(resp.status.value, "PROPFIND", dir, resp.bodyAsText())
+            }
+            DavXml.parse(resp.bodyAsText())
+                .filter { !samePath(it.path, dir) }
+                .mapNotNull { e -> DavProtocol.parseArchivedName(e.name) }
+                .map { ArchivedVersion(checksum = it.key.checksum8, archivedAt = it.archivedAt) }
+        }
 
     // ------------------------------------------------------------ upload
 

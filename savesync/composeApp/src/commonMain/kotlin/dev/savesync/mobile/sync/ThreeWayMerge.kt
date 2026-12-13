@@ -142,7 +142,9 @@ object ThreeWayMerge {
         if (base is BaseState.Single) {
             return when {
                 local is Presence.Present && remote is Presence.Absent ->
-                    SyncDecision.UPLOAD // 云端版本没了（无墓碑），保守地重新上传
+                    // v1.77：这一条仍是 UPLOAD，但调用方在动手前会去回收站问一句——
+                    // 墓碑里有同 checksum 的归档 = 这版是被删的，跟随删除、不传（见 DavRemoteReconciler）
+                    SyncDecision.UPLOAD // 云端版本没了，默认保守重传
 
                 local is Presence.Present && remote is Presence.Present -> when {
                     local.checksum == remote.checksum -> SyncDecision.NOOP // #1 / #4

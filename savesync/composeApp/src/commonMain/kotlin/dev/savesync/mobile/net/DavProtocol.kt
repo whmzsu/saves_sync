@@ -131,6 +131,25 @@ object DavProtocol {
         )
     }
 
+    /**
+     * 回收站里的名字是"版本名 + `-<归档毫秒>`"（见 [trashUrl]）。
+     *
+     * 只认"去掉结尾 `-<毫秒>` 之后还能被 [parseVersionKey] 认出来"的名字——这样既不会把
+     * 槽位目录名当版本（一条 DELETE 就能删掉整个槽位的回收站），也不会因为版本名里多了
+     * 平台段（`a64-o34-ra-snes9x`）就认不出来。
+     *
+     * [ArchivedVersionReader]（墓碑收敛）与 `WebDavBackend.sweepTrash`（到期清扫）**共用
+     * 这一份解析**：两边各写一遍，早晚会出现"清扫认得、收敛不认得"这种半瘫状态。
+     */
+    fun parseArchivedName(name: String): ParsedArchive? {
+        val cut = name.lastIndexOf('-')
+        if (cut <= 0) return null
+        val at = name.substring(cut + 1).toLongOrNull() ?: return null
+        if (at <= 0L) return null
+        val key = parseVersionKey(name.substring(0, cut)) ?: return null
+        return ParsedArchive(key, at)
+    }
+
     fun gameDir(gameId: String): String = "$ROOT/$GAMES/${esc(gameId)}"
 
     fun devicesDir(): String = "$ROOT/$DEVICES"
@@ -179,4 +198,14 @@ data class ParsedVersionKey(
     val checksum8: String,
     /** 平台段（v1.45）；null = 老版本名，或上传它的客户端没报运行环境。 */
     val platform: PlatformTag? = null,
+)
+
+/**
+ * 归档名解析结果（v1.77）：回收站里那一条到底是哪一版、什么时候进去的。
+ *
+ * [key] 里的 `versionKey` 是**去掉归档时刻**的原版本名——它才是 `list()` 能认出来的那个名字。
+ */
+data class ParsedArchive(
+    val key: ParsedVersionKey,
+    val archivedAt: Long,
 )

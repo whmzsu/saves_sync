@@ -75,4 +75,13 @@ class SyncOutcomeTest {
         val o = SyncOutcome(scannedRoots = 0, blocked = 1, blockedReason = "目录选得太宽")
         assertFalse(o.noRoots, "两条提示不能抢同一个位置")
     }
+
+    @Test
+    fun `跟随删除的槽位不能被说成本机已是最新`() {
+        // v1.77：云端这些存档**确实没有了**，只是本机这份没改过才没传回去。
+        // 一个字节都没传（changed=0），但"已是最新"会让用户以为备份还在云上
+        val o = SyncOutcome(scannedRoots = 1, converged = 2)
+        assertFalse(o.isClean, "没传 ≠ 没有差异")
+        assertTrue(o.changed == 0, "也不能把跳过算成传输量")
+    }
 }

@@ -443,6 +443,39 @@ class WebDavBackendTest {
         assertTrue(dav.files.containsKey(trashOld))
     }
 
+    // ------------------------------------------------- 墓碑收敛（v1.77，ArchivedVersionReader）
+
+    /** 请求里真正会打到的槽位回收站目录（走生产的同一套转义，不自己拼一份）。 */
+    private val slotTrashDir = "${DavProtocol.ROOT}/${DavProtocol.TRASH}/" +
+        DavProtocol.esc(gameId) + "/" + DavProtocol.escPath(slotPath)
+
+    @Test
+    fun `archivedVersions 读出归档过的版本 带 checksum 与归档时刻`() = runTest {
+        val dav = FakeDav()
+        dav.putFile("$slotTrashDir/v20261210T110301Z-abcdef12-9f8e7d6c.sav-1700000000000", "OLD".toByteArray())
+        // 目录型版本：归档名没有 .sav 后缀，同一个解析器也要认得
+        dav.putFile(
+            "$slotTrashDir/v20261211T090000Z-abcdef12-11223344-1700000001234/DATA.BIN",
+            "A".toByteArray(),
+        )
+        // 人手塞进去的名字：读不出是哪一版，不许进结果（拿它当判据等于瞎猜）
+        dav.putFile("$slotTrashDir/hand-made.sav", "X".toByteArray())
+
+        val list = backend(dav).archivedVersions(gameId, slotPath).getOrThrow()
+
+        assertEquals(
+            listOf("9f8e7d6c" to 1_700_000_000_000L, "11223344" to 1_700_000_001_234L),
+            list.map { it.checksum to it.archivedAt }.sortedBy { it.second },
+            "只认得出名字的归档版本，时刻取名字尾巴上的那个数",
+        )
+    }
+
+    @Test
+    fun `archivedVersions 空回收站返回空列表而不是报错`() = runTest {
+        val list = backend(FakeDav()).archivedVersions(gameId, slotPath).getOrThrow()
+        assertTrue(list.isEmpty(), "从没删过东西的槽位：空，不是错误")
+    }
+
     // ---------------------------------------------------------------- probe
 
     @Test

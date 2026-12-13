@@ -22,6 +22,7 @@ import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.fs.SlotHasher
 import dev.savesync.mobile.fs.TempWorkspace
 import dev.savesync.mobile.net.CorruptRemoteVersionException
+import dev.savesync.mobile.spi.ArchivedVersionReader
 import dev.savesync.mobile.spi.StorageBackend
 
 /**
@@ -43,8 +44,9 @@ import dev.savesync.mobile.spi.StorageBackend
  *    `conflictGroup`，base 变成并列组，下次两边都没再改时命中 #10 不再重复冲突。
  *
  * 范围：**本地驱动的双向同步**。换机（云端驱动）由 [CloudPullService] 负责——两者共用三向合并，
- * 但入口相反：这里先知道本地有哪些槽位，那边先知道云端有哪些。远端墓碑（`_trash/`）仍未读取，
- * 当前远端"没有版本"= `Absent`。
+ * 但入口相反：这里先知道本地有哪些槽位，那边先知道云端有哪些。远端"没有版本"仍然映射成
+ * `Absent`，但在**判出 UPLOAD 之后**会去回收站问一句（[cloudDeletedThisVersion]，v1.77）：
+ * 那一版是被别的设备删掉的、本机这份没改过，就不再传回去。
  */
 class DavRemoteReconciler(
     private val adapters: AdapterRegistry,
@@ -190,9 +192,14 @@ class DavRemoteReconciler(
 
         return when (merge) {
             SyncDecision.UPLOAD -> {
-                val full = backend.upload(slot, slot.localRef).getOrThrow()
-                recordBase(gameId, slotPath, full, slot.kind, now)
-                ReconcileResult(uploaded = 1, pruned = pruneVersions(gameId, slotPath))
+                // v1.77：判出 UPLOAD 之后先问一句"云端这个槽位是不是被删空的"
+                if (remoteLatest == null && cloudDeletedThisVersion(gameId, slotPath, localCk)) {
+                    ReconcileResult(converged = 1)
+                } else {
+                    val full = backend.upload(slot, slot.localRef).getOrThrow()
+                    recordBase(gameId, slotPath, full, slot.kind, now)
+                    ReconcileResult(uploaded = 1, pruned = pruneVersions(gameId, slotPath))
+                }
             }
 
             SyncDecision.DOWNLOAD -> {
@@ -244,6 +251,38 @@ class DavRemoteReconciler(
             SyncDecision.PROPAGATE_DELETE,
             -> ReconcileResult(pendingDelete = 1) // 需要人决定，本轮不动
         }
+    }
+
+    // ── 云端那个槽位被删空了吗 ───────────────────────────────────────────────────
+
+    /**
+     * 云端这个槽位一版都没有，而回收站里躺着一份和本机**逐字节相同**的归档版本（v1.77）。
+     *
+     * 这正是 v1.74 那个"删了又回来"的形态：`deleteVersion` 只把文件 `MOVE` 进 `_trash/`、
+     * 不写墓碑，别的设备（以及删完之后的这台机器自己）下一轮看到"云端这个槽位空了"就按
+     * 保守策略重传，删除被当场撤销。回收站里那条归档是唯一物证。
+     *
+     * 三道闸门，任何一条不成立都退回原来的 UPLOAD——**宁可多传一次，也不拿回收站抽风
+     * 当"用户的档被删了"的证据**：
+     * 1. 云端这个槽位**一版都没有**（调用方保证）。云端还有别的版本时就该按常规冲突走；
+     * 2. 后端能读回收站（[ArchivedVersionReader] 旁路端口）。读不到 = 没有墓碑；
+     * 3. 归档版本的 `checksum8` 等于本机当前 `checksum8`。本机改过就是另一份内容，照常上传
+     *    ——"改动存档内容后再同步"也正是文案里给用户的出路。
+     *
+     * **刻意不设"本机同步过这个槽位"的前置条件**：`deleteVersion` 会删掉那一条 base，
+     * 于是"自己删自己传的那版"在库里和"从没同步过的新槽位"长得一模一样——按快照判也没用，
+     * 扫描器每轮都给所有槽位写快照。加这个闸门的代价是自删之后立刻反弹回云端（界面
+     * 明明说删掉了），而收益只是省掉一次会 404 的 PROPFIND。所以宁可多问一次。
+     *
+     * 判据只有云端这一处：本地**不留**"已跟随删除"的记录（用户拍板：只读回收站）。
+     * 代价是收敛窗口 = 回收站保留期，回收站到期清扫后墓碑消失，本机若一直没同步过，
+     * 这一版会重新上传——等于把 v1.74"接受重传"的行为往后推 90 天。
+     */
+    private suspend fun cloudDeletedThisVersion(gameId: String, slotPath: String, localCk: String): Boolean {
+        val reader = backend as? ArchivedVersionReader ?: return false
+        val archived = reader.archivedVersions(gameId, slotPath).getOrNull() ?: return false
+        val short = SlotHasher.short(localCk)
+        return archived.any { it.checksum == short }
     }
 
     // ── 本地消失的槽位 ──────────────────────────────────────────────────────────
@@ -481,6 +520,13 @@ class DavRemoteReconciler(
 
     private fun key(gameId: String, slotPath: String) = "$gameId\n$slotPath"
 
+    /**
+     * 逐个槽位结果的累加。
+     *
+     * **每加一个计数字段，这里必须一起加**：`ReconcileResult` 用的是显式字段列表，
+     * 漏一个不会有任何编译错误，只会在真机上看不到那个数——v1.77 的 `converged`
+     * 第一次就是这么被吃掉的（单测当场抓到）。
+     */
     private fun ReconcileResult.merge(other: ReconcileResult) = ReconcileResult(
         uploaded = uploaded + other.uploaded,
         downloaded = downloaded + other.downloaded,
@@ -491,6 +537,7 @@ class DavRemoteReconciler(
         errorMessage = other.errorMessage ?: errorMessage,
         pruned = pruned + other.pruned,
         quarantined = quarantined + other.quarantined,
+        converged = converged + other.converged,
     )
 
     private companion object {

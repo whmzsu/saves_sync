@@ -440,8 +440,9 @@ class CloudPullService(
      * 三条约束：
      * 1. **先 list 再 archive**——后端 `archive` 要 `slotOf` 上下文，而恢复页每次操作都新建
      *    service，上下文不带着；这里先 list 一次填上，同时确认目标版本确实还在（防并发下重复删）。
-     * 2. **不写墓碑**（用户定）：别的设备看到的是"云端没这版" = Absent，若它本地还留着同样的
-     *    文件，下一轮同步会保守地重新上传。界面必须把这句说清楚。
+     * 2. **不写墓碑**（用户定）：别的设备看到的是"云端没这版" = Absent。v1.77 起同步链会读
+     *    `_trash/`，回收站里那份与本机一致时**跟随删除、不再上传**；墓碑到期（90 天）被清掉后
+     *    才会重新上传。界面两句说明要按这个口径写（别再写"下次同步会重新上传"）。
      * 3. 只删被点名的那条 base 记录，**不动本机文件、不动同槽位其它版本**。
      */
     suspend fun deleteVersion(ref: RemoteSlotRef, versionKey: String): Result<Unit> = runCatching {

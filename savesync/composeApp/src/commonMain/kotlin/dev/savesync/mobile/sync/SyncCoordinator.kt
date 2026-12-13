@@ -284,6 +284,7 @@ class SyncCoordinator(
                 blockedReason = r.blockedReason ?: aggregate.blockedReason,
                 pruned = aggregate.pruned + r.pruned,
                 quarantined = aggregate.quarantined + r.quarantined,
+                converged = aggregate.converged + r.converged,
             )
             remoteChecked = true
         }

@@ -149,6 +149,18 @@ fun ResultScreen(
                             color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
+                    if (outcome.converged > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        // v1.77：这些存档云端**确实没有了**，只是因为本机这份没动过才没传回去。
+                        // 文案要同时交代三件事：谁删的（别的设备）、能不能找回（回收站 90 天）、
+                        // 想反悔怎么办（改内容再同步）——否则用户会以为"我这台机器上的档传丢了"
+                        Text(
+                            "${outcome.converged} 个存档在其他设备上删掉了，云端回收站里还留着那一版；" +
+                                "本机内容和那一版一致，所以没有重新上传。想让它们回到云端，改动存档内容后再同步即可。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (outcome.pendingDelete > 0) {
                         Spacer(Modifier.height(8.dp))
                         // v1.71 改口：这句原来说"在本地消失了"。可"没认出来"和"被删了"
@@ -203,6 +215,8 @@ private fun summary(o: SyncOutcome): String {
     if (o.uploaded > 0) parts += "上传 ${o.uploaded} 个"
     if (o.downloaded > 0) parts += "下载 ${o.downloaded} 个"
     if (o.keptBoth > 0) parts += "合并 ${o.keptBoth} 个"
+    // v1.77：故意没传的那些不能并进"上传"——用户看到的必须是"跳过"，否则他以为档已经在云端了
+    if (o.converged > 0) parts += "跳过 ${o.converged} 个"
     if (parts.isEmpty()) parts += "检查了 ${o.scannedRoots} 个目录"
     return parts.joinToString(" · ")
 }

@@ -376,7 +376,7 @@ class FakeDavBackend(
     private val deviceId: String = "dev1",
     private val backendCapabilities: dev.savesync.mobile.spi.BackendCapabilities =
         dev.savesync.mobile.spi.BackendCapabilities(atomicWrite = true),
-) : dev.savesync.mobile.spi.StorageBackend {
+) : dev.savesync.mobile.spi.StorageBackend, dev.savesync.mobile.spi.ArchivedVersionReader {
 
     /** (gameId, slotPath) → 版本列表（按 uploadedAt 倒序返回）。 */
     val remote = linkedMapOf<String, MutableList<Stored>>()
@@ -499,12 +499,47 @@ class FakeDavBackend(
     /** v1.74：记录被归档掉的 versionKey，供删除单测断言。 */
     val archivedKeys = mutableListOf<String>()
 
+    /**
+     * 回收站内容（v1.77）：(gameId, slotPath) → 归档过的版本。
+     *
+     * `archive()` 会往里写，[seedArchive] 可以直接塞（模拟"另一台设备很久以前删的"）。
+     */
+    val trash = linkedMapOf<String, MutableList<dev.savesync.mobile.spi.ArchivedVersion>>()
+
+    /** 读回收站失败（墓碑收敛必须退回"看不见墓碑"，不能挡住同步）。 */
+    var archiveListError: String? = null
+
+    /** 被问过几次回收站——用来证明"从没同步过的槽位连问都不问"（v1.77）。 */
+    var archiveQueries = 0
+
+    /** 直接塞一条归档记录（不经过 archive，模拟别的设备删的）。 */
+    fun seedArchive(gameId: String, slotPath: String, bytes: ByteArray, archivedAt: Long) {
+        val ck = dev.savesync.mobile.util.sha256Hex(bytes)
+        trash.getOrPut(k(gameId, slotPath)) { mutableListOf() }
+            .add(dev.savesync.mobile.spi.ArchivedVersion(ck.take(8), archivedAt))
+    }
+
     override suspend fun archive(remote: dev.savesync.mobile.domain.RemoteSlot): Result<Unit> {
         archiveError?.let { return Result.failure(IllegalStateException(it)) }
+        // 先记住它属于哪个槽位（删掉之后就查不到了），再归档
+        val owner = this.remote.entries.firstOrNull { e -> e.value.any { it.versionKey == remote.versionKey } }
         for (versionsInSlot in this.remote.values) {
             versionsInSlot.removeAll { it.versionKey == remote.versionKey }
         }
+        if (owner != null) {
+            trash.getOrPut(owner.key) { mutableListOf() }
+                .add(dev.savesync.mobile.spi.ArchivedVersion(remote.checksum, remote.modifiedAt))
+        }
         archivedKeys += remote.versionKey
         return Result.success(Unit)
+    }
+
+    override suspend fun archivedVersions(
+        gameId: String,
+        slotPath: String,
+    ): Result<List<dev.savesync.mobile.spi.ArchivedVersion>> {
+        archiveQueries++
+        archiveListError?.let { return Result.failure(IllegalStateException(it)) }
+        return Result.success(trash[k(gameId, slotPath)].orEmpty().toList())
     }
 }

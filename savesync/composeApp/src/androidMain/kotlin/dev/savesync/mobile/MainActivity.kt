@@ -600,6 +600,7 @@ class MainActivity : ComponentActivity() {
             blockedReason = c?.blockedReason,
             scannedRoots = r.scannedRoots,
             quarantined = c?.quarantined ?: 0,
+            converged = c?.converged ?: 0,
             uncheckedRoots = r.uncheckedRoots,
             uncheckedReason = r.uncheckedReason,
             note = r.note,

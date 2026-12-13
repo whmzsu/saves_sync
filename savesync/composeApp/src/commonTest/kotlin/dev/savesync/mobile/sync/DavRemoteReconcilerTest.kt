@@ -346,8 +346,7 @@ class DavRemoteReconcilerTest {
     }
 
     @Test
-    fun `坏版本归档失败时如实报失败 不假装处理过`() = runBlocking {
-        val f = F("hello")
+    fun `坏版本归档失败时如实报失败 不假装处理过`() = runBlocking {        val f = F("hello")
         f.reconciler().reconcile(b)
         f.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "another".encodeToByteArray(), 1_700_000_600_000L)
         f.backend.corrupt += f.backend.remote.values.single().maxByOrNull { it.uploadedAt }!!.versionKey
@@ -414,5 +413,88 @@ class DavRemoteReconcilerTest {
         assertEquals(1, r.quarantined, "下载后聚合值不符，必须当成坏版本隔离，不能写回本地")
         assertEquals(0, r.failed)
         assertEquals("hello", fs.readBytes("$root/SAVEDATA/A/DATA.BIN")!!.decodeToString(), "本地没被坏版本覆盖")
+    }
+
+    // ──────────────────────────────────────────────── 墓碑收敛（v1.77）
+
+    /**
+     * 模拟"这一版被删了"：走 `list()` 拿到真实的 [dev.savesync.mobile.domain.RemoteSlot]
+     * 再归档——和恢复页 `deleteVersion` 的路径一致（先 list 再 archive），
+     * 假后端也因此会把 checksum 记进回收站。
+     */
+    private suspend fun FakeDavBackend.archiveOnly(gameId: String, slotPath: String): String {
+        val remote = list(gameId, slotPath).getOrThrow().single()
+        archive(remote).getOrThrow()
+        return remote.versionKey
+    }
+
+    @Test
+    fun `云端那版被别的设备删了 本机没改过 就不再传回去`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b) // 上传：建立 base 与本地快照
+        // 另一台设备把这一版删了：MOVE 进 _trash（归档名里就是这一版的 checksum）
+        f.backend.archiveOnly("psp:A", "SAVEDATA/A/DATA.BIN")
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.converged, "回收站里躺着的就是本机这一份，删除要跟随，不能撤销")
+        assertEquals(0, r.uploaded, "一个字节都不该再传上去")
+        assertTrue(f.backend.remote.values.single().isEmpty(), "云端必须仍然空着")
+        assertEquals("hello", f.fs.readBytes(f.abs)!!.decodeToString(), "本地文件不动")
+    }
+
+    @Test
+    fun `在恢复页删掉自己传的那版 同步也不会把它又传上去`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b)
+        val key = f.backend.archiveOnly("psp:A", "SAVEDATA/A/DATA.BIN")
+        // deleteVersion 的做法：只删这一条 base，不碰本机文件——base 因此变成 None
+        f.versions.deleteByKey(key)
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.converged, "快照还在 → 这仍是'删掉的那一版'，不是新槽位")
+        assertEquals(0, r.uploaded)
+        assertEquals(1, f.reconciler().reconcile(b).converged, "幂等：下一轮还是收敛，不是每轮换一种说法")
+    }
+
+    @Test
+    fun `本机改过之后 回收站里那版就不再算数`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b)
+        f.backend.archiveOnly("psp:A", "SAVEDATA/A/DATA.BIN")
+        f.fs.write(f.abs, "hello2".encodeToByteArray(), 1_700_000_200_000L)
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.uploaded, "内容变了就是另一份存档，必须传（文案给的出路就是这条）")
+        assertEquals(0, r.converged)
+    }
+
+    @Test
+    fun `回收站读不到时 宁可多传一次`() = runBlocking {
+        val f = F("hello")
+        f.reconciler().reconcile(b)
+        f.backend.archiveOnly("psp:A", "SAVEDATA/A/DATA.BIN")
+        f.backend.archiveListError = "PROPFIND 500"
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.uploaded, "读不到墓碑就当没有墓碑——不能拿回收站抽风当'档被删了'的证据")
+        assertEquals(0, r.converged)
+        assertEquals(0, r.failed, "家务失败不许把同步标成失败")
+    }
+
+    @Test
+    fun `回收站里没有同内容时 新槽位照常上传`() = runBlocking {
+        val f = F("hello")
+        // 回收站里有别的槽位留下的、内容不同的归档：不能拿它当"这版被删了"的证据
+        f.backend.seedArchive("psp:A", "SAVEDATA/A/DATA.BIN", "whatever".encodeToByteArray(), 1_690_000_000_000L)
+
+        val r = f.reconciler().reconcile(b)
+
+        assertEquals(1, r.uploaded, "checksum 对不上就是另一份内容，必须传")
+        assertEquals(0, r.converged)
+        assertEquals(1, f.backend.archiveQueries, "每轮最多为这类槽位多发这一次 PROPFIND，不循环问")
     }
 }
