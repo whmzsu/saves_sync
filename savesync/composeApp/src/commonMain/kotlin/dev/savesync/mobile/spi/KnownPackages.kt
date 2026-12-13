@@ -1,0 +1,46 @@
+package dev.savesync.mobile.spi
+
+/**
+ * 全部内置适配器能识别的模拟器包名（**面向包可见性的清单**）。
+ *
+ * ## 为什么需要这份"第二份清单"
+ *
+ * Android 11 起 `getInstalledPackages()` 只返回"对本应用可见"的包，可见性由 manifest 的
+ * `<queries>` 声明决定。正常情况下 targetSdk < 30 不受这条限制，我们的 `targetSdk 29`
+ * 本该直接拿全量——但 **ColorOS 14（OnePlus 9R）用私有权限 `GET_INSTALLED_APPS` 把
+ * `getInstalledPackages()` 裁成"只返回自己"**（日志原文：
+ * `ApplicationPackageManagerExtImpl: … doesn't have GET_INSTALLED_APPS perm, return self!`）。
+ * 后果是所有适配器都以为"模拟器没装"，扫描页对已装的 Azahar / RetroArch 一律报"没有找到"。
+ *
+ * 绕法就是**不问"装了哪些"，改问"这几个装了没"**：逐个 `getPackageInfo(pkg, 0)`。
+ * 这些包已写进 manifest `<queries>`，按 Android 11+ 的正式语义一定可见，
+ * 不依赖任何厂商私有权限。代价是这份清单与 manifest、与各适配器的 `packageNames`
+ * 三处必须一致——`ArchitectureGuardTest` 有守护用例比对三者，漏一处直接红。
+ */
+object KnownPackages {
+
+    /** RetroArch（四个渠道包，存档根同一个：`retroarch/saves|states`）。 */
+    val RETROARCH = listOf(
+        "com.retroarch",
+        "com.retroarch.aarch64",
+        "com.retroarch.ra32",
+        "com.retroarch.aarch64.googleplay",
+    )
+
+    val PPSSPP = listOf("org.ppsspp.ppsspp", "org.ppsspp.ppssppgold")
+
+    val DRASTIC = listOf("com.dsemu.drastic")
+
+    val MELONDS = listOf("me.magnum.melonds")
+
+    /** Azahar 是 Citra 的 fork，Lime3DS 是另一个 fork——三者存档格式相同。 */
+    val THREE_DS = listOf(
+        "org.azahar_emu.azahar",
+        "io.github.lime3ds.android",
+        "org.citra.citra_emu",
+        "org.citra.emu",
+    )
+
+    /** 全部包名，去重且保序。 */
+    val ALL: List<String> = (RETROARCH + PPSSPP + DRASTIC + MELONDS + THREE_DS).distinct()
+}

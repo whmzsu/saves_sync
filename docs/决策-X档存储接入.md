@@ -183,6 +183,41 @@ Azahar `2125.1.2` 跑《卡比猎人Z》（title `00040000001A0000`）的完整�
 
 **结论（可直接照此出设计表）**：3DS 的槽位 = `sdmc/Nintendo 3DS/<任意>/<任意>/title/00040000/<tid8>/data/<8hex>*/` **加同名的 `<8hex>.metadata`**；槽位里装什么文件完全由游戏决定（1 个或 N 个、名字任意）；checksum 对"目录内所有文件排序后拼接"算；同步单位是"目录 + metadata"这一对，不是任何一个文件。
 
+## 5.5 整链实测（OnePlus 9R + Azahar 2125.1.2，2026-12-13）
+
+换机原因：K80 的 HyperOS 拦 `adb install`（只能走安装器 UI，且在锁屏状态下必被判 cancel）；
+两台 RK3528 盒子 GPU 是 Mali-450 / GLES 2.0，跑不了 Azahar core。OnePlus 9R（`b516fbda`，
+Android 14 / GLES 3.2 / Vulkan 1.1.0）三项都过，此后**3DS 的真机验收一律用它**。
+
+| 步 | 结果 | 证据 |
+|---|---|---|
+| 扫描 | ✅ | 扫出 `Azahar v2125.1.2-vanilla`，根 `/storage/emulated/0/Azahar/sdmc/Nintendo 3DS/<全0>/<全0>`，`2 个条目 · 1 个存档` |
+| 上传 | ✅ | 云端 `games/3ds_00040000001a0000-1a699033/title/00040000/001a0000/v20261213T131324Z-d886aa57-f11e30eb/data/{00000001.metadata, 00000001/savedata.dat}`——`slotPath` 不含 `id0/id1`，`.metadata` 与目录成对 |
+| 删本机 | ✅ | 恢复页立刻显示 `001a0000 · 云端有 · 本地没有` |
+| 恢复 | ✅ | 「已恢复 1 个存档，跳过 52 个」；`savedata.dat` md5 `92bd7da7…`、`00000001.metadata` md5 `ee5cabda…`，**与删除前逐字节一致** |
+| 进游戏 | ⚠️ 部分 | 游戏启动后 `savedata.dat` 的 md5 变为 `d5a3ed3c…`（说明它确实读写了这份存档），但虚拟按键与触摸都没能推进游戏内那个「擦身通信」模态对话框——**"看到进度"需要人工点一次** |
+
+### 这一步逼出来的两个真 bug（都不是 3DS 特有）
+
+1. **ColorOS 用私有权限裁掉 `getInstalledPackages`。** 9R 上装着 Azahar 与 RetroArch，
+   扫描页却一律报"没有找到支持的模拟器"，而 `installed()` 里加的"空表"日志也不打——
+   因为它返回的**不是空表，而是只有自己那一条**（`ApplicationPackageManagerExtImpl:
+   … doesn't have GET_INSTALLED_APPS perm, return self!`）。`targetSdk 29` 豁免不了，
+   加 `<queries>` 也无效。修法：`AndroidPackageInventory` 判断"除自己以外没有别人"后，
+   改为按 `spi/KnownPackages` 逐个 `getPackageInfo`（白名单内一定可见）。
+   守门用例 `KnownPackagesTest` 比对全部适配器的 `packageNames`。
+
+2. **`FileOps.mkdirs` 只建最后一级，3DS 的 `data/00000001/` 是两层新目录。**
+   恢复报 `写入失败：…/cache/savesync-pull-…/data/00000001/savedata.dat`——路径看着完全正常。
+   以前所有目录型槽位（PSP `SAVEDATA`、自定义目录的一级成员）都没这么深，所以一直没暴露。
+   修法：新增 `fs/Dirs.kt` 的 `FileOps.mkdirsDeep()`（逐级推进，每级仍要求父已存在，
+   不越权造根），下载链与 3DS 写回都用它。守门用例 `DirsTest`。
+
+> 教训：**"纸面上零改动"不等于"跑起来零改动"**。新增一种目录深度就会踩到既有工具函数的
+> 隐含前提，所以整链验收必须在真机上跑，且要逐字节核对——只报"恢复成功"是没有意义的。
+
+---
+
 ## 6. 若走 B：落地顺序与工作量
 
 | 步 | 内容 | 前置 |
@@ -191,7 +226,7 @@ Azahar `2125.1.2` 跑《卡比猎人Z》（title `00040000001A0000`）的完整�
 | 2 | 真机确认目录名：**已完成**（§5.3 / §5.4）。K80 上用 Citra 跑《新马2》、用 Azahar 2125.1.2 跑《卡比猎人Z》两轮落盘，形状与槽位内文件名差异都已确认 | 无（已达成） |
 | 3 | 适配器 + 不支持形态的闸门（`rootNotice` / `restoreBlockerOfSlot`，v1.71 教训：不许静默 0 存档） | **已完成**：`ThreeDsAdapter`（0.3.27），21 例契约单测 |
 | 4 | 引导文案：照 §4.4 的写法，把"改落点"写成用户能照做的三步（带截图位） | 步 3（文案在 `docs/设计-3DS适配器.md` §8，界面侧沿用现有会话卡片） |
-| 5 | 真机整链：扫描 → 上传 → 移原件 → 恢复 → 逐字节核对（需要一份真实 3DS 存档） | 步 4 |
+| 5 | 真机整链：扫描 → 上传 → 移原件 → 恢复 → 逐字节核对 | **已完成（文件层）**：OnePlus 9R + Azahar 2125.1.2 上跑通，哈希逐字节一致（§5.5）。"进游戏看进度"需人工点一次确认——虚拟按键没能推进游戏内的模态对话框 |
 | 6 | PS2 / Switch：**等有游戏和 BIOS 时再单独评估**，不并入本次 | 材料 |
 
 ## 7. 明确不做（写死，别再反复提）

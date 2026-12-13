@@ -9,6 +9,7 @@ import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.SlotHasher
+import dev.savesync.mobile.fs.mkdirsDeep
 import dev.savesync.mobile.spi.ArchivedVersion
 import dev.savesync.mobile.spi.ArchivedVersionReader
 import dev.savesync.mobile.spi.BackendCapabilities
@@ -444,7 +445,10 @@ class WebDavBackend(
                     .trimStart('/')
                 if (rel.isEmpty()) continue
                 val dest = "$destRoot/$rel"
-                fs.mkdirs(dest.substringBeforeLast('/'))
+                // 逐级建：`fs.mkdirs` 只建最后一级，而云端目录可能是多层新目录
+                // （3DS 的 `data/00000001/savedata.dat` 就是两层）——一次 mkdirs 会静默失败，
+                // 紧接着落文件才炸出"写入失败：<看着完全正常的路径>"，2026-12-13 实测踩到
+                fs.mkdirsDeep(dest.substringBeforeLast('/'))
                 // 目录型版本没有逐文件的 checksum 可比（远端只给整目录聚合值），
                 // 所以这里只搬字节、不校验；聚合校验由调用方在写回本地之前用
                 // SlotHasher.directory（v1.53 起也是流式的）补上

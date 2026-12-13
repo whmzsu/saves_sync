@@ -15,7 +15,37 @@
     <!-- 自建 WebDAV 大量是 http（群晖/OpenMediaVault/rclone 默认不配证书），
          不透明明文会直接 UnknownServiceException。UI 侧仍提示"建议 HTTPS"（密码是明文传输）。 -->
 
-    <!-- targetSdk 30+ 才需要包可见性声明；29 不受限，这里不写 queries，避免误导 -->
+    <!-- 包可见性（v1.78 修正）。原注释写的是「targetSdk 30+ 才需要，29 不受限」——
+         这条在 **ColorOS 14（OnePlus 9R）上不成立**：`getInstalledPackages(0)` 返回的表被
+         过滤成只剩少数几个包，已装着的 Azahar 与 RetroArch 都读不到，扫描页对两者一律报
+         "没有找到支持的模拟器"；而同机 `queryIntentActivities` 却能正常列出第三方应用。
+         所以按官方推荐声明 queries 白名单，不再依赖 targetSdk 的隐式豁免。
+         **加适配器时必须同步这里**——`ArchitectureGuardTest` 有一条守护用例比对
+         各适配器的 packageNames 与本清单，漏了会直接红。 -->
+    <queries>
+        <!-- RetroArchAdapter -->
+        <package android:name="com.retroarch" />
+        <package android:name="com.retroarch.aarch64" />
+        <package android:name="com.retroarch.ra32" />
+        <package android:name="com.retroarch.aarch64.googleplay" />
+        <!-- PpssppAdapter -->
+        <package android:name="org.ppsspp.ppsspp" />
+        <package android:name="org.ppsspp.ppssppgold" />
+        <!-- DrasticAdapter -->
+        <package android:name="com.dsemu.drastic" />
+        <!-- MelonDsAdapter -->
+        <package android:name="me.magnum.melonds" />
+        <!-- ThreeDsAdapter（Azahar / Lime3DS / Citra） -->
+        <package android:name="org.azahar_emu.azahar" />
+        <package android:name="io.github.lime3ds.android" />
+        <package android:name="org.citra.citra_emu" />
+        <package android:name="org.citra.emu" />
+        <!-- 自定义目录用桌面图标当名称候选（`launchableThirdPartyApps`） -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <!-- largeHeap（v1.51）：下载/恢复目前会把整个存档读进内存（`body<ByteArray>()`），
          校验又把文件读第二遍算 sha256，峰值 ≈ 3 倍文件大小。真机堆 256MB 无碍，

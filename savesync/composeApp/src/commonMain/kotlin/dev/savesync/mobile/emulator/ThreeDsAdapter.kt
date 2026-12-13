@@ -10,6 +10,7 @@ import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
+import dev.savesync.mobile.fs.mkdirsDeep
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
@@ -343,14 +344,7 @@ class ThreeDsAdapter(
         return null
     }
 
-    /** 逐级建目录：安卓 `mkdirs` 建全部层级，但假文件系统与部分设备只建最后一级。 */
-    private fun ensureDirs(path: String): Boolean {
-        val p = path.trimEnd('/')
-        if (p.isEmpty() || fs.kind(p) == EntryKind.DIRECTORY) return true
-        val parent = p.substringBeforeLast('/', "")
-        if (parent.isNotEmpty() && !ensureDirs(parent)) return false
-        return fs.mkdirs(p)
-    }
+    private fun ensureDirs(path: String): Boolean = fs.mkdirsDeep(path)
 
     private fun locateRoots(): List<RootBinding> =
         userFolderHints()
