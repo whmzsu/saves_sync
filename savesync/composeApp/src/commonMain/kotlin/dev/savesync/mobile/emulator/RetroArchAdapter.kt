@@ -16,6 +16,7 @@ import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
+import dev.savesync.mobile.spi.SaveVariantResolver
 
 /**
  * RetroArch 适配器（架构 §4.3 的定制点：`locate` 要认两种布局）。
@@ -47,7 +48,7 @@ class RetroArchAdapter(
     private val fs: FileOps,
     private val inventory: PackageInventory,
     private val home: String = DEFAULT_HOME,
-) : EmulatorAdapter {
+) : EmulatorAdapter, SaveVariantResolver {
 
     override val id: String = ID
 
@@ -379,6 +380,19 @@ class RetroArchAdapter(
         }
         return null
     }
+
+    /**
+     * 恢复侧的版本段判据，与 [slotOf] 同源：**只有即时档打标签**。
+     *
+     * 此前引擎侧无条件给每个 RetroArch 槽位算 `ra-<core>`，电池档因此被当成"不同核心"——
+     * 那是判据双写漂移的实锤。现在核心名从 gameId 反解，与上传时从路径取的是同一个值。
+     */
+    override suspend fun variantFor(gameId: String, slotPath: String): String? =
+        if (saveKindOfSlot(slotPath) == SaveKind.STATE) {
+            SaveVariant.retroArch(GameIds.coreOf(gameId))
+        } else {
+            null
+        }
 
     companion object {
         const val ID = "retroarch"

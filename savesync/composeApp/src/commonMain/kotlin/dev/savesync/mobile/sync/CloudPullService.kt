@@ -4,10 +4,6 @@ import dev.savesync.mobile.domain.DeviceProfile
 import dev.savesync.mobile.domain.GameIdentity
 import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.domain.PlatformTag
-import dev.savesync.mobile.emulator.DrasticAdapter
-import dev.savesync.mobile.emulator.MelonDsAdapter
-import dev.savesync.mobile.emulator.PpssppAdapter
-import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.domain.RemoteSlot
 import dev.savesync.mobile.domain.ResourceRef
@@ -26,7 +22,7 @@ import dev.savesync.mobile.fs.SlotHasher
 import dev.savesync.mobile.fs.TempWorkspace
 import dev.savesync.mobile.net.CorruptRemoteVersionException
 import dev.savesync.mobile.spi.EmulatorAdapter
-import dev.savesync.mobile.spi.PackageInventory
+import dev.savesync.mobile.spi.SaveVariantResolver
 import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.spi.StorageBackend
 
@@ -237,8 +233,6 @@ class CloudPullService(
     private val backupKeep: Int = SaveBackup.KEEP,
     /** 本机运行环境（v1.45）：判断云端版本"是不是本机这一套"的默认依据。 */
     private val profile: DeviceProfile = DeviceProfile(),
-    /** 查模拟器包版本（v1.45，PPSSPP 的 `.ppst` 按版本分组）；null = 不分组。 */
-    private val inventory: PackageInventory? = null,
 ) {
 
     private val backupRoot: String = backupDir ?: tempDir
@@ -392,35 +386,16 @@ class CloudPullService(
     }
 
     /**
-     * 本机在这个槽位上依赖的"版本段"（v1.45）。**必须与适配器上传时的口径一致**
-     * （见 [SaveVariant]）：不一致的话，自己传上去的版本自己会认不出来。
+     * 本机在这个槽位上依赖的"版本段"（v1.45，v1.72 收敛）。
+     *
+     * 规则不再写在引擎里：引擎只做能力探测，判据由适配器自己的 [SaveVariantResolver] 提供，
+     * 与它上传时产生 `SaveSlot.variant` 的规则同源。此前这里用 `when(adapter.id)` 把四家的
+     * 规则重算一遍，RetroArch 的电池档就被误打成 `ra-<core>`（上传时其实不打）。
+     *
+     * 未实现该端口的适配器返回 null = "不知道是不是同构"，界面照实说，不冒充。
      */
-    private suspend fun variantOf(adapter: EmulatorAdapter, ref: RemoteSlotRef): String? = when (adapter.id) {
-        // 核心名从 gameId 反解（`retroarch:<core>/<rom>`）：与适配器 identify() 用的是同一个值
-        RetroArchAdapter.ID -> SaveVariant.retroArch(GameIds.coreOf(ref.gameId))
-        PpssppAdapter.ID -> SaveVariant.ppsspp(installedVersionOf(adapter))
-        // DraStic 只有 `.dss` 带版本段（2.2.1.2 改过实时时钟算法，跨版本读不出）；
-        // `.dsv` 是裸电池存档，与适配器 identify() 一致地不打标签——这里若也返回版本段，
-        // 云端那份没有变体的版本会被判成"模拟器版本不同"，明明同一台设备自己传的
-        DrasticAdapter.ID -> if (adapter.saveKindOfSlot(ref.slotPath) == SaveKind.STATE) {
-            SaveVariant.drastic(installedVersionOf(adapter))
-        } else {
-            null
-        }
-        // melonDS 同 DraStic：只有 `.ml0`-`.ml8` 带版本段，`.sav` 是裸 SRAM 不打标签
-        MelonDsAdapter.ID -> if (adapter.saveKindOfSlot(ref.slotPath) == SaveKind.STATE) {
-            SaveVariant.melonds(installedVersionOf(adapter))
-        } else {
-            null
-        }
-        else -> null
-    }
-
-    /** 某个模拟器装的是哪个版本；拿不到返回 null（标签会写成 `unknown`，不是"兼容"）。 */
-    private suspend fun installedVersionOf(adapter: EmulatorAdapter): String? {
-        val installed = inventory?.installed() ?: return null
-        return adapter.packageNames.firstNotNullOfOrNull { installed[it] }
-    }
+    private suspend fun variantOf(adapter: EmulatorAdapter, ref: RemoteSlotRef): String? =
+        (adapter as? SaveVariantResolver)?.variantFor(ref.gameId, ref.slotPath)
 
     private suspend fun localStateOf(localPath: String, kind: SlotKind, remote: RemoteSlot): LocalPresence =
         when (fs.kind(localPath)) {

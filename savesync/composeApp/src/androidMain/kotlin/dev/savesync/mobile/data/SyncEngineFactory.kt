@@ -195,7 +195,6 @@ class SyncEngineFactory(
             backupKeep = backupKeep,
             // v1.45：恢复页默认只列与本机同架构/同系统的即时存档版本
             profile = AndroidDeviceProfile.current(),
-            inventory = inventory,
         )
     }
 

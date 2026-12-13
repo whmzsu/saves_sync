@@ -16,6 +16,7 @@ import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
+import dev.savesync.mobile.spi.SaveVariantResolver
 
 /**
  * PPSSPP 适配器（架构 §4.3 的定制点：`locate` 需要按 hintDirs 做启发式）。
@@ -36,7 +37,7 @@ class PpssppAdapter(
     private val fs: FileOps,
     private val inventory: PackageInventory,
     private val home: String = DEFAULT_HOME,
-) : EmulatorAdapter {
+) : EmulatorAdapter, SaveVariantResolver {
 
     override val id: String = ID
 
@@ -297,6 +298,16 @@ class PpssppAdapter(
             note = if (exists) null else "PPSSPP 配置里写的是这个路径，但它当前不存在",
         )
     }
+
+    /**
+     * 恢复侧的版本段判据，与 [stateSlots] 同源：只有 `.ppst` 打标签。
+     */
+    override suspend fun variantFor(gameId: String, slotPath: String): String? =
+        if (saveKindOfSlot(slotPath) == SaveKind.STATE) {
+            SaveVariant.ppsspp(packageVersion())
+        } else {
+            null
+        }
 
     companion object {
         const val ID = "ppsspp"

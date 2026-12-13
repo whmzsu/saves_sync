@@ -16,6 +16,7 @@ import dev.savesync.mobile.fs.FsEntry
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
+import dev.savesync.mobile.spi.SaveVariantResolver
 
 /**
  * melonDS（NDS）适配器——**第一个"根目录里躺着 ROM"的模拟器**。
@@ -81,7 +82,7 @@ class MelonDsAdapter(
     private val fs: FileOps,
     private val inventory: PackageInventory,
     private val home: String = DEFAULT_HOME,
-) : EmulatorAdapter {
+) : EmulatorAdapter, SaveVariantResolver {
 
     override val id: String = ID
 
@@ -358,6 +359,17 @@ class MelonDsAdapter(
         val saves = ArrayList<Found>()
         val states = ArrayList<Found>()
     }
+
+    /**
+     * 恢复侧的版本段判据，与 [identify] 的 `stateVariant` 同源：
+     * 只有 `.ml0`-`.ml8` 打标签，`.sav` 是裸 SRAM。
+     */
+    override suspend fun variantFor(gameId: String, slotPath: String): String? =
+        if (saveKindOfSlot(slotPath) == SaveKind.STATE) {
+            SaveVariant.melonds(packageVersion() ?: "unknown")
+        } else {
+            null
+        }
 
     companion object {
         const val ID = "melonds"

@@ -16,6 +16,7 @@ import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
 import dev.savesync.mobile.spi.PackageInventory
+import dev.savesync.mobile.spi.SaveVariantResolver
 
 /**
  * DraStic（NDS）适配器。
@@ -58,7 +59,7 @@ class DrasticAdapter(
     private val fs: FileOps,
     private val inventory: PackageInventory,
     private val home: String = DEFAULT_HOME,
-) : EmulatorAdapter {
+) : EmulatorAdapter, SaveVariantResolver {
 
     override val id: String = ID
 
@@ -215,6 +216,17 @@ class DrasticAdapter(
             note = "按目录骨架推断（命中 ${match.required.joinToString(" + ")}），请确认后启用",
         )
     }
+
+    /**
+     * 恢复侧的版本段判据，与 [fileSlots] 的 `STATE_EXT` 分支同源：
+     * 只有 `.dss` 打标签，`.dsv` 是裸电池档、与版本无关。
+     */
+    override suspend fun variantFor(gameId: String, slotPath: String): String? =
+        if (slotPath.endsWith(STATE_EXT, ignoreCase = true)) {
+            packageVersion()?.let { SaveVariant.drastic(it) }
+        } else {
+            null
+        }
 
     companion object {
         const val ID = "drastic"
