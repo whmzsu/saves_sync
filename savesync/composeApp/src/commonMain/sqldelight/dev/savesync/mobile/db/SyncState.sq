@@ -33,6 +33,12 @@ markRemoteCheck:
 UPDATE sync_state SET lastRemoteCheckAt = ?, updatedAt = ? WHERE emulatorId = ?;
 
 -- 只记成功：失败也更新 lastSuccessAt 是「节奏带撒谎」的头号来源
+--
+-- pendingCount = 0 是**待确认徽标唯一的清零点**，别删。协调器里 setPending 只写在
+-- `pendingDelete > 0` 那一支（那一支只会写"有"的情况），"问题解决了"这条路径全靠这里：
+-- 条目重新被认出来后本轮 pendingDelete == 0 → 落 remoteChecked 分支 → markSuccess → 归零。
+-- 删掉这半句的后果是主页永远挂着"N 个待确认删除"、点进去却是空的（v1.67 那个形态），
+-- 而全部单测照样绿。守着它的是 SyncCoordinatorTest 里那两例（归零 / 失败不清）。
 markSuccess:
 UPDATE sync_state
 SET lastSuccessAt = ?, lastAttemptAt = ?, lastResult = 'OK',

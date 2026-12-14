@@ -257,6 +257,42 @@ class SyncCoordinatorTest {
         assertEquals(1, f.state.rows["retroarch"]!!.pendingCount)
     }
 
+    /**
+     * 待确认徽标必须能被"问题解决了"清零（2026-12-14 复查）。
+     *
+     * 清零**不在这条链的 setPending 里**——`pendingDelete > 0` 那一支只会写"有"的情况，
+     * `pendingByEmulator` 也只在**真算过**远端比对时才有条目。清零靠的是
+     * [SyncStateStore.markSuccess] 实现里的 `pendingCount = 0`：条目重新被认出来后
+     * 本轮 `pendingDelete == 0`，落到 `remoteChecked` 分支 → markSuccess → 归零。
+     *
+     * 这是个**隐式契约**，而且藏在 `.sq` 的 SQL 里：谁为了别的目的把
+     * `sqldelight/dev/savesync/mobile/db/SyncState.sq` 的 `markSuccess` 里那半句删掉，
+     * 徽标就会永久残留（主页"N 个待确认删除"、点进去是空的，v1.67 那个形态），
+     * 而其余用例照样全绿。这两例就是盯着它的。
+     */
+    @Test
+    fun `条目重新被认出后 待确认徽标归零`() = runBlocking {
+        val f = Fixture(changed = true, reconcileResult = ReconcileResult(uploaded = 1))
+        // 上一轮留下的徽标：当时有两条认不出来的槽位
+        f.state.rows["ppsspp"] = SyncStateSnapshot(emulatorId = "ppsspp", pendingCount = 2)
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(0, f.state.rows["ppsspp"]!!.pendingCount, "问题解决后必须归零，不能挂着上一轮的数字")
+    }
+
+    /** 反例：失败那轮根本没看全，不能顺手把旧徽标抹成"没问题了"。 */
+    @Test
+    fun `对账失败时不清掉旧的待确认徽标`() = runBlocking {
+        val f = Fixture(
+            changed = true,
+            reconcileResult = ReconcileResult(failed = 1, errorMessage = "PROPFIND 500"),
+        )
+        f.state.rows["ppsspp"] = SyncStateSnapshot(emulatorId = "ppsspp", pendingCount = 2)
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All)
+
+        assertEquals(2, f.state.rows["ppsspp"]!!.pendingCount, "失败不说谎：旧徽标留着")
+    }
+
     @Test
     fun `本地有变化 触发对账并落successAt`() = runBlocking {
         val f = Fixture(changed = true)

@@ -24,3 +24,9 @@ __pycache__/
 # 探针已归档到 archive/m0-probe，路径随之更新
 archive/m0-probe/*.apk
 archive/m0-probe/apkx/
+
+# PS2 适配器（v1.79）探针：APK / 解包出的 .so / GitHub 文件树 dump 太大，不入仓；
+# 逐个核过的源码（OnboardingViewModel.kt、VMManager.cpp、MemoryCardFile.cpp 等）与截图保留
+archive/armsx2/*.apk
+archive/armsx2/*.so
+archive/armsx2/tree.json

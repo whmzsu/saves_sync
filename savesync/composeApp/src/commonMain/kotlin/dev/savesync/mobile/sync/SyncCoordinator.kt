@@ -314,6 +314,10 @@ class SyncCoordinator(
                     stateStore.markSuccess(b.emulatorId, finishedAt, attemptAt)
                     // 用自己的数，不写全局总数（v1.64）。这个模拟器这轮没产出待办就明确写 0，
                     // 否则上一次的旧徽章会一直挂着——它已经不再成立。
+                    //
+                    // 注意：**"上一轮有、这一轮没有了"的清零不在这里**——那条路径压根进不了这个分支，
+                    // 它落到下面的 `remoteChecked` 分支，靠 markSuccess 的 `pendingCount = 0` 归零
+                    // （`db/SyncState.sq`，SyncCoordinatorTest 里两例守着）。别以为这里漏了分支。
                     stateStore.setPending(b.emulatorId, pendingByEmulator[b.emulatorId] ?: 0, finishedAt)
                 }
             }
