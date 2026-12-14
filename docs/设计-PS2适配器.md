@@ -11,6 +11,8 @@
 > 不再退回 `Unformatted`（§10.6，第一台能跑 BIOS 的 B 机）；
 > **即时存档整链也验通**（2026-12-14 晚）：真实游戏（战神1 中文版）产出 `.p2s`（10 286 995 B）→ 上云 →
 > 删本机 → 恢复 → 读档 `Loaded state from slot 0.`（§10.7；此前无样本时的结论见 §10.2）
+> **双向交叉验证也做了**（razr ↔ 9R，§10.8）：razr 新建卡 → 云端第三版 → 9R 自动同步拉下（`Mcd001.ps2` 保留大写原名、不产生重复）；
+> razr 的快照 → 9R 从云端恢复 → 9R 启动战神1 载入槽位 1 → `Loaded state from slot 0.`
 > 只做 ARMSX2；**NetherSX2 / AetherSX2 明确不做**（它们不能改存档位置，见 §11）
 
 ## 0. 一句话
@@ -432,6 +434,31 @@ ARMSX2 装 `a13-armv8.2` 变体（8+ Gen1 支持 LSE）。BIOS 从 9R 拷真 `sc
 顺带：razr 同步后 `ps2_memcard` 槽位多了一版 `v20261214T110220Z-db2fbbc9`（内容与 9R 那版 md5 相同，只是文件 mtime 变）→
 主页出现「3 个存档在云端有两份不同内容」，属正常多版本并存（不自动删）。
 
+### 10.8 双向交叉验证（2026-12-14 晚，razr 2022 ↔ 9R）
+
+§10.6 / §10.7 都是单向（9R 的卡 → razr、razr 的快照 → 本机回读）。补跑反向，并专门验证一个只有跨机才暴露的点：
+**9R 的槽 1 文件名是 `Mcd001.ps2`（大写 M），razr 是 `mcd001.ps2`（小写）**——整目录槽位按内容 checksum 合并，
+但版本里记录的文件名大小写不同，落到对方机器会不会变成两份 / 覆盖不到？
+
+| 步骤 | 结果 |
+|---|---|
+| razr 新建卡 | ARMSX2 侧边栏「记忆卡」→ ＋ → 默认名 `MemoryCard`、8 MB、文件 → `memcards/MemoryCard.ps2`（8 650 752 B，md5 `914e26ce…`，与 mcd002 相同 = 已格式化空卡） |
+| razr 自动同步 | 云端 `ps2_memcard-76117269/memcards/` 多出第三版 `v20261214T111620Z-db2fbbc9-8757036d/`，3 个文件：`mcd001.ps2`、`mcd002.ps2`、`MemoryCard.ps2` |
+| 9R 自动同步 | 10 分钟周期到点自动拉下：`memcards/` 多出 `MemoryCard.ps2`（md5 `914e26ce…` 一致）；**`Mcd001.ps2` 保持大写原名，没有出现第二份小写文件**（/sdcard FUSE 大小写不敏感，写入命中已有文件）；3 文件 md5 与 razr 逐字节一致 |
+| 9R ARMSX2 记忆卡页 | 列出 3 张卡：`Mcd001.ps2`（✓卡槽 1）、`mcd002.ps2`（✓卡槽 2）、`MemoryCard.ps2`（未挂槽），均 8.3 MB（截图 `docs/screenshots/cross_9r_memcards_3.png`） |
+| 9R 从云端恢复快照 | 恢复页 PS2 即时存档展开 → 勾「云端 19:02:21 · 来自另一台设备（db2fbbc9）· arm64-v8a · API 34 · ARMSX2 3.0.3」→ `已恢复 1 个存档，跳过 51 个` → 落盘 `sstates/SLAJ-97398 (CA052D22).00.p2s` 10 286 995 B，md5 `07d6e3a9…` 与 razr 一致 |
+| **9R 读 razr 的快照** | 9R 上装同一 ISO（`/sdcard/ARMSX2/roms/`，4.7 GB 从 razr 拷来）→ 启动战神1 → 载入槽位 1 → `emulog.txt`：`OSD [LoadStateFromSlot]: Loaded state from slot 0.` ✅ |
+
+**结论**：双向都通。大小写差异不产生重复槽位（9R 端保留原名、内容逐字节一致）；
+`.p2s` 在「同 ARMSX2 版本（3.0.3）+ 同 API/架构（arm64-v8a / API 34）+ 同 BIOS + 同 ISO」下**可跨机读**。
+
+**过程中的两个坑**：
+1. 9R 的 ARMSX2 这次启动**又出现首启向导**（应用数据被清过/重装过），走完向导（数据根仍是自定义文件夹 `/sdcard/ARMSX2`、BIOS 自动认出 `scph39001.bin`、ROM 位置 `ARMSX2/roms`）后 `memcards/` 原样被认——盘上文件不受影响，重走向导即可。
+2. Git Bash 里给 `adb pull/push` 传 `/sdcard/...` 会被 MSYS 转成 Windows 路径（`C:/Program Files/.../sdcard/...`），先 `export MSYS_NO_PATHCONV=1`。
+3. 9R 锁屏上滑别用屏幕中轴（会触发相机快捷键），用 `x=300` 起步：`input keyevent 224` + `input swipe 300 2000 300 500 200` + `input keyevent 82`。
+
+**测试残留（未清理）**：`MemoryCard.ps2` 这张测试空卡现在在 razr / 云端 / 9R 三处（未挂槽，不影响读卡）；4.7 GB 战神1 ISO 在 9R `/sdcard/ARMSX2/roms/`（`roms` 不在槽位白名单里，不参与同步）。
+
 ## 11. 已知缺口（写死，别再反复提）
 
 | 缺口 | 影响 | 处理 |
@@ -459,7 +486,8 @@ ARMSX2 装 `a13-armv8.2` 变体（8+ Gen1 支持 LSE）。BIOS 从 9R 拷真 `sc
 4. **运行层部分验通**（2026-12-14）：一开始因为 PS2 BIOS 没有合法免费来源，第 5–7 步改由 PCSX2 源码
    给结论（§10.2）。后来用自有 78P01 上那套 BIOS 补做了真机验证——**记忆卡整链已验通**
    （真 8 MB 卡同步 → 删 → 恢复 → BIOS 重新读为 `7,998 KB Free`，§10.4）；
-   **换机运行层也验通**（9R → razr 2022，§10.6）；**即时存档整链 2026-12-14 晚用真实游戏验通**（§10.7）。
+   **换机运行层也验通**（9R → razr 2022，§10.6）；**即时存档整链 2026-12-14 晚用真实游戏验通**（§10.7）；
+   **双向交叉验证通过**（razr → 9R，记忆卡新增文件与即时存档跨机载入，§10.8）。
    引导照旧写死「先退出游戏再同步」。
 
 实现时的两处补充（都是既有惯例，不是新决定）：
