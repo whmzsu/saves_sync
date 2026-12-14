@@ -457,7 +457,7 @@ ARMSX2 装 `a13-armv8.2` 变体（8+ Gen1 支持 LSE）。BIOS 从 9R 拷真 `sc
 2. Git Bash 里给 `adb pull/push` 传 `/sdcard/...` 会被 MSYS 转成 Windows 路径（`C:/Program Files/.../sdcard/...`），先 `export MSYS_NO_PATHCONV=1`。
 3. 9R 锁屏上滑别用屏幕中轴（会触发相机快捷键），用 `x=300` 起步：`input keyevent 224` + `input swipe 300 2000 300 500 200` + `input keyevent 82`。
 
-**测试残留（未清理）**：`MemoryCard.ps2` 这张测试空卡现在在 razr / 云端 / 9R 三处（未挂槽，不影响读卡）；4.7 GB 战神1 ISO 在 9R `/sdcard/ARMSX2/roms/`（`roms` 不在槽位白名单里，不参与同步）。
+**测试残留（保留，用户 2026-12-14 明确指示测试游戏不用删除）**：`MemoryCard.ps2` 这张测试空卡在 razr / 云端 / 9R 三处（未挂槽，不影响读卡）；4.7 GB 战神1 ISO 在 9R `/sdcard/ARMSX2/roms/`（`roms` 不在槽位白名单里，不参与同步）；razr 的 `/sdcard/roms/ps2/` 游戏原样保留。
 
 ## 11. 已知缺口（写死，别再反复提）
 

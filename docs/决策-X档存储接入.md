@@ -234,7 +234,7 @@ Android 14 / GLES 3.2 / Vulkan 1.1.0）三项都过，此后**3DS 的真机验�
 | 3 | 适配器 + 不支持形态的闸门（`rootNotice` / `restoreBlockerOfSlot`，v1.71 教训：不许静默 0 存档） | **已完成**：`ThreeDsAdapter`（0.3.27），21 例契约单测 |
 | 4 | 引导文案：照 §4.4 的写法，把"改落点"写成用户能照做的三步（带截图位） | 步 3（文案在 `docs/设计-3DS适配器.md` §8，界面侧沿用现有会话卡片） |
 | 5 | 真机整链：扫描 → 上传 → 移原件 → 恢复 → 逐字节核对 | **已完成（文件层）**：OnePlus 9R + Azahar 2125.1.2 上跑通，哈希逐字节一致（§5.5）。"进游戏看进度"需人工点一次确认——虚拟按键没能推进游戏内的模态对话框 |
-| 6 | PS2 / Switch | **PS2 已落地（0.3.29）**：只做 ARMSX2——向导第 01 步可把「应用数据文件夹」外置，且存的是**真实 POSIX 路径**，`memcards/` + `sstates/` 两个整目录槽位（`docs/设计-PS2适配器.md`）。**NetherSX2 / AetherSX2 仍不做**：存档固定写 `Android/data/xyz.aethersx2.android/files/`，官方明确不能改（issue #27）。真机整链卡在 BIOS（占位文件被拒收）。**Switch 仍挂"结构性不支持"**（存档绑游戏版本） | — |
+| 6 | PS2 / Switch | **PS2 已落地（0.3.29）**：只做 ARMSX2——向导第 01 步可把「应用数据文件夹」外置，且存的是**真实 POSIX 路径**，`memcards/` + `sstates/` 两个整目录槽位（`docs/设计-PS2适配器.md`）。**NetherSX2 / AetherSX2 仍不做**：存档固定写 `Android/data/xyz.aethersx2.android/files/`，官方明确不能改（issue #27）。真机整链已验完（9R 文件层 + 记忆卡运行层；9R → RK3528 盒子换机文件层；9R → razr 2022 换机运行层 + 即时存档整链 + 双向交叉验证，见 `docs/设计-PS2适配器.md` §10）。**Switch 仍挂"结构性不支持"**（存档绑游戏版本） | — |
 
 ## 7. 明确不做（写死，别再反复提）
 
