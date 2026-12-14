@@ -3,6 +3,7 @@ package dev.savesync.mobile.data
 import android.content.Context
 import dev.savesync.mobile.db.SaveSyncDb
 import dev.savesync.mobile.emulator.DrasticAdapter
+import dev.savesync.mobile.emulator.DuckStationAdapter
 import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.Ps2Adapter
@@ -73,6 +74,9 @@ class SyncEngineFactory(
         // 记忆卡与即时存档是它下面的 memcards/ 与 sstates/ 两个平铺目录。
         // NetherSX2/AetherSX2 的存档固定写 Android/data，读不到，不给它们留位置
         Ps2Adapter(fs, inventory),
+        // PS1（v1.80）：DuckStation 的 Android 版用户目录固定 /storage/emulated/0/duckstation，
+        // 记忆卡（memcards/*.mcd）与即时存档（savestates/*.sav）都是单文件槽位
+        DuckStationAdapter(fs, inventory),
         // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
         WholeDirAdapter(fs),
     )
@@ -143,6 +147,14 @@ class SyncEngineFactory(
                 label = "PS2（ARMSX2）",
                 rootKey = Ps2Adapter.ROOT_KEY,
                 pathHint = "/storage/emulated/0/ARMSX2",
+            )
+            // DuckStation（v1.80）：填用户目录那一层，指到 memcards/ 或 savestates/ 里
+            // 也会被适配器上跳回来（见 DuckStationAdapter.normalizeRootPath）
+            DuckStationAdapter.ID -> CustomRootType(
+                adapterId = DuckStationAdapter.ID,
+                label = "PS1（DuckStation）",
+                rootKey = DuckStationAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/duckstation",
             )
             else -> null
         }

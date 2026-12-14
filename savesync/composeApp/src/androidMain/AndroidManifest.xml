@@ -52,6 +52,8 @@
         <package android:name="org.citra.emu" />
         <!-- Ps2Adapter（只认 ARMSX2；NetherSX2/AetherSX2 的存档在 Android/data 里读不到，不做） -->
         <package android:name="com.armsx2" />
+        <!-- DuckStationAdapter（PS1；用户目录固定 /storage/emulated/0/duckstation） -->
+        <package android:name="com.github.stenzek.duckstation" />
         <!-- 自定义目录用桌面图标当名称候选（`launchableThirdPartyApps`） -->
         <intent>
             <action android:name="android.intent.action.MAIN" />

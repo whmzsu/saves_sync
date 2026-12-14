@@ -156,6 +156,15 @@ object SaveVariant {
      */
     fun armsx2(versionName: String?): String = "ps2-" + sanitize(versionName ?: "unknown")
 
+    /**
+     * DuckStation（PS1）：包版本名进标签。
+     *
+     * `.sav` 即时存档是整机内存镜像，跨 DuckStation 版本格式不保证可读（DuckStation 自己
+     * 也有"不同版本可能读不出"的口径），因此打标签；128 KB 的 `.mcd` 记忆卡是 PS1 的
+     * 标准卡镜像，与模拟器版本无关，不打。
+     */
+    fun duckStation(versionName: String?): String = "duck-" + sanitize(versionName ?: "unknown")
+
     /** 只留小写字母、数字、`.`、`_`；其余一律变 `_`。这是版本名里能放的安全字符集。 */
     fun sanitize(raw: String): String {
         val s = buildString(raw.length) {
@@ -178,6 +187,8 @@ object SaveVariant {
             variant.removePrefix("ml-").let { if (it == "unknown") "melonDS 版本未知" else "melonDS $it" }
         variant.startsWith("ps2-") ->
             variant.removePrefix("ps2-").let { if (it == "unknown") "ARMSX2 版本未知" else "ARMSX2 $it" }
+        variant.startsWith("duck-") ->
+            variant.removePrefix("duck-").let { if (it == "unknown") "DuckStation 版本未知" else "DuckStation $it" }
         else -> variant
     }
 }

@@ -169,6 +169,8 @@ interface AdapterRegistry {
             // v1.79：PS2 的槽位同样是**目录**（memcards / sstates），
             // 交给单文件适配器写回就是往目录名上写文件
             "ps2" -> "ps2"
+            // v1.80：PS1（DuckStation）的槽位是单文件（memcards/*.mcd、savestates/*.sav）
+            "ps1" -> "duckstation"
             else -> return null
         }
         return all().firstOrNull { it.id == ownerId }

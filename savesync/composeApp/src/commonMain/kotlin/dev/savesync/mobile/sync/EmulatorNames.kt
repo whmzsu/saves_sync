@@ -30,6 +30,8 @@ object EmulatorNames {
         emulatorId == "3ds" -> "3DS"
         // v1.79：只认 ARMSX2；NetherSX2/AetherSX2 读不到存档，不做
         emulatorId == "ps2" -> "PS2"
+        // v1.80：PS1（DuckStation）；Android 版用户目录固定、在共享存储里可直接读写
+        emulatorId == "duckstation" -> "DuckStation"
 
         // 未知适配器（注册表扩展 / 老数据）：至少首字母大写，别把内部 id 原样抛给用户
         else -> emulatorId.replaceFirstChar { it.uppercase() }

@@ -1,8 +1,8 @@
 # SaveSync · 安卓模拟器存档同步
 
-把安卓模拟器（PPSSPP / RetroArch / DraStic / melonDS / Azahar（3DS）/ ARMSX2（PS2））的存档通过 WebDAV 同步到你自己的云盘，支持换机恢复。
+把安卓模拟器（PPSSPP / RetroArch / DraStic / melonDS / Azahar（3DS）/ ARMSX2（PS2）/ DuckStation（PS1））的存档通过 WebDAV 同步到你自己的云盘，支持换机恢复。
 
-当前状态：**架构 v1.79 / UI v0.53 / App 0.3.29（versionCode 32）/ 单测 729 例全绿**。
+当前状态：**架构 v1.80 / UI v0.53 / App 0.3.30（versionCode 33）/ 单测 751 例全绿**。
 整链已在真机验过（Redmi K80 至尊版 + RK3528 盒子），文件层与恢复链路可用；少量进度级往返见文末"已知边界"。
 **接手请先读 [`../docs/交接-项目现状.md`](../docs/交接-项目现状.md)**（能力边界、代码地图、硬约束、已知坑、下一步），
 它是唯一的权威现状描述——本 README 只做入口。
@@ -17,7 +17,7 @@ composeApp/
   src/commonMain/kotlin/dev/savesync/mobile/
     domain/     领域模型（不 import android.*）
     sync/       同步引擎：协调器 / 五步探针 / 三向合并 / 远端对账 / 换机下拉 / 目录健康
-    emulator/   适配器：PpssppAdapter / RetroArchAdapter / DrasticAdapter / MelonDsAdapter / ThreeDsAdapter / Ps2Adapter / WholeDirAdapter
+    emulator/   适配器：PpssppAdapter / RetroArchAdapter / DrasticAdapter / MelonDsAdapter / ThreeDsAdapter / Ps2Adapter / DuckStationAdapter / WholeDirAdapter
     net/        WebDAV：协议 / 预检 / 服务端预设 / manifest
     fs/         FileOps 与 PathPolicy（引擎的文件抽象）
     spi/        冻结扩展点：EmulatorAdapter / StorageBackend / PlatformRuntime
@@ -28,7 +28,7 @@ composeApp/
     SyncState.sq  RootBinding.sq  AppSetting.sq  EmulatorCustom.sq
     SaveVersion.sq  LocalSnapshot.sq  GameName.sq
   src/androidMain/  MainActivity（唯一装配平台实现的地方）、Keystore、SQLDelight 存储
-  src/commonTest/   729 例：合并契约 / 探针 / WebDAV / 触发 / 适配器 / 扫描 / 健康 / 排期 / 恢复闸门
+  src/commonTest/   751 例：合并契约 / 探针 / WebDAV / 触发 / 适配器 / 扫描 / 健康 / 排期 / 恢复闸门
 ```
 
 ## 构建 / 测试

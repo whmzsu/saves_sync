@@ -13,8 +13,9 @@ import dev.savesync.mobile.util.sha256Hex
  * - NDS：`nds:<存档文件名去扩展名>`，如 `nds:Pokemon White`
  * - 3DS：`3ds:<16 位标题 ID>`，如 `3ds:00040000001a0000`
  * - PS2：`ps2:<槽位>`，只有 `ps2:memcard` / `ps2:savestate` 两个值（整卡与整快照目录）
+ * - PS1（DuckStation）：`ps1:<游戏键>`，记忆卡取游戏标题、即时存档取序列号（一文件一槽位）
  *
- * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `ps2` / `custom` 七个值，**core 不进 platform**。
+ * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `ps2` / `ps1` / `custom` 八种值，**core 不进 platform**。
  */
 data class GameIdentity(
     val platform: String,
@@ -68,6 +69,18 @@ object GameIds {
      */
     const val PLATFORM_PS2 = "ps2"
 
+    /**
+     * PS1（DuckStation）：身份是文件名去掉存档位后缀后的**游戏键**。
+     *
+     * - 记忆卡 `<游戏标题>_<卡槽>.mcd` / `shared_card_<卡槽>.mcd` → 键 = 标题（或 `shared_card`）
+     * - 即时存档 `<序列号>_<槽位>.sav` / `<序列号>_resume.sav` → 键 = 序列号
+     *
+     * 卡片用游戏标题、快照用序列号，两者同名不了，所以同一游戏的两类存档是**两个独立条目**
+     * （各自可独立回滚，像 PS2 的 memcard / savestate 那样）；不强行拼接成同一个键。
+     * 只认共享存储里的 `/storage/emulated/0/duckstation`（Android 版的固定路径）。
+     */
+    const val PLATFORM_PS1 = "ps1"
+
     /** 扁平布局（`sort_savefiles_enable = false`）下没有 core 段，用这个占位保持键结构一致。 */
     const val FLAT_CORE = "_flat"
 
@@ -110,6 +123,9 @@ object GameIds {
      * 所以这里如实承认粒度：两个身份各代表一整类存档，跨设备也只认这两条。
      */
     fun ps2(slot: String): String = "$PLATFORM_PS2:$slot"
+
+    /** PS1（DuckStation）的 `gameId`：`ps1:<游戏键>`（记忆卡 = 标题，快照 = 序列号）。 */
+    fun ps1(gameKey: String): String = "$PLATFORM_PS1:$gameKey"
 
     /**
      * 自定义目录的 `gameId`：`custom:<名称>`。
