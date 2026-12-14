@@ -7,6 +7,7 @@ import dev.savesync.mobile.emulator.Ps2Adapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.ThreeDsAdapter
+import dev.savesync.mobile.emulator.Vita3KAdapter
 import dev.savesync.mobile.testing.MemoryFs
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -37,6 +38,7 @@ class KnownPackagesTest {
             ThreeDsAdapter(fs, inv),
             Ps2Adapter(fs, inv),
             DuckStationAdapter(fs, inv),
+            Vita3KAdapter(fs, inv),
         )
     }
 

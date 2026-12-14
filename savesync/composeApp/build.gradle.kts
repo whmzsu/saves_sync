@@ -115,8 +115,8 @@ android {
         // ④ ColorOS 的 `GET_INSTALLED_APPS` 是**运行时权限**（prot=dangerous），
         //    v1.79 起声明并在真有的机型上请求；用户拒绝才退回 KnownPackages 逐个查。
         // versionCode 每次发版必须 +1
-        versionCode = 33
-        versionName = "0.3.30"
+        versionCode = 34
+        versionName = "0.3.31"
     }
 
     signingConfigs {

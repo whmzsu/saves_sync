@@ -57,6 +57,10 @@ object KnownPackages {
     /** PS1（DuckStation）：只认官方包名；用户目录固定为 `/storage/emulated/0/duckstation`。 */
     val DUCKSTATION = listOf("com.github.stenzek.duckstation")
 
+    /** PS Vita（Vita3K）：数据目录靠首启向导改到共享存储，默认落 Android/data 读不到。 */
+    val VITA3K = listOf("org.vita3k.emulator")
+
     /** 全部包名，去重且保序。 */
-    val ALL: List<String> = (RETROARCH + PPSSPP + DRASTIC + MELONDS + THREE_DS + PS2 + DUCKSTATION).distinct()
+    val ALL: List<String> =
+        (RETROARCH + PPSSPP + DRASTIC + MELONDS + THREE_DS + PS2 + DUCKSTATION + VITA3K).distinct()
 }

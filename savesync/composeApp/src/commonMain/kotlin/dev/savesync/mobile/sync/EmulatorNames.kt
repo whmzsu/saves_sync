@@ -32,6 +32,8 @@ object EmulatorNames {
         emulatorId == "ps2" -> "PS2"
         // v1.80：PS1（DuckStation）；Android 版用户目录固定、在共享存储里可直接读写
         emulatorId == "duckstation" -> "DuckStation"
+        // v1.81：PS Vita（Vita3K）；数据目录可在首启向导里改到共享存储
+        emulatorId == "vita3k" -> "Vita3K"
 
         // 未知适配器（注册表扩展 / 老数据）：至少首字母大写，别把内部 id 原样抛给用户
         else -> emulatorId.replaceFirstChar { it.uppercase() }

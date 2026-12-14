@@ -54,6 +54,8 @@
         <package android:name="com.armsx2" />
         <!-- DuckStationAdapter（PS1；用户目录固定 /storage/emulated/0/duckstation） -->
         <package android:name="com.github.stenzek.duckstation" />
+        <!-- Vita3KAdapter（PS Vita；数据目录须在首启向导里改到共享存储） -->
+        <package android:name="org.vita3k.emulator" />
         <!-- 自定义目录用桌面图标当名称候选（`launchableThirdPartyApps`） -->
         <intent>
             <action android:name="android.intent.action.MAIN" />

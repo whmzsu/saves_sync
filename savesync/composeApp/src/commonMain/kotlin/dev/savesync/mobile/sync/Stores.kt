@@ -171,6 +171,9 @@ interface AdapterRegistry {
             "ps2" -> "ps2"
             // v1.80：PS1（DuckStation）的槽位是单文件（memcards/*.mcd、savestates/*.sav）
             "ps1" -> "duckstation"
+            // v1.81：PS Vita（Vita3K）的槽位是**目录**（savedata/<TITLE_ID>），
+            // 交给单文件适配器写回就是往目录名上写文件
+            "vita" -> "vita3k"
             else -> return null
         }
         return all().firstOrNull { it.id == ownerId }

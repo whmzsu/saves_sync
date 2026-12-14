@@ -14,8 +14,9 @@ import dev.savesync.mobile.util.sha256Hex
  * - 3DS：`3ds:<16 位标题 ID>`，如 `3ds:00040000001a0000`
  * - PS2：`ps2:<槽位>`，只有 `ps2:memcard` / `ps2:savestate` 两个值（整卡与整快照目录）
  * - PS1（DuckStation）：`ps1:<游戏键>`，记忆卡取游戏标题、即时存档取序列号（一文件一槽位）
+ * - PS Vita（Vita3K）：`vita:<9 位标题 ID>`，如 `vita:PCSE00001`（整目录槽位）
  *
- * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `ps2` / `ps1` / `custom` 八种值，**core 不进 platform**。
+ * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `ps2` / `ps1` / `vita` / `custom` 九种值，**core 不进 platform**。
  */
 data class GameIdentity(
     val platform: String,
@@ -81,6 +82,15 @@ object GameIds {
      */
     const val PLATFORM_PS1 = "ps1"
 
+    /**
+     * PS Vita（Vita3K）：身份是**9 位标题 ID**（`ux0/user/00/savedata/<TITLE_ID>/` 的目录名）。
+     *
+     * 与 3DS 同构：槽位是整个游戏存档目录，`gameId = vita:<TITLE_ID>`（统一大写）。
+     * 键里不含数据目录路径——换机后用户选的数据目录可能不同，路径进了键云端旧版本就对不上。
+     * 只认 Vita3K（Android 官方包名）；其余 Vita 模拟器没有可用的公开版本。
+     */
+    const val PLATFORM_VITA = "vita"
+
     /** 扁平布局（`sort_savefiles_enable = false`）下没有 core 段，用这个占位保持键结构一致。 */
     const val FLAT_CORE = "_flat"
 
@@ -126,6 +136,13 @@ object GameIds {
 
     /** PS1（DuckStation）的 `gameId`：`ps1:<游戏键>`（记忆卡 = 标题，快照 = 序列号）。 */
     fun ps1(gameKey: String): String = "$PLATFORM_PS1:$gameKey"
+
+    /**
+     * PS Vita（Vita3K）的 `gameId`：`vita:<9 位标题 ID>`，统一折叠成大写。
+     *
+     * 大小写不同的两个键在云端就是两个游戏；标题 ID 的规范写法是大写（`PCSE00001`）。
+     */
+    fun vita(titleId: String): String = "$PLATFORM_VITA:${titleId.uppercase()}"
 
     /**
      * 自定义目录的 `gameId`：`custom:<名称>`。

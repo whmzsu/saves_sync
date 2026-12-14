@@ -30,3 +30,8 @@ archive/m0-probe/apkx/
 archive/armsx2/*.apk
 archive/armsx2/*.so
 archive/armsx2/tree.json
+
+# Vita3K 调研（v1.81）：APK / 官方固件 / 自制测试游戏包太大，不入仓；截图与抓图脚本保留
+archive/vita/*.apk
+archive/vita/*.PUP
+archive/vita/*.vpk

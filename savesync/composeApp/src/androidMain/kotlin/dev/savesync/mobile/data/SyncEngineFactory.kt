@@ -10,6 +10,7 @@ import dev.savesync.mobile.emulator.Ps2Adapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.ThreeDsAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
+import dev.savesync.mobile.emulator.Vita3KAdapter
 import dev.savesync.mobile.fs.AndroidFileOps
 import dev.savesync.mobile.fs.SaveBackup
 import dev.savesync.mobile.net.DavConfig
@@ -77,6 +78,9 @@ class SyncEngineFactory(
         // PS1（v1.80）：DuckStation 的 Android 版用户目录固定 /storage/emulated/0/duckstation，
         // 记忆卡（memcards/*.mcd）与即时存档（savestates/*.sav）都是单文件槽位
         DuckStationAdapter(fs, inventory),
+        // PS Vita（v1.81）：Vita3K 首启向导可把数据目录选到共享存储，
+        // 存档在 <数据目录>/ux0/user/00/savedata/<TITLE_ID>/，一个游戏一个整目录槽位（只认用户 00）
+        Vita3KAdapter(fs, inventory),
         // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
         WholeDirAdapter(fs),
     )
@@ -155,6 +159,14 @@ class SyncEngineFactory(
                 label = "PS1（DuckStation）",
                 rootKey = DuckStationAdapter.ROOT_KEY,
                 pathHint = "/storage/emulated/0/duckstation",
+            )
+            // Vita3K（v1.81）：填首启向导里选的数据目录（更深的层也会被适配器归一，
+            // 见 Vita3KAdapter.normalizeRootPath），rootKey 与 locate 一致
+            Vita3KAdapter.ID -> CustomRootType(
+                adapterId = Vita3KAdapter.ID,
+                label = "PS Vita（Vita3K）",
+                rootKey = Vita3KAdapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/Vita3K",
             )
             else -> null
         }
