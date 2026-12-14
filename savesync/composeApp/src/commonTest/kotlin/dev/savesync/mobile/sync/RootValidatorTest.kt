@@ -135,7 +135,9 @@ class RootValidatorTest {
 
         assertEquals(RootCapability.READ_ONLY, r.capability)
         assertEquals(RootValidator.Step.PEER_WRITABLE, r.failedStep)
-        assertTrue(r.message!!.contains("ppsspp"))
+        // 点名要用**用户看得懂的名字**（`EmulatorNames` 是唯一判据源）：之前这里直接插内部 id，
+        // 卡片上写 "PPSSPP"、提示里写 "ppsspp"，PS2 更糟——界面上根本没出现过 "ps2" 这个词
+        assertTrue(r.message!!.contains("PPSSPP"), r.message)
     }
 
     @Test

@@ -45,6 +45,15 @@ object KnownPackages {
         "org.citra.emu",
     )
 
+    /**
+     * PS2 只认 ARMSX2。
+     *
+     * NetherSX2 / AetherSX2 **刻意不在列**：它们的存档固定在
+     * `Android/data/xyz.aethersx2.android/files/`，官方明确不能改（issue #27），
+     * 我们也读不到那个位置。列进来只会让扫描页出现一张永远 0 个存档的卡片。
+     */
+    val PS2 = listOf("com.armsx2")
+
     /** 全部包名，去重且保序。 */
-    val ALL: List<String> = (RETROARCH + PPSSPP + DRASTIC + MELONDS + THREE_DS).distinct()
+    val ALL: List<String> = (RETROARCH + PPSSPP + DRASTIC + MELONDS + THREE_DS + PS2).distinct()
 }

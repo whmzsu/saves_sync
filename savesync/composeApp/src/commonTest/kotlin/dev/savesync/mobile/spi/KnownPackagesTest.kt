@@ -2,6 +2,7 @@ package dev.savesync.mobile.spi
 
 import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.emulator.MelonDsAdapter
+import dev.savesync.mobile.emulator.Ps2Adapter
 import dev.savesync.mobile.emulator.PpssppAdapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.ThreeDsAdapter
@@ -33,6 +34,7 @@ class KnownPackagesTest {
             DrasticAdapter(fs, inv),
             MelonDsAdapter(fs, inv),
             ThreeDsAdapter(fs, inv),
+            Ps2Adapter(fs, inv),
         )
     }
 

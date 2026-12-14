@@ -166,6 +166,9 @@ interface AdapterRegistry {
             "melonds" -> "melonds"
             // v1.78：3DS 的槽位是**目录**，交给任何单文件适配器写回都是坏档
             "3ds" -> "3ds"
+            // v1.79：PS2 的槽位同样是**目录**（memcards / sstates），
+            // 交给单文件适配器写回就是往目录名上写文件
+            "ps2" -> "ps2"
             else -> return null
         }
         return all().firstOrNull { it.id == ownerId }

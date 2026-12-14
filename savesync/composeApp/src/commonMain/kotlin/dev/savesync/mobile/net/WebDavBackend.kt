@@ -399,7 +399,7 @@ class WebDavBackend(
         mkcolOrThrow(tmpDir)
         try {
             for (leaf in leaves) {
-                val target = tmpDir + "/" + DavProtocol.escPath(leaf.rel)
+                val target = tmpDir + "/" + DavProtocol.escLeafPath(leaf.rel)
                 ensureDirs(target.substringBeforeLast('/'))
                 putFileOrThrow(target, leaf.path, leaf.size)
             }
@@ -440,9 +440,13 @@ class WebDavBackend(
             if (e.isCollection) {
                 downloadTree(e.path, basePath, destRoot, depth + 1, fetched)
             } else {
-                val rel = DavProtocol.percentDecode(e.path)
-                    .removePrefix(DavProtocol.percentDecode(basePath))
-                    .trimStart('/')
+                // 远端名是 `escLeafPath` 过的（可逆转义），写本地前必须还原：
+                // 名字一变，模拟器就找不到档，聚合校验也会当场对不上（v1.79 实测 PS2 的 `.p2s`）
+                val rel = DavProtocol.unescLeafPath(
+                    DavProtocol.percentDecode(e.path)
+                        .removePrefix(DavProtocol.percentDecode(basePath))
+                        .trimStart('/'),
+                )
                 if (rel.isEmpty()) continue
                 val dest = "$destRoot/$rel"
                 // 逐级建：`fs.mkdirs` 只建最后一级，而云端目录可能是多层新目录

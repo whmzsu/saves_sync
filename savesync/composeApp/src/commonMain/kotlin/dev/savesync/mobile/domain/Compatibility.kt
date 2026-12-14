@@ -147,6 +147,15 @@ object SaveVariant {
      */
     fun melonds(versionName: String?): String = "ml-" + sanitize(versionName ?: "unknown")
 
+    /**
+     * PS2（ARMSX2）：包版本名进标签。
+     *
+     * 即时存档是 PCSX2 核心的整机内存快照，跨版本格式会变（与 melonDS 的 `.mlN` 同理），
+     * 拿错版本恢复出来是坏档而不是"旧一点"。记忆卡 `Mcd001.ps2` 是 PS2 的文件系统镜像，
+     * 二进制定型二十年，与模拟器版本无关，因此不打这个标签。
+     */
+    fun armsx2(versionName: String?): String = "ps2-" + sanitize(versionName ?: "unknown")
+
     /** 只留小写字母、数字、`.`、`_`；其余一律变 `_`。这是版本名里能放的安全字符集。 */
     fun sanitize(raw: String): String {
         val s = buildString(raw.length) {
@@ -167,6 +176,8 @@ object SaveVariant {
             variant.removePrefix("dr-").let { if (it == "unknown") "DraStic 版本未知" else "DraStic $it" }
         variant.startsWith("ml-") ->
             variant.removePrefix("ml-").let { if (it == "unknown") "melonDS 版本未知" else "melonDS $it" }
+        variant.startsWith("ps2-") ->
+            variant.removePrefix("ps2-").let { if (it == "unknown") "ARMSX2 版本未知" else "ARMSX2 $it" }
         else -> variant
     }
 }

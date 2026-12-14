@@ -11,7 +11,8 @@ import kotlin.test.assertTrue
  * 守两条已经腐化过一次的边界：
  * ① 引擎不许替适配器判版本段（`CloudPullService` 曾经 `when(adapter.id)` 四家分支，
  *    判据漂移后 RetroArch 电池档被误当成"不同核心"）；
- * ② 具体适配器 ID 的跨层引用不许无声扩散——`WholeDirAdapter` 是已知特例，基线 35 处（出现次数，v1.73 备份落点判据从 binding 取，消掉 1 处），
+ * ② 具体适配器 ID 的跨层引用不许无声扩散——`WholeDirAdapter` 是已知特例，基线 36 处（出现次数；
+ *    v1.73 备份落点判据从 binding 取，消掉 1 处；v1.79 加 `EmulatorNames` 的 PS2 一行，加回 1 处），
  *    新增类似特例必须先写进架构 §10 的例外清单，再更新这个数字。
  */
 class ArchitectureGuardTest {
@@ -47,8 +48,8 @@ class ArchitectureGuardTest {
             .filter { it.isFile && it.extension == "kt" }
             .sumOf { file -> Regex("Adapter\\.ID|isCustomEmulatorId|emulatorId ==").findAll(file.readText()).count() }
         assertTrue(
-            hits <= 35,
-            "具体 ID 引用从基线 35 涨到 $hits；新增跨层特例须先登记到架构 §10 并更新基线",
+            hits <= 36,
+            "具体 ID 引用从基线 36 涨到 $hits；新增跨层特例须先登记到架构 §10 并更新基线",
         )
     }
 }

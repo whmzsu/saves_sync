@@ -5,6 +5,7 @@ import dev.savesync.mobile.db.SaveSyncDb
 import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.PpssppAdapter
+import dev.savesync.mobile.emulator.Ps2Adapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.ThreeDsAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -68,6 +69,10 @@ class SyncEngineFactory(
         // 3DS（v1.78）：根 = <user folder>/sdmc/Nintendo 3DS/<id0>/<id1>，槽位 = 整个游戏目录。
         // 不新增 SlotKind、不改上传/下载/核对链——形态刚落在既有 DIRECTORY 能力里
         ThreeDsAdapter(fs, inventory),
+        // PS2（v1.79）：只认 ARMSX2——它的「应用数据文件夹」存的是真实 POSIX 路径，
+        // 记忆卡与即时存档是它下面的 memcards/ 与 sstates/ 两个平铺目录。
+        // NetherSX2/AetherSX2 的存档固定写 Android/data，读不到，不给它们留位置
+        Ps2Adapter(fs, inventory),
         // 自定义目录（v1.35）：不参与扫描，只由用户手动添加；一个目录一个 emulatorId
         WholeDirAdapter(fs),
     )
@@ -130,6 +135,14 @@ class SyncEngineFactory(
                 label = "3DS",
                 rootKey = ThreeDsAdapter.ROOT_KEY,
                 pathHint = "/storage/emulated/0/Azahar",
+            )
+            // PS2（v1.79）：填「应用数据文件夹」那一层，指到 memcards/ 或 sstates/ 里
+            // 也会被适配器上跳回来（见 Ps2Adapter.normalizeRootPath）
+            Ps2Adapter.ID -> CustomRootType(
+                adapterId = Ps2Adapter.ID,
+                label = "PS2（ARMSX2）",
+                rootKey = Ps2Adapter.ROOT_KEY,
+                pathHint = "/storage/emulated/0/ARMSX2",
             )
             else -> null
         }

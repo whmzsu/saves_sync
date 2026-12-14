@@ -1,0 +1,290 @@
+# 设计：PS2 适配器（ARMSX2）
+
+> 状态：**已实现（0.3.29 / versionCode 32 / 架构 v1.79）**（2026-12-14）
+> 依据：`docs/决策-X档存储接入.md`「落点外置」路线 + 本轮 9R 真机探针（ARMSX2 3.0.3 已装、
+> 向导走到「自定义文件夹」并选 `/sdcard/ARMSX2`）+ 发布包与源码核对
+> 落地：`Ps2Adapter` + 20 例契约单测（`Ps2AdapterTest`），全量单测 698 → 727 全绿
+> **还差真机整链**：文件层四步已在 9R 上跑通（含 `escLeaf` 修复后的重传与恢复对比，§10.1）；
+> 第 5–7 步（进游戏看档、再存一次、是否实时落盘）卡在 BIOS，改由 PCSX2 源码给结论（§10.2）
+> 只做 ARMSX2；**NetherSX2 / AetherSX2 明确不做**（它们不能改存档位置，见 §11）
+
+## 0. 一句话
+
+ARMSX2 的「应用数据文件夹」存下来的是**真实 POSIX 路径**，记忆卡与即时存档分别是它下面的
+`memcards/` 和 `sstates/` **两个平铺目录**；把根绑到数据根、槽位取这两个目录，就能做到
+**零引擎改动**——与 `WholeDirAdapter` 同构，跟 3DS 一样不需要碰 `content://` I/O。
+
+## 1. 已确认的事实（不重复，只列结论）
+
+| 事实 | 来源 |
+|---|---|
+| 首启向导第 01 步三选一：内部（`Android/data`）/ SD 卡 / **自定义文件夹** | 9R 真机走通 |
+| 选「自定义文件夹」要先开**所有文件访问权限**，再用 SAF 选目录 | 同上（弹 `AppManageExternalStorageActivity`，选完 `PickActivity` 授权） |
+| 但存下来的是**真实路径**：`OnboardingViewModel.selectCustomStorage(path: String)` → prefs `systemDir`，注释原文 “the native core writes memcards / saves / configs there” | 源码（不是 `content://`） |
+| 数据根下会生成：`bios cache cheats covers logs memcards patches sstates textures inputprofiles hostfs` | `libemucore.so` 字符串（发布包，非推测） |
+| 即时存档：`sstates/{serial} ({crc8}).{slot:02d}.p2s`，另有 `.autosave.p2s` / `.resume.p2s` / `.p2s.backup` | `pcsx2/VMManager.cpp:2787` 与 `Path::Combine(EmuFolders::Savestates, …)` |
+| 即时存档**平铺在 `sstates/`**，不按游戏分子目录（只有「截图 snapshots」有这个开关） | 上述 + 字符串 `Saves snapshots to per-game subfolders` 只出现在 snapshots 语境 |
+| 记忆卡：`Mcd001.ps2`（文件卡）或 `Mcd{:03d}/`（文件夹卡） | 字符串 `Mcd001.ps2` / `Mcd{:03d}` / `McdFolderAutoManage` |
+| **没有「每游戏一张记忆卡」的设置** | 全库 per-game 只存在于 cycle rate / covers / snapshots |
+| BIOS 是硬门槛：4 MB 全零占位被拒（`No PlayStation 2 BIOS files were found in that folder.`） | 9R 实测 |
+
+**由第 6、7 行直接得出**：PS2 的天然粒度是「整机级」。一张共享卡 + 一个平铺 sstates 目录，
+两样都跨游戏共享；按游戏切快照技术上做得到（文件名带 serial + CRC），但卡片切不开，
+回滚 A 游戏快照会连带把卡片里 B 游戏的存档换掉，制造"快照与卡片不一致"。所以不做。
+
+## 2. 落点：根绑到「应用数据文件夹」
+
+引擎拼恢复目标是 `root.path + "/" + slot.relativePath`，所以根必须正好是那个**同时容纳
+`memcards/` 与 `sstates/` 的目录**。
+
+| | 方案 | 判断 |
+|---|---|---|
+| A | 根 = `/sdcard/ARMSX2`（数据根），槽位 = `memcards` / `sstates` | **采用**。两槽位天然分开，且 `bios/`、`cache/`、`hostfs/` 一律不在槽位里 |
+| B | 根 = 数据根，槽位 = 数据根本身 | 不行，会把 `bios/`、`cache/`、`logs/` 一起同步 |
+| C | 两个根（`memcards` 一个、`sstates` 一个） | 主页会变成两张卡片，且用户要指定两次目录；没必要 |
+
+### 2.1 归一函数（唯一判据源）
+
+适配器内部只有一个 `resolveRoot(path): String?`，`locate` / `probe` / 手动指定全部调它：
+
+| 输入 | 归一结果 |
+|---|---|
+| `<root>`（自身含 `memcards/` 或 `sstates/` 子目录） | 原样 |
+| `<root>/memcards` 或 `<root>/sstates` | 上跳一级 |
+| `<root>/memcards/Mcd001.ps2`（手输到文件） | 上跳两级 |
+| `<root>/ARMSX2` 之类不含上述子目录的目录 | 原样接受（`identify` 给出 0 个存档，见 §3 末） |
+
+与 3DS 的差别：3DS 手输 user folder 必须**下钻**到身份目录，猜错就写进没人读的层级；
+这里根就是用户自己选的那一层，没有可下钻的对象，所以只做"上跳到数据根"。
+
+### 2.2 候选探测位置（`candidatePaths`）
+
+| 类别 | 路径 |
+|---|---|
+| 固定 | `/storage/emulated/0/{ARMSX2,armsx2,ARMSX2 Data}` |
+| 外置卷 | `/storage/<卷ID>/{同上}`（`/storage` 一级枚举，跳过 `emulated` / `self`，最多 8 个卷） |
+| 绝不列 | `Android/data/com.armsx2/…` —— 那是「内部」选项的落点，读不到就不许出现在候选里 |
+
+自动发现只认**含 `memcards/` 或 `sstates/` 子目录**的目录；一个都没命中是正常的
+（用户还没跑过游戏），界面走既有的「手动指定目录」，类型 chips 加一条 **PS2**
+（`AdapterRegistry.customRootType("ps2")`，`rootKey = "ARMSX2"`，`pathHint` 见上）。
+
+## 3. 槽位：两个整目录
+
+| 槽位 | `relativePath` | `SlotKind` | 含义 |
+|---|---|---|---|
+| 记忆卡 | `memcards` | `DIRECTORY` | 整卡一换全换（用户已认可） |
+| 即时存档 | `sstates` | `DIRECTORY` | 所有游戏的快照放一起 |
+
+两个槽位**各占一个 `gameId`**，所以在主页/恢复页是两条独立条目、各自记版本，互不牵连。
+
+`identify` 的判据：子目录存在且**有可见文件**才算一个槽位；空目录不产槽位
+（与 `WholeDirAdapter` 同一条规矩：让上传侧报"没有可上传的文件"不如这里就说 0 个）。
+两个都没有 → 0 个存档，根上给说明"还没在 ARMSX2 里存过档"。
+
+### 3.1 checksum
+
+直接用引擎的目录聚合（`sorted(relPath + ":" + sha256(file))`）。注意一个真实风险：
+**记忆卡是运行期反复写的**，游戏没退出时读到的可能是半张卡。所以引导里写死「同步前先退出游戏」，
+并且不打算加"检测进程在跑就拦"这种闸门（做不到可靠，见 §11）。
+
+## 4. 身份
+
+| 槽位 | `platform` | `gameId` | `displayName` | `variant` | `saveKind` |
+|---|---|---|---|---|---|
+| 记忆卡 | `ps2` | `ps2:memcard` | `PS2 记忆卡` | `null` | `BATTERY` |
+| 即时存档 | `ps2` | `ps2:savestate` | `PS2 即时存档` | `ps2-<ARMSX2 版本>` | `STATE` |
+
+- `gameId` **不含路径也不含版本**：换数据目录、升 ARMSX2 都不裂身份。
+- 即时存档打版本段（`SaveVariantResolver` → `ps2-3.0.3`），因为 PCSX2 系快照格式跨版本会变，
+  拿错版本恢复出来是坏档。电池存档不打标签（与既有口径一致）。
+- 唯一不稳定源：用户把记忆卡改成**文件夹格式**（`Mcd001/`）时目录内部结构变了，但槽位仍是
+  `memcards`，云端路径不变——这是优点，格式转换不算换槽位。
+
+## 5. 认什么 / 不认什么
+
+| 目录 | 判定 | 说明 |
+|---|---|---|
+| `memcards/` 有可见文件 | **采集** | 文件卡 `.ps2` 与文件夹卡都走目录聚合 |
+| `sstates/` 有可见文件 | **采集** | 含 `.p2s` / `.p2s.backup` / `.autosave.p2s` / `.resume.p2s` |
+| `bios/` | 不采集 | 用户自己的 BIOS 文件，跨设备同步等于分发版权物 |
+| `cache/`、`logs/`、`covers/`、`textures/`、`cheats/`、`patches/`、`inputprofiles/`、`hostfs/` | 不采集 | 缓存/封面/作弊码/本机手柄配置 |
+| `snapshots/` | 不采集 | 截图，不是存档 |
+
+## 6. 写回与闸门
+
+| 闸门 | 规则 | 为什么 |
+|---|---|---|
+| 槽位形态白名单 | `slot.relativePath` 必须是 `memcards` 或 `sstates`，其余**拒绝写** | 云端路径可能被历史数据污染；写进 `bios/` 或 `hostfs/` 是往程序目录里塞文件 |
+| 合并语义 | 按文件相对路径覆盖，**本地多出来的文件保留** | 与 `WholeDirAdapter` 一致；删文件等于替用户执行删除 |
+| 父目录 | 根不存在时由引擎 `ensureParents` 建；适配器用 `mkdirsDeep` | 已知坑：安卓 `mkdirs` 只建一级 |
+| 覆盖前备份 | 引擎 `SaveBackup`（`.bak`，保留 N 份） | 既有能力 |
+| 写后核对 | 引擎逐文件比哈希 | 既有能力；`writeBack` 必须把那一版的**每个**文件都落到目标目录下 |
+| 恢复前闸门 | `restoreBlockerOfSlot(slotPath)`：非白名单形态 → 给原因、不可勾 | — |
+| 根级说明 | 走 `rootNotice(binding)` 独立字段 | 不许塞 `note`（会被探针 warning 顶掉，已踩过） |
+
+## 7. 界面：状态 × 文案 × 按钮 × 禁用条件
+
+### 7.1 主页根卡片
+
+| 状态 | 标题 | 第二行 | 说明（`rootNotice` 通道） | 按钮 |
+|---|---|---|---|---|
+| 两槽位都在 | `PS2` | `记忆卡 + 即时存档 · /storage/emulated/0/ARMSX2` | —（不显示） | 同步 / 修改存档目录 / 移除 |
+| 只有记忆卡 | `PS2` | 同上 | `没找到即时存档——在 ARMSX2 里存过快照后才会出现` | 同上 |
+| 只有即时存档 | `PS2` | 同上 | `没找到记忆卡——先在 ARMSX2 里存一次游戏内进度` | 同上 |
+| 两个都空 | `PS2` | 同上 | `这个目录里还没有 PS2 存档——在 ARMSX2 里存过档后才会出现` | 同上 |
+| 根不可写 | `PS2` | 同上 | 沿用探针原话（`capability != READ_WRITE`） | 同步**禁用**（既有机制） |
+
+### 7.2 扫描页候选行
+
+| 元素 | 文案 |
+|---|---|
+| 标题 | `PS2`（附版本，如 `PS2 · ARMSX2 3.0.3`） |
+| 路径 | 数据根绝对路径，如 `/storage/emulated/0/ARMSX2` |
+| 适配器原话（`caveat` 通道，不被探针顶掉） | `记忆卡是整卡同步、即时存档是所有游戏放一起；两者都不按游戏分开。前提：ARMSX2 的「应用数据文件夹」选在共享存储里（不能是内部的 Android/data）` |
+| 证据行 | `N 个存档（记忆卡 1 · 即时存档 1）` |
+
+### 7.3 恢复页
+
+| 云端槽位 | 状态行 | 可勾 | 说明 |
+|---|---|---|---|
+| `memcards` | `PS2 记忆卡（整卡）· 云端 N 个版本` | ✅ | 沿用通用机制：默认只勾"本地没有"的，"本地已有不同版本"要人主动勾；覆盖前留 `.bak` |
+| `sstates` | `PS2 即时存档（全部游戏）· 云端 N 个版本` | ✅ | 同上；不同 ARMSX2 版本的版本段会折叠到"另有 N 个不同架构/系统的版本" |
+| 其他任何形态（`bios`、`saves`、`hostfs`、带子路径的旧数据） | 红字：`这一版的路径不是 PS2 存档目录（只认 memcards 与 sstates），恢复后 ARMSX2 也读不到` | ❌ | 走 `restoreBlockerOfSlot` |
+
+**"整卡 / 全部游戏"为什么写进槽位名而不是单独一行提示**：恢复页每行只有一个能由适配器
+自由填的文本位（`displayName`），没有逐条目的备注通道；要加就得动 `PullItem` 与
+`CloudPullService`，与"引擎零改动"这条结论冲突。而粒度恰恰是 PS2 最容易误解的地方——
+"恢复一版记忆卡"听起来像只影响一个游戏，实际是整张卡一起换。写进名字是唯一能在
+**恢复那一刻**说清、又不改引擎的办法。
+
+### 7.4 结果页
+
+不新增计数、不新增文案。
+
+## 8. 引导文案（用户要照着做的三步）
+
+1. 首启向导第 01 步选**「自定义文件夹」**，指向共享存储里的一个目录（如 `/sdcard/ARMSX2`），
+   不要用「内部」（那是 `Android/data`，我们读不到）。
+2. 系统会先要「所有文件访问权限」，允许后再用选择器选目录——**这两步缺一个都不生效**。
+3. 进游戏存一次动手档、存一次即时存档，`memcards/` 与 `sstates/` 才会出现。
+4. **同步前先退出游戏**：记忆卡是运行期反复写的，游戏没退时读到的可能是半张卡。
+
+## 9. 引擎与工程改动清单
+
+| 文件 | 改动 | 备注 |
+|---|---|---|
+| `domain/GameIdentity.kt` | `PLATFORM_PS2 = "ps2"`、`fun ps2(slot: String)` | 纯常量 |
+| `emulator/Ps2Adapter.kt` | **新增**：`id = "ps2"`、包名 `com.armsx2`、`resolveRoot` / `candidatePaths` / `locate` / `identify` / `writeBack` / `restoreBlockerOfSlot` / `rootNotice` + `SaveVariantResolver` | 只实现既有 SPI + 一个旁路端口 |
+| `data/SyncEngineFactory.kt` | `adapters += Ps2Adapter(fs, inventory)`；`customRootType("ps2", rootKey = "ARMSX2", pathHint = /storage/emulated/0/ARMSX2)` | rootKey 必须与 `locate` 一致 |
+| `sync/Stores.kt` | `byGameId` 加 `"ps2" -> Ps2Adapter.ID` | 漏了恢复页会说"没有能写回这个游戏的模拟器" |
+| `sync/EmulatorNames.kt` | `"ps2" -> "PS2"` | 单一映射源 |
+| `AndroidManifest.xml` | `<queries>` 加 `com.armsx2` | `ArchitectureGuardTest` 有守护用例比对，漏了直接红 |
+| `spi/KnownPackages.kt` | 白名单加 `com.armsx2` | 同上 |
+
+**不改**：`SlotKind`、`SaveSlot`、`SlotHasher`、`WebDavBackend`、`CloudPullService` 恢复主链、
+`SaveBackup`。PS2 的形态刚好落在既有 `DIRECTORY` 槽位能力里。
+
+## 10. 测试计划
+
+单测（`commonTest/.../emulator/Ps2AdapterTest.kt`，目标 ≥ 12 例）：
+
+| # | 用例 | 断言 |
+|---|---|---|
+| 1 | 数据根 / `…/memcards` / `…/sstates` / `…/memcards/Mcd001.ps2` 四种输入 | 归一到同一个根 |
+| 2 | 只有 `memcards` | 1 个槽位，`relativePath == memcards` |
+| 3 | 只有 `sstates` | 1 个槽位，`relativePath == sstates` |
+| 4 | 两个都有 | 2 个槽位，`gameId` 互不相同 |
+| 5 | 两个子目录都空 | 0 个槽位 + `rootNotice` 有说明 |
+| 6 | 根下只有 `bios/` `covers/` `snapshots/` | 0 个槽位（不误采） |
+| 7 | 两个不同数据根（`/sdcard/ARMSX2` 与 `/storage/XXXX/ARMSX2`） | **同一个** `gameId`（跨设备一致） |
+| 8 | `writeBack` 到 `memcards` | 文件逐字节到位，本地多余文件保留 |
+| 9 | `writeBack` 槽位路径 `bios` / `saves` / `memcards/Mcd001.ps2` | 拒绝，错误信息可读 |
+| 10 | `restoreBlockerOfSlot` 合法/非法形态 | 前者 null，后者给原因 |
+| 11 | `variantFor("ps2:savestate", "sstates")` / `("ps2:memcard", "memcards")` | 前者 `ps2-<ver>`，后者 `null` |
+| 12 | `candidatePaths` | 不含任何 `Android/data` 路径 |
+| 13 | `saveKindOfSlot` | `memcards` → `BATTERY`，`sstates` → `STATE` |
+
+真机整链（9R + ARMSX2，**需要真 BIOS + 一个 PS2 游戏**）：
+
+1. 向导走完 → 确认 `/sdcard/ARMSX2/{memcards,sstates}` 真的生成；
+2. 扫描 → 认出 `PS2`，两槽位都在；
+3. 上传 → 云端出现 `ps2:memcard` 与 `ps2:savestate` 各一版；
+4. `rm -rf` 本机两个目录 → 恢复 → 逐文件 `md5sum` 与删除前一致；
+5. 进游戏看进度在（记忆卡）与快照能读（即时存档）；
+6. 再存一次档 → 下一轮同步应判"本地改了"并上传新版本（证明不抖）；
+7. **验"是否实时落盘"**：游戏运行中 `ls -l` 看 `Mcd001.ps2` 的 mtime 是否变化——
+   这一条是 PS2 唯一还没被证伪的风险点。
+
+### 10.1 真机实测记录（2026-12-14，9R / ARMSX2 3.0.3 / 无 BIOS）
+
+没有 BIOS 与游戏，所以只跑了"文件层"的四步；第 5–7 步见 §10.2 的替代结论。
+
+| 步 | 结果 | 证据 |
+|---|---|---|
+| 1 | 通过 | 扫描页 `ARMSX2 v3.0.3 · /storage/emulated/0/ARMSX2 · 2 个条目 · 2 个存档` |
+| 2 | 通过 | 主页 `PS2` 卡：`1 个游戏存档 · 1 个即时存档` |
+| 3 | 通过 | 云端 `games/ps2_memcard-76117269/memcards/`、`games/ps2_savestate-756d0111/sstates/` 各一版 |
+| 4 | 通过 | `rm -rf` 两个目录 → 恢复：记忆卡 md5 `a1fb1b5b…`、快照 md5 `e6b42de4…`，与删除前逐字节一致；文件名仍是 `SLUS-20062 (0F32A1C4).00.p2s` |
+
+第 4 步第一次是**失败**的，抓到的正是 v1.79 那个 `escLeaf` 缺陷：云端版本里的文件名被 `esc()`
+有损转义成 `SLUS-20062__0F32A1C4_.00.p2s-170b3b35`，下载后名字变了 → 聚合校验（带相对路径）
+当场对不上 → `云端版本校验失败（checksum 与内容不符）`。改成可逆转义后重传，云端名字为
+`SLUS-20062~20~280F32A1C4~29.00.p2s`，恢复出来与本地同名字、同 md5。
+
+**旧格式版本不可修复**：`esc()` 丢掉的字符（空格→`_`、括号→`_`）在云端名字里已经不存在，
+无法还原。这类版本（v1.79 之前上传、且槽位内有非安全文件名）只有一条出路——
+**在恢复页「删除这版」，然后在本机重新同步一次**（新版会用 `~HH` 名字重传）。
+`unescLeaf` 对没有 `~` 的名字原样返回，正是为了不把老数据当转义串解坏。
+
+### 10.2 第 5–7 步：用上游源码替代，不做运行验证
+
+ARMSX2 官方明示不含 BIOS/游戏（"用户必须自行提供合法取得的 BIOS 文件与游戏备份"），
+没有自有 PS2 就无从取得 BIOS。所以第 7 步不靠实测，改看 PCSX2 源码（ARMSX2 基于 PCSX2 2.7）：
+
+`pcsx2/SIO/Memcard/MemoryCardFile.cpp`：
+
+- `FileMemoryCard::Save()`：`Seek` + `fwrite` **立即写**，但**没有 `fflush` / `fsync`**；
+- `FileMemoryCard::EraseBlock()`：同样立即 `fwrite`，同样不 flush；
+- 卡片校验和（`0x210`）**只在 `Close()` 里回写**，随后 `fclose` 隐式刷盘。
+
+三条推论，比"实时落盘"这句含糊话有用得多：
+
+1. **不会读到撕裂的卡**：字节都经 `std::FILE*` 缓冲，我们另进程读到的是已 `write()` 的部分，
+   看不到模拟器还在自家缓冲区里的半块——最坏是"内容滞后"，不是"半个块"。
+2. **mtime 也不会实时变**：528 字节的块写在 stdio 默认缓冲里，通常要攒到 4 KB 或 `Close()` 才落盘。
+   所以第 7 步的假设**不成立**，引导里必须写"先退出游戏再同步"，不能指望边玩边同步。
+3. **运行中同步会截到 stale checksum**：`0x210` 是关游戏时才写的，运行中拷走的卡可能
+   "数据新、校验和旧"。这种卡能不能被 PS2 接受**未验**（PCSX2 读卡不校验，BIOS/游戏是否校验没测），
+   所以照样按"退出游戏再同步"处理，不去赌。
+
+## 11. 已知缺口（写死，别再反复提）
+
+| 缺口 | 影响 | 处理 |
+|---|---|---|
+| **NetherSX2 / AetherSX2 不支持** | 它们的存档固定写 `Android/data/xyz.aethersx2.android/files/`，官方明确不能改（issue #27 “Not with how it's currently designed”），只能手动 Transfer Data | 不认、不猜、不绕过。用户问就说"换 ARMSX2" |
+| **槽位是整机级** | 回滚会换掉所有游戏的记忆卡与快照 | 设计即如此，界面文案已写明；按游戏切会与共享卡片不一致，更糟 |
+| **游戏里没退出就同步** | 卡内容滞后 + 校验和 `0x210` 未回写（见 §10.2），不是"半张卡" | 引导写死"先退出游戏"；不做进程检测（不可靠） |
+| **v1.79 之前的 PS2 云端版本恢复不了** | 名字被有损转义，聚合校验必失败 | 恢复页「删除这版」+ 本机重新同步（§10.1） |
+| **BIOS 不进同步** | 换机要自己拷 BIOS | 刻意如此（版权物） |
+| **数据根在 `Android/data` 时读不到** | 用「内部」选项的用户扫不到 | 与 melonDS / 3DS 同一条策略 |
+| **快照版本段只到 ARMSX2 版本** | 同一版本不同渲染后端（Vulkan/OpenGL）的快照兼容性未验 | 先按版本打标签；出问题再说 |
+
+## 12. 拍板结果（2026-12-14）
+
+1. **槽位粒度**：两个整目录（`memcards` / `sstates`）。
+2. **即时存档打不打版本段**：打（`ps2-<ARMSX2 版本>`）。实现细节：版本名读不到（`null`）时**不打标签**
+   ——与 PPSSPP / DraStic 同一条既有口径，猜一个版本比没有标签更危险；版本名是空串时写 `ps2-unknown`，
+   明说"这台机器不知道版本"。
+3. **界面文案**：§7 的三张表照此实现。
+
+4. **运行层不验**（2026-12-14 拍板）：PS2 BIOS 没有任何合法免费来源（ARMSX2 官方也明示不含
+   BIOS 与游戏），所以不进游戏；第 5–7 步改由 PCSX2 源码给结论（§10.2），引导写死
+   「先退出游戏再同步」。以后若拿到自有主机的 BIOS，再补这三步。
+
+实现时的两处补充（都是既有惯例，不是新决定）：
+
+- **空数据根也允许绑定**（§2.1 第 4 行）：向导刚选完目录、一次游戏都没跑时两个子目录都不存在，
+  这时拒绝会让用户连绑定都建不了；"0 个存档"本来就该由 `identify` 说，而不是路径被拒。
+- **只有隐藏文件的目录算空**：一个只剩 `.nomedia` 的 `memcards/` 若算一个槽位，上传侧会以
+  "没有可上传的文件"失败，在同步时变成一条错误。

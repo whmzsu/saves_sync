@@ -705,6 +705,9 @@ class CloudPullService(
         if (ref.gameId.startsWith("${GameIds.PLATFORM_CUSTOM}:")) {
             return ref.gameId.substringAfter(':').ifBlank { "自定义目录" }
         }
+        // 固定槽位名的适配器（PS2 的 `memcards` / `sstates`）：同上，末段对用户没有信息量。
+        // 名字由 `EmulatorNames.slotLabel` 给（唯一判据源），引擎不自己拼
+        EmulatorNames.slotLabel(ref.gameId)?.let { return it }
         val tail = ref.slotPath.substringAfterLast('/').ifEmpty { ref.gameId.substringAfterLast('/') }
         val stem = tail.substringBeforeLast('.')
         val name = stem.ifEmpty { tail }

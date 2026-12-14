@@ -43,6 +43,40 @@ class DavProtocolTest {
     }
 
     @Test
+    fun `目录内文件名可逆转义`() {
+        // PS2 的即时存档就是这个形状：空格 + 圆括号。按 esc() 有损转义后，
+        // 恢复出来的文件名会变（模拟器找不到档），聚合校验还会当场对不上
+        val name = "SLUS-20062 (0F32A1C4).00.p2s"
+        val escaped = DavProtocol.escLeaf(name)
+        assertEquals(name, DavProtocol.unescLeaf(escaped))
+        assertTrue(
+            escaped.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '_' || it == '-' || it == '~' },
+            "转义结果只能是 URL 安全字符：$escaped",
+        )
+
+        // 中文（多字节）与转义符本身
+        for (n in listOf("存档~1.sav", "a~b", "100%~mixed.txt", "no_need.sav")) {
+            assertEquals(n, DavProtocol.unescLeaf(DavProtocol.escLeaf(n)), n)
+        }
+    }
+
+    @Test
+    fun `目录内路径逐段转义且保留层级`() {
+        val p = "Mcd001/SCES-12345 (E).mcd"
+        val e = DavProtocol.escLeafPath(p)
+        assertEquals(2, e.split('/').size, "层级不能被转义吃掉：$e")
+        assertEquals(p, DavProtocol.unescLeafPath(e))
+    }
+
+    @Test
+    fun `老数据的文件名原样返回 不被当成转义`() {
+        // v1.79 之前按 esc() 存下的名字里没有 `~`，还原时必须原样返回，
+        // 否则会把一批本来还能读到内容的老版本也读错
+        val legacy = "SLUS-20062__0F32A1C4_.00.p2s-170b3b35"
+        assertEquals(legacy, DavProtocol.unescLeaf(legacy))
+    }
+
+    @Test
     fun `同一输入稳定`() {
         val id = "psp:ULJM05440"
         assertEquals(DavProtocol.esc(id), DavProtocol.esc(id))

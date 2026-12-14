@@ -12,8 +12,9 @@ import dev.savesync.mobile.util.sha256Hex
  * - RetroArch：`retroarch:<core>/<ROM名去扩展名>`，如 `retroarch:snes9x/Super Mario World`
  * - NDS：`nds:<存档文件名去扩展名>`，如 `nds:Pokemon White`
  * - 3DS：`3ds:<16 位标题 ID>`，如 `3ds:00040000001a0000`
+ * - PS2：`ps2:<槽位>`，只有 `ps2:memcard` / `ps2:savestate` 两个值（整卡与整快照目录）
  *
- * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `custom` 六个值，**core 不进 platform**。
+ * `platform` 只有 `psp` / `retroarch` / `nds` / `melonds` / `3ds` / `ps2` / `custom` 七个值，**core 不进 platform**。
  */
 data class GameIdentity(
     val platform: String,
@@ -57,6 +58,16 @@ object GameIds {
      */
     const val PLATFORM_3DS = "3ds"
 
+    /**
+     * PS2（ARMSX2）：身份是**槽位**不是游戏，见 [GameIds.ps2]。
+     *
+     * 只认 ARMSX2 一家。NetherSX2 / AetherSX2 的存档固定在 `Android/data/xyz.aethersx2.android/`
+     * 且官方明确不能改（issue #27 “Not with how it's currently designed”），
+     * 我们读不到那个位置，所以不给它们留前缀——留了就会让恢复页把槽位交给一个
+     * 永远写不进正确位置的适配器。
+     */
+    const val PLATFORM_PS2 = "ps2"
+
     /** 扁平布局（`sort_savefiles_enable = false`）下没有 core 段，用这个占位保持键结构一致。 */
     const val FLAT_CORE = "_flat"
 
@@ -87,6 +98,18 @@ object GameIds {
      * 大小写不同的两个键在云端就是两个游戏。
      */
     fun threeDs(titleId: String): String = "$PLATFORM_3DS:${titleId.lowercase()}"
+
+    /**
+     * PS2（ARMSX2）的 `gameId`：`ps2:<槽位名>`，只有 `memcard` / `savestate` 两个值。
+     *
+     * 与其余平台最大的不同：**键不是"游戏"，是"槽位"**。PS2 的记忆卡是整卡共享
+     * （`Mcd001.ps2` 里装着所有游戏的进度），即时存档平铺在 `sstates/` 里靠文件名区分，
+     * 两者都没有"一个游戏一个目录"的形态。硬按游戏切会让恢复时"快照与卡片不一致"
+     * ——恢复 A 游戏的快照，卡片里 B 游戏的存档跟着被换掉。
+     *
+     * 所以这里如实承认粒度：两个身份各代表一整类存档，跨设备也只认这两条。
+     */
+    fun ps2(slot: String): String = "$PLATFORM_PS2:$slot"
 
     /**
      * 自定义目录的 `gameId`：`custom:<名称>`。

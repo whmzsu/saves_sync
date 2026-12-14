@@ -76,6 +76,68 @@ object DavProtocol {
     fun escPath(relative: String): String =
         relative.split('/').filter { it.isNotEmpty() }.joinToString("/") { esc(it) }
 
+    /**
+     * **目录版本内部文件名**的可逆转义（v1.79）。
+     *
+     * 为什么不能复用 [esc]：那个是**有损**的（不安全字符全变 `_` 再补一个 sha 短码），
+     * 对槽位目录名无所谓——恢复目标是从本地库里的 `slotPath` 拼出来的，云端叫什么都行。
+     * 但**版本目录里面**的文件名会被原样写回本地：一旦有损，
+     *
+     * - 恢复出来的文件名就变了（`SLUS-20062 (0F32A1C4).00.p2s` → `SLUS-20062__0F32A1C4_.00.p2s-170b3b35`），
+     *   模拟器按原文件名找不到档，用户看到的是"恢复成功、进游戏还是旧档"；
+     * - 引擎写回前的聚合校验还会当场报"checksum 与内容不符"——因为聚合值里带相对路径。
+     *   （PS2 的 `sstates/` 正是这种名字，2026-12-14 真机实测撞上。）
+     *
+     * 方案：只保留 `[A-Za-z0-9._-]`，其余按 UTF-8 字节写成 `~HH`（`~` 本身写 `~7E`）。
+     * 全是 URL 路径里的 unreserved/安全字符，不需要服务端配合解码，也能原样还原。
+     * 代价是云端文件名比本地长一点（每个空格变 3 个字符），不影响任何判据。
+     */
+    fun escLeaf(name: String): String {
+        val sb = StringBuilder(name.length + 8)
+        for (b in name.encodeToByteArray()) {
+            val c = b.toInt() and 0xFF
+            val ch = c.toChar()
+            if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '-') {
+                sb.append(ch)
+            } else {
+                sb.append('~').append(HEX[c shr 4]).append(HEX[c and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
+
+    /** [escLeaf] 的逆运算；不是 `~HH` 形态的原样保留（兼容历史上按 [esc] 存下的名字）。 */
+    fun unescLeaf(name: String): String {
+        if (name.indexOf('~') < 0) return name
+        val out = ArrayList<Byte>(name.length)
+        var i = 0
+        while (i < name.length) {
+            val c = name[i]
+            if (c == '~' && i + 2 < name.length) {
+                val hi = hexVal(name[i + 1])
+                val lo = hexVal(name[i + 2])
+                if (hi >= 0 && lo >= 0) {
+                    out.add(((hi shl 4) or lo).toByte())
+                    i += 3
+                    continue
+                }
+            }
+            out.add(c.code.toByte())
+            i++
+        }
+        return out.toByteArray().decodeToString()
+    }
+
+    /** 相对路径逐段转义（保留层级），与 [escLeaf] 配对使用。 */
+    fun escLeafPath(relative: String): String =
+        relative.split('/').filter { it.isNotEmpty() }.joinToString("/") { escLeaf(it) }
+
+    /** 相对路径逐段还原。 */
+    fun unescLeafPath(relative: String): String =
+        relative.split('/').filter { it.isNotEmpty() }.joinToString("/") { unescLeaf(it) }
+
+    private const val HEX = "0123456789abcdef"
+
     fun percentDecode(s: String): String {
         if (s.indexOf('%') < 0) return s
         val out = ArrayList<Byte>(s.length)

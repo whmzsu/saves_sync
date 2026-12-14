@@ -1,6 +1,8 @@
 package dev.savesync.mobile.sync
 
+import dev.savesync.mobile.domain.GameIds
 import dev.savesync.mobile.domain.RootBinding
+import dev.savesync.mobile.emulator.Ps2Adapter
 import dev.savesync.mobile.emulator.RetroArchAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 
@@ -26,9 +28,28 @@ object EmulatorNames {
         emulatorId == "melonds" -> "melonDS"
         // v1.78：3DS 是平台名（三家 fork 共用一份存档格式），卡片标题就写平台
         emulatorId == "3ds" -> "3DS"
+        // v1.79：只认 ARMSX2；NetherSX2/AetherSX2 读不到存档，不做
+        emulatorId == "ps2" -> "PS2"
 
         // 未知适配器（注册表扩展 / 老数据）：至少首字母大写，别把内部 id 原样抛给用户
         else -> emulatorId.replaceFirstChar { it.uppercase() }
+    }
+
+    /**
+     * 云端**槽位**的名字（v1.79）：固定槽位的适配器才有这一条。
+     *
+     * 恢复页的条目名默认取"槽位路径末段"（`SAVEDATA/ULJM05440` 取末段、`.p2s` 去扩展名），
+     * 对"一个游戏一个文件名"的模拟器成立。但 PS2 的槽位名是**固定的目录名**
+     * （`memcards` / `sstates`），照末段显示就是一排 `memcards` / `sstates`——与自定义目录
+     * 当年那排 `root` 是同一个毛病（见 `CloudPullService.displayNameOfSlot` 的 custom 分支）。
+     *
+     * 名字只在这里写一次，取自适配器常量；引擎只负责问一句，不自己拼。
+     * 返回 null = 这个槽位按路径末段取名（现有全部适配器）。
+     */
+    fun slotLabel(gameId: String): String? = when (gameId) {
+        GameIds.ps2(Ps2Adapter.SLOT_MEMCARD) -> Ps2Adapter.LABEL_MEMCARD
+        GameIds.ps2(Ps2Adapter.SLOT_SAVESTATE) -> Ps2Adapter.LABEL_SAVESTATE
+        else -> null
     }
 
     fun of(binding: RootBinding): String = when {

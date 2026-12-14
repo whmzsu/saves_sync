@@ -101,13 +101,15 @@ class RootValidator(
             when (policy.peerCanWrite(path, emulatorId)) {
                 PeerVerdict.DENIED -> return RootValidation.readOnly(
                     Step.PEER_WRITABLE,
-                    "本应用能写，但 $emulatorId 在此目录写档会被系统拒绝（不在可写白名单内）",
+                    // 名字走 `EmulatorNames`：这是唯一判据源，别把内部 id（`ps2`、`3ds`）
+                    // 原样抛给用户——卡片上写的是 "PS2"，提示里写 "ps2" 就是两个名字
+                    "本应用能写，但 ${EmulatorNames.of(emulatorId)} 在此目录写档会被系统拒绝（不在可写白名单内）",
                     path,
                 )
                 PeerVerdict.UNKNOWN -> return RootValidation(
                     capability = RootCapability.READ_WRITE,
                     canonicalPath = path,
-                    warning = "无法确认 $emulatorId 能否写入该目录，请先让它自己在此存一次档",
+                    warning = "无法确认 ${EmulatorNames.of(emulatorId)} 能否写入该目录，请先让它自己在此存一次档",
                 )
                 PeerVerdict.ALLOWED -> Unit
             }
