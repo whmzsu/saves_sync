@@ -175,15 +175,24 @@ data class PullPlan(
 ) {
 
     /**
-     * 默认只勾"本地没有"且"默认那一版同架构同系统"的：换机的标准场景，零风险。
+     * 进页默认勾选：**空集**（v0.54 / 0.3.32）。
      *
-     * v1.61 起加平台判据：[PullItem.defaultSelectable]。异平台档仍可手动勾，只是不默认——
-     * 否则换机时云端只有别的架构传的档，会被悄悄写进本机目录（真机踩过）。
-     *
-     * 选择集里存版本键（`versionKey`）而不是槽位键——同一槽位可能有多台设备的并列版本，
-     * 只说"选这个槽位"无法确定拉哪一版。版本键全局唯一，能精确定位。
+     * 从前这里默认勾"本地没有"的全部项。rule 本身没写错，但换了场景：手机上装了几家模拟器、
+     * 云盘又有别的设备的历史时，"本地没有"不再等于"用户想要"——razr 真机上 82 条里
+     * 默认勾了 21 条、跨 5 家模拟器，一键「恢复 21 个」会往没打算用的模拟器目录写文件。
+     * 现在恢复写盘必须由人主动勾；想一次取回"本机没有的"用页级「全选本机没有的（S）」，
+     * 它选的就是 [suggestedSelection]（判据与原来完全一致，只是不再替用户预勾）。
      */
-    val defaultSelection: Set<String> =
+    val defaultSelection: Set<String> = emptySet()
+
+    /**
+     * 「本机没有的」集合（v0.54 / 0.3.32）：只给恢复页的一键按钮「全选本机没有的（S）」用。
+     *
+     * 判据没动：可勾（[PullItem.selectable]）+ 本地 MISSING + 默认那一版同架构同系统
+     * （[PullItem.defaultSelectable]，异平台档靠它挡住）。换机标准场景仍是"点一下全取回"，
+     * 只是那一下从自动变成用户按的。
+     */
+    val suggestedSelection: Set<String> =
         items.filter { it.defaultSelectable }
             .mapNotNull { it.defaultVersionKey }
             .toSet()

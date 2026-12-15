@@ -164,7 +164,7 @@ class CloudPullServiceTest {
     }
 
     @Test
-    fun `plan 列出云端槽位 本地缺失默认勾选`() = runTest {
+    fun `plan 列出云端槽位 本地缺失不预勾 但进一键全选集`() = runTest {
         val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
         seedFile(k)
 
@@ -174,7 +174,9 @@ class CloudPullServiceTest {
         assertEquals("ppsspp", item.emulatorId)
         assertEquals(LocalPresence.MISSING, item.local)
         assertTrue(item.selectable)
-        assertEquals(setOf(item.defaultVersionKey!!), plan.defaultSelection)
+        // v0.54 / 0.3.32：进页一项都不预勾；"本机没有的"收进 suggestedSelection 供页级一键全选
+        assertTrue(plan.defaultSelection.isEmpty(), "进页不替用户预勾任何项")
+        assertEquals(setOf(item.defaultVersionKey!!), plan.suggestedSelection)
         assertEquals(1, plan.missingCount)
     }
 
@@ -203,6 +205,7 @@ class CloudPullServiceTest {
         assertEquals(LocalPresence.DIFFERENT, plan.items.single().local)
         assertTrue(plan.items.single().selectable, "允许人工覆盖")
         assertTrue(plan.defaultSelection.isEmpty(), "覆盖必须是人主动勾的")
+        assertTrue(plan.suggestedSelection.isEmpty(), "DIFFERENT 不进一键全选集")
         assertEquals(1, plan.differentCount)
     }
 
@@ -262,6 +265,7 @@ class CloudPullServiceTest {
         assertEquals("本机没有这个游戏的 ROM", item.problem)
         assertFalse(item.selectable, "problem 非空时不可勾")
         assertTrue(plan.defaultSelection.isEmpty(), "更不能默认勾上")
+        assertTrue(plan.suggestedSelection.isEmpty(), "被拦的项不进一键全选集")
         assertEquals(1, plan.blockedCount)
     }
 
@@ -494,7 +498,7 @@ class CloudPullServiceTest {
         seedFile(k, text = "CLOUD-SAVE")
         val plan = k.service.plan().getOrThrow()
 
-        val outcome = k.service.pull(plan, plan.defaultSelection)
+        val outcome = k.service.pull(plan, plan.suggestedSelection)
 
         assertEquals(0, outcome.failed, outcome.errors.joinToString())
         assertEquals(1, outcome.downloaded)
@@ -510,12 +514,13 @@ class CloudPullServiceTest {
     fun `pull 之后重新 plan 变成已一致`() = runTest {
         val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
         seedFile(k, text = "CLOUD-SAVE")
-        k.service.pull(k.service.plan().getOrThrow(), k.service.plan().getOrThrow().defaultSelection)
+        k.service.pull(k.service.plan().getOrThrow(), k.service.plan().getOrThrow().suggestedSelection)
 
         val again = k.service.plan().getOrThrow().items.single()
 
         assertEquals(LocalPresence.SAME, again.local)
         assertTrue(k.service.plan().getOrThrow().defaultSelection.isEmpty())
+        assertTrue(k.service.plan().getOrThrow().suggestedSelection.isEmpty(), "已一致的不再进一键全选集")
     }
 
     @Test
@@ -537,7 +542,7 @@ class CloudPullServiceTest {
 
         val plan = k.service.plan().getOrThrow()
         assertEquals(LocalPresence.MISSING, plan.items.single().local)
-        val outcome = k.service.pull(plan, plan.defaultSelection)
+        val outcome = k.service.pull(plan, plan.suggestedSelection)
 
         assertEquals(0, outcome.failed, outcome.errors.joinToString())
         assertEquals("D", k.fs.readBytes("$rootPath/SAVEDATA/ULJM05440/DATA.BIN")?.decodeToString())
@@ -554,7 +559,7 @@ class CloudPullServiceTest {
         k.backend.remote[key] = mutableListOf(stored.copy(checksumFull = "deadbeef" + stored.checksumFull.drop(8)))
 
         val plan = k.service.plan().getOrThrow()
-        val outcome = k.service.pull(plan, plan.defaultSelection)
+        val outcome = k.service.pull(plan, plan.suggestedSelection)
 
         assertEquals(1, outcome.failed)
         assertFalse(outcome.clean)
@@ -581,7 +586,7 @@ class CloudPullServiceTest {
         )
 
         val plan = k.service.plan().getOrThrow()
-        val outcome = k.service.pull(plan, plan.defaultSelection)
+        val outcome = k.service.pull(plan, plan.suggestedSelection)
 
         assertEquals(1, outcome.failed, "目录版本没有逐字节校验，聚合不符必须在写回前拦下")
         assertTrue(outcome.errors.single().contains("checksum"), outcome.errors.single())
@@ -598,7 +603,7 @@ class CloudPullServiceTest {
         seedFile(k)
         val plan = k.service.plan().getOrThrow()
 
-        val outcome = k.service.pull(plan, plan.defaultSelection)
+        val outcome = k.service.pull(plan, plan.suggestedSelection)
 
         assertTrue(outcome.manifestPublished)
         val (device, slots) = assertNotNull(k.enumerator.published)
@@ -667,7 +672,7 @@ class CloudPullServiceTest {
     // ── 同一槽位多版本（两台机器不同进度） ─────────────────────────────────────
 
     @Test
-    fun `plan 保留全部版本 默认只勾最新一版`() = runTest {
+    fun `plan 保留全部版本 一键全选取最新一版`() = runTest {
         val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
         seedFile(k, text = "OLD", uploadedAt = 1_000L, device = "devA")
         seedFile(k, text = "NEW", uploadedAt = 2_000L, device = "devB")
@@ -678,7 +683,8 @@ class CloudPullServiceTest {
         assertEquals(2_000L, item.remote!!.modifiedAt, "remote 始终是最新一版")
         assertEquals("devB", item.remote!!.deviceId)
         assertEquals(item.remote!!.versionKey, item.defaultVersionKey, "默认选的就是最新版")
-        assertEquals(setOf(item.defaultVersionKey!!), k.service.plan().getOrThrow().defaultSelection)
+        assertTrue(k.service.plan().getOrThrow().defaultSelection.isEmpty())
+        assertEquals(setOf(item.defaultVersionKey!!), k.service.plan().getOrThrow().suggestedSelection)
     }
 
     @Test
@@ -845,7 +851,7 @@ class CloudPullServiceTest {
         )
         val plan = k.service.plan().getOrThrow()
 
-        val outcome = k.service.pull(plan, plan.defaultSelection)
+        val outcome = k.service.pull(plan, plan.suggestedSelection)
 
         assertEquals(1, outcome.failed)
         assertTrue(k.fs.list(tempDir).orEmpty().isEmpty(), "失败路径同样要清掉临时副本")

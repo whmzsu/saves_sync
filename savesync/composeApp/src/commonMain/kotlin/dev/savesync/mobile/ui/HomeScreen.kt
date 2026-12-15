@@ -451,7 +451,7 @@ private fun ChecklistCard(
             StepRow(
                 index = 2,
                 title = "扫描已安装模拟器",
-                hint = "自动找出 RetroArch / PPSSPP 及其存档目录，逐个确认",
+                hint = "自动找出手机上已装的模拟器及其存档目录，逐个确认",
                 done = false,
                 onClick = onScan,
             )
@@ -553,9 +553,11 @@ private fun EmulatorRowCard(
                     modifier = Modifier.weight(1f),
                 )
                 val dense = PaddingValues(horizontal = 6.dp)
+                // v0.54：只禁用"打不开"的行；"未同步"（刚确认、还没跑过第一轮）放行，
+                // 否则用户刚在扫描页确认完，回主页连单独同步这一家都点不了
                 TextButton(
                     onClick = onSyncOne,
-                    enabled = !syncing && row.state != RowState.UNKNOWN,
+                    enabled = !syncing && row.state != RowState.BROKEN,
                     contentPadding = dense,
                 ) {
                     Text("同步")
@@ -576,10 +578,11 @@ private fun EmulatorRowCard(
                             append(listOfNotNull(root.label, root.path).joinToString(" · "))
                             append(
                                 when {
-                                    !root.writable -> "（打不开）"
+                                    // v0.54：后缀前留一个空格——紧贴路径时像路径本身的一部分
+                                    !root.writable -> " （打不开）"
                                     // v1.68：新加的根没参与过任何一轮同步。卡片是绿点（模拟器级），
                                     // 只看颜色会以为这行也在传——必须在路径上点名
-                                    !root.everSynced -> "（还没同步过）"
+                                    !root.everSynced -> " （还没同步过）"
                                     else -> ""
                                 }
                             )
@@ -604,7 +607,7 @@ private fun EmulatorRowCard(
             } else {
                 Text(
                     text = row.path + if (row.roots.firstOrNull { !it.everSynced && it.writable } != null) {
-                        "（还没同步过）"
+                        " （还没同步过）"
                     } else {
                         ""
                     },
@@ -661,15 +664,19 @@ private fun StatusDot(state: RowState) {
         RowState.SYNCED -> MaterialTheme.colorScheme.primary
         RowState.PENDING -> MaterialTheme.colorScheme.tertiary
         RowState.ERROR -> MaterialTheme.colorScheme.error
-        RowState.UNKNOWN -> MaterialTheme.colorScheme.outline
+        // 打不开 = 红色故障（与"出错"同色，用文案区分）；未同步只是还没跑过第一轮，灰色
+        RowState.BROKEN -> MaterialTheme.colorScheme.error
+        RowState.NOT_SYNCED -> MaterialTheme.colorScheme.outline
     }
     // v1.64：PENDING 这个数来自 `pendingDelete`——本地存档消失了、云端那份先留着等用户决定，
     // 跟"上传"正好相反。原来写"待上传"，用户就一直在等它自己传上去（真机 K80 上等了半小时）。
+    // v0.54："未确认"改成"未同步"——原来的词和扫描页的"确认目录"撞词，刚确认完回来像没保存
     val label = when (state) {
         RowState.SYNCED -> "已同步"
         RowState.PENDING -> "待确认"
         RowState.ERROR -> "出错"
-        RowState.UNKNOWN -> "未确认"
+        RowState.BROKEN -> "打不开"
+        RowState.NOT_SYNCED -> "未同步"
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).background(color, CircleShape))

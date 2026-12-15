@@ -732,4 +732,100 @@ class ScanControllerTest {
         c.openEditRoot(WholeDirAdapter.EMULATOR_PREFIX + "GBA", "/storage/emulated/0/GBA", "GBA")
         assertFalse(c.state.value.custom.appPickerAvailable)
     }
+
+    // ── v0.54 / 0.3.32：底部汇总行 + 页级全不选 / 全选可用 ──────────────────────
+
+    private fun multiEmulatorScan() = ScanReport(
+        emulators = listOf(
+            EmulatorScan(
+                adapterId = "ppsspp",
+                displayName = "PPSSPP",
+                packageName = "org.ppsspp.ppsspp",
+                versionName = "1.17",
+                roots = listOf(candidate("/storage/emulated/0/PSP", saveCount = 3)),
+            ),
+            EmulatorScan(
+                adapterId = "retroarch",
+                displayName = "RetroArch",
+                packageName = "com.retroarch",
+                versionName = "1.20",
+                roots = listOf(
+                    candidate("/storage/emulated/0/RetroArch/saves", saveCount = 2, rootKey = "saves")
+                        .let { it.copy(binding = it.binding.copy(emulatorId = "retroarch")) },
+                    candidate("/storage/emulated/0/RetroArch/states", saveCount = 1, rootKey = "states")
+                        .let { it.copy(binding = it.binding.copy(emulatorId = "retroarch")) },
+                ),
+            ),
+        ),
+        scannedAt = 0,
+    )
+
+    @Test
+    fun `底部汇总按模拟器聚合 名字与存档数对得上`() = runBlocking<Unit> {
+        val c = ScanController(scanner = { multiEmulatorScan() }, confirmer = { ConfirmOutcome() })
+        c.start()
+
+        val s = c.state.value
+        assertEquals(3, s.selectedCount)
+        assertEquals(3, s.groupCount, "PPSSPP 1 组 + RetroArch 2 组（saves / states 是不同 rootKey）")
+        assertEquals(
+            listOf(
+                EnabledEmulator("PPSSPP", 1, 3),
+                EnabledEmulator("RetroArch", 2, 3),
+            ),
+            s.enabledEmulators,
+            "按显示名排序；同一家的两个根合并成一个片段、存档数相加",
+        )
+        assertEquals(
+            "将启用 3 个目录：PPSSPP（3 个存档）、RetroArch（2 个目录 · 3 个存档）",
+            EnabledEmulator.line(s.enabledEmulators, s.selectedCount),
+        )
+    }
+
+    @Test
+    fun `页级全不选清空 全选可用按组代表恢复`() = runBlocking<Unit> {
+        val roots = listOf(
+            candidate("/storage/emulated/0/ppsspp/PSP", saveCount = 14),
+            candidate("/storage/emulated/0/PSP", saveCount = 0),
+        )
+        val report = ScanReport(
+            emulators = listOf(
+                EmulatorScan("ppsspp", "PPSSPP", "org.ppsspp.ppsspp", "1.17", roots),
+                EmulatorScan(
+                    "dolphin", "Dolphin", "org.dolphinemu.dolphinemu", "5.0",
+                    listOf(
+                        candidate("/storage/emulated/0/Dolphin/GC", saveCount = 0, rootKey = "gc")
+                            .let { it.copy(binding = it.binding.copy(emulatorId = "dolphin")) },
+                    ),
+                ),
+            ),
+            scannedAt = 0,
+        )
+        val c = ScanController(scanner = { report }, confirmer = { ConfirmOutcome() })
+        c.start()
+        assertEquals(2, c.state.value.groupCount)
+        assertEquals(2, c.state.value.selectedCount)
+
+        c.clearSelection()
+        assertEquals(0, c.state.value.selectedCount)
+        assertTrue(c.state.value.enabledEmulators.isEmpty())
+        assertEquals(2, c.state.value.groupCount, "全不选后仍然能一键全选回来")
+
+        c.selectAllRepresentatives()
+        val s = c.state.value
+        assertEquals(2, s.selectedCount, "每组只选一条代表，不是所有可用根")
+        assertTrue(s.selected.any { it.endsWith("/ppsspp/PSP") }, "代表要有存档的那条，不是空目录")
+        assertEquals(
+            listOf(EnabledEmulator("Dolphin", 1, 0), EnabledEmulator("PPSSPP", 1, 14)),
+            s.enabledEmulators,
+        )
+    }
+
+    @Test
+    fun `汇总片段文案四种形态`() {
+        assertEquals("Vita3K（1 个存档）", EnabledEmulator("Vita3K", 1, 1).fragment())
+        assertEquals("PPSSPP（暂无存档）", EnabledEmulator("PPSSPP", 1, 0).fragment())
+        assertEquals("RetroArch（2 个目录 · 3 个存档）", EnabledEmulator("RetroArch", 2, 3).fragment())
+        assertEquals("RetroArch（2 个目录 · 暂无存档）", EnabledEmulator("RetroArch", 2, 0).fragment())
+    }
 }

@@ -129,7 +129,7 @@ class HomeRepositoryTest {
 
         val row = data.rows.single()
         assertEquals(1, row.saveCount)
-        assertEquals(RowState.UNKNOWN, row.state)
+        assertEquals(RowState.NOT_SYNCED, row.state)
         assertEquals(1, data.confirmedRootCount)
         assertTrue(data.ready)
         assertNotNull(row.latestModifiedAt)
@@ -200,7 +200,7 @@ class HomeRepositoryTest {
         val data = repo(b, states, cloud = cfg(), snapshots = snaps).load()
 
         val custom = data.rows.single { it.emulatorId == "custom:lab" }
-        assertEquals(RowState.UNKNOWN, custom.state, "从没参与过任何一轮同步，不能是绿点")
+        assertEquals(RowState.NOT_SYNCED, custom.state, "从没参与过任何一轮同步，不能是绿点")
         assertFalse(custom.roots.single().everSynced)
         assertEquals(RowState.SYNCED, data.rows.single { it.emulatorId == "ppsspp" }.state, "老的那行不受影响")
     }
@@ -292,7 +292,7 @@ class HomeRepositoryTest {
     }
 
     @Test
-    fun `只读根不算存档且为灰`() = runBlocking<Unit> {
+    fun `只读根不算存档且为打不开`() = runBlocking<Unit> {
         val b = MemoryBindingStore().apply {
             activate(binding("ppsspp", path = "/psp", capability = RootCapability.READ_ONLY))
         }
@@ -300,7 +300,8 @@ class HomeRepositoryTest {
         val data = repo(b, cloud = cfg(), slots = listOf(slot)).load()
         val row = data.rows.single()
         assertEquals(0, row.saveCount, "只读根不跑 identify，否则会显示有存档却同步不了")
-        assertEquals(RowState.UNKNOWN, row.state)
+        // v0.54：没有可写根是 BROKEN（打不开），与"可写但还没同步过"的 NOT_SYNCED 分开
+        assertEquals(RowState.BROKEN, row.state)
     }
 
     @Test
@@ -396,6 +397,6 @@ class HomeRepositoryTest {
         // 两条底线：关掉自动同步 ≠ 从这个模拟器列表里消失；也 ≠ 状态点变成"出错"
         assertEquals(1, data.rows.size)
         assertEquals("ppsspp", data.rows.single().emulatorId)
-        assertEquals(RowState.UNKNOWN, data.rows.single().state, "意愿开关不参与事实状态判定")
+        assertEquals(RowState.NOT_SYNCED, data.rows.single().state, "意愿开关不参与事实状态判定")
     }
 }

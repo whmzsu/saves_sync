@@ -204,7 +204,7 @@ object M3SelfTest {
         check("主页：有 1 行", home1.rows.size == 1, "rows=${home1.rows.size}")
         check("主页：已就绪（云盘 + 目录）", home1.ready)
         check("主页：数出 1 个存档", home1.rows.firstOrNull()?.saveCount == 1)
-        check("主页：未同步为灰", home1.rows.firstOrNull()?.state == RowState.UNKNOWN)
+        check("主页：未同步为灰", home1.rows.firstOrNull()?.state == RowState.NOT_SYNCED)
         check("主页：节奏带未同步", home1.rhythm(clock.nowMillis()).contains("尚未同步"))
 
         // ── ④ 手动同步（T4B）：真实上传 + base 落库 ───────────────────────────

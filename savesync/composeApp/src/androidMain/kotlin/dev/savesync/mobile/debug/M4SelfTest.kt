@@ -242,11 +242,13 @@ object M4SelfTest {
         val item = plan.items.firstOrNull { it.ref.gameId == GAME }
         check("计划：列出 1 个可恢复槽位", plan.items.any { it.ref.gameId == GAME }, "items=${plan.items.size}")
         check("计划：本地判定为缺失", item?.local == LocalPresence.MISSING, "local=${item?.local} problem=${item?.problem}")
-        check("计划：默认勾选它", item != null && item.key in plan.defaultSelection)
+        // v0.54：进页不预勾；"本机没有的"进 suggestedSelection 供页级一键全选
+        check("计划：进页不预勾", plan.defaultSelection.isEmpty(), "default=${plan.defaultSelection.size}")
+        check("计划：进入一键全选集", item != null && item.key in plan.suggestedSelection)
         check("计划：没有阻断原因", item?.problem == null, item?.problem ?: "")
 
         // ── ⑤ pull：真的把整目录写回来 ────────────────────────────────────────
-        val outcome = runCatching { pullService.pull(plan, plan.defaultSelection) }
+        val outcome = runCatching { pullService.pull(plan, plan.suggestedSelection) }
             .getOrElse { PullOutcome(failed = 1, errors = listOf(it.message ?: "pull 抛异常")) }
         check("恢复：下载 1 个", outcome.downloaded == 1, "downloaded=${outcome.downloaded} errors=${outcome.errors}")
         check("恢复：没有失败", outcome.failed == 0, outcome.errors.joinToString())
@@ -277,7 +279,7 @@ object M4SelfTest {
         val plan2 = pullService.plan().getOrElse { PullPlan(emptyList(), 0L) }
         val item2 = plan2.items.firstOrNull { it.ref.gameId == GAME }
         check("复扫：判定为已一致", item2?.local == LocalPresence.SAME, "local=${item2?.local}")
-        check("复扫：默认不勾", item2 == null || item2.key !in plan2.defaultSelection)
+        check("复扫：不预勾也不进建议集", plan2.defaultSelection.isEmpty() && plan2.suggestedSelection.isEmpty())
 
         // ── ⑦ 本地改过：默认也不勾（覆盖必须人主动选）──────────────────────────
         dataBin.writeBytes("m4-local-edit".encodeToByteArray())
@@ -286,7 +288,7 @@ object M4SelfTest {
         val plan3 = pullService.plan().getOrElse { PullPlan(emptyList(), 0L) }
         val item3 = plan3.items.firstOrNull { it.ref.gameId == GAME }
         check("有差异：判定为不同", item3?.local == LocalPresence.DIFFERENT, "local=${item3?.local}")
-        check("有差异：允许覆盖但不默认勾选", item3?.selectable == true && item3.key !in plan3.defaultSelection)
+        check("有差异：允许覆盖但不预勾也不进建议集", item3?.selectable == true && plan3.defaultSelection.isEmpty() && item3.key !in plan3.suggestedSelection)
 
         // 收尾：清远端测试版本 + 清本机测试行（顺序要紧：先删版本，清单才会是空的）
         runCatching {

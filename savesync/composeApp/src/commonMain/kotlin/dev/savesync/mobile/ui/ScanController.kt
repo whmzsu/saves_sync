@@ -151,6 +151,58 @@ data class ScanUiState(
     /** 能勾选的根数：探针通过**且**路径不与已确认的目录重叠。 */
     val selectableCount: Int get() = report?.emulators?.sumOf { it.usableRoots.size } ?: 0
     val selectedCount: Int get() = selected.size
+
+    /**
+     * 「每组一条代表」的数量（v0.54 / 0.3.32）：按 `(模拟器, rootKey)` 分组后的组数。
+     *
+     * 页级「全选可用（G 个）」点完后的选中数就是它，也是「全勾」的判定上界
+     * （同组候选互斥，任意时刻每组至多选中一条，见 [ScanController.toggle]）。
+     */
+    val groupCount: Int
+        get() = report?.emulators?.flatMap { it.usableRoots }
+            ?.map { "${it.binding.emulatorId}|${it.binding.rootKey}" }
+            ?.distinct()
+            ?.size ?: 0
+
+    /**
+     * 已选目录按模拟器聚合（v0.54 / 0.3.32）：底部汇总行「将启用 N 个目录：Vita3K（1 个存档）…」用。
+     *
+     * 为什么必须做出来：扫描页默认全选，页面原来只在按钮上报总数——用户看不见自己
+     * 到底要启用哪几家（razr 上就是这样把 PPSSPP / RetroArch 连带绑上的）。
+     * 排序按显示名，界面直接拼接，不再自己算口径。
+     */
+    val enabledEmulators: List<EnabledEmulator>
+        get() {
+            val report = report ?: return emptyList()
+            val picked = report.emulators.flatMap { e ->
+                e.usableRoots.filter { ScanController.keyOf(it.binding) in selected }
+                    .map { e.displayName to it.evidence.saveCount }
+            }
+            return picked.groupBy({ it.first }, { it.second })
+                .map { (name, saves) -> EnabledEmulator(name, saves.size, saves.sum()) }
+                .sortedBy { it.name }
+        }
+}
+
+/**
+ * 扫描页汇总行的一段：一家模拟器已选几个目录、一共多少个存档（v0.54 / 0.3.32）。
+ *
+ * 文案规则见 `docs/设计-UI旅程优化.md` §1.2：单个目录只报存档数；0 个存档明说「暂无存档」
+ * （它仍是以后恢复的落点，所以不劝退，只让它可见）。
+ */
+data class EnabledEmulator(val name: String, val dirCount: Int, val saveCount: Int) {
+    fun fragment(): String = when {
+        dirCount <= 1 && saveCount > 0 -> "$name（$saveCount 个存档）"
+        dirCount <= 1 -> "$name（暂无存档）"
+        saveCount > 0 -> "$name（$dirCount 个目录 · $saveCount 个存档）"
+        else -> "$name（$dirCount 个目录 · 暂无存档）"
+    }
+
+    companion object {
+        /** 汇总行整句：`将启用 N 个目录：A（…）、B（…）`。 */
+        fun line(groups: List<EnabledEmulator>, selectedDirCount: Int): String =
+            "将启用 $selectedDirCount 个目录：" + groups.joinToString("、") { it.fragment() }
+    }
 }
 
 class ScanController(
@@ -285,6 +337,30 @@ class ScanController(
             current.selected - roots.map { keyOf(it.binding) }.toSet()
         }
         _state.value = current.copy(selected = next, message = null)
+    }
+
+    /**
+     * 页级「全不选」（v0.54 / 0.3.32）：一个都不启用。
+     *
+     * 原来只有每张卡片自己的「全不选」，且只在该模拟器有多个候选时才出现——
+     * 多模拟器手机上想"一个先不绑"要逐卡点，这次给它一个页级出口。
+     */
+    fun clearSelection() {
+        val current = _state.value
+        if (current.selected.isEmpty()) return
+        _state.value = current.copy(selected = emptySet(), message = null)
+    }
+
+    /**
+     * 页级「全选可用」（v0.54 / 0.3.32）：选中每组代表（与默认勾选同一批，不是字面上所有根）。
+     *
+     * 共用 [defaultSelection]：同组仍只留一条代表——否则点一次全选就把同一逻辑位置的两条
+     * 都勾上，落库后一条把另一条标 SUPERSEDED，界面却以为都在同步（v1.60 踩过）。
+     */
+    fun selectAllRepresentatives() {
+        val current = _state.value
+        val report = current.report ?: return
+        _state.value = current.copy(selected = defaultSelection(report), message = null)
     }
 
     /** 返回是否保存成功；失败原因写进 [ScanUiState.message]，UI 直接显示。 */

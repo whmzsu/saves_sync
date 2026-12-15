@@ -42,7 +42,7 @@ class RestoreControllerTest {
     private fun plan(vararg items: PullItem) = PullPlan(items.toList(), scannedAt = 1_000L)
 
     @Test
-    fun `加载后默认只选本地缺失的`() = runTest {
+    fun `加载后一项都不预勾 一键全选只选本地缺失的`() = runTest {
         val p = plan(
             item("psp:A", local = LocalPresence.MISSING),
             item("psp:B", local = LocalPresence.DIFFERENT),
@@ -52,9 +52,64 @@ class RestoreControllerTest {
 
         c.start()
 
+        // v0.54 / 0.3.32：进页不替用户预勾任何项（razr 真机曾默认勾 21 条、跨 5 家）
+        assertTrue(c.state.value.selected.isEmpty(), "进页必须一项不勾")
+        assertFalse(c.state.value.canRestore)
+        assertEquals(1, c.state.value.suggestedCount, "本机没有的只有 psp:A 一条")
+
+        c.selectSuggested()
         assertEquals(setOf(item("psp:A").defaultVersionKey!!), c.state.value.selected)
         assertEquals(1, c.state.value.selectedCount)
         assertTrue(c.state.value.canRestore)
+    }
+
+    @Test
+    fun `页级全不选清空已选`() = runTest {
+        val p = plan(item("psp:A", local = LocalPresence.DIFFERENT))
+        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        c.start()
+        c.toggle(item("psp:A").key)
+        assertEquals(1, c.state.value.selectedCount)
+
+        c.clearSelection()
+
+        assertEquals(0, c.state.value.selectedCount)
+        assertFalse(c.state.value.canRestore)
+        assertEquals(1, c.state.value.plan!!.items.size, "全不选只清选择，不动列表")
+    }
+
+    @Test
+    fun `只有一条可选项的组也能整组勾选与取消`() = runTest {
+        val p = plan(
+            item("psp:A", emulator = "Vita3K", local = LocalPresence.MISSING),
+            item("psp:B", emulator = "Vita3K", local = LocalPresence.SAME),
+        )
+        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        c.toggleGroup("Vita3K", SaveKind.BATTERY, true)
+        assertEquals(setOf(item("psp:A").defaultVersionKey!!), c.state.value.selected)
+
+        c.toggleGroup("Vita3K", SaveKind.BATTERY, false)
+        assertTrue(c.state.value.selected.isEmpty())
+    }
+
+    @Test
+    fun `恢复刷新后不回勾本机没有的剩余项`() = runTest {
+        // v0.54：恢复完重扫时，剩下仍"本机没有"的项不能被悄悄勾回去——否则用户误点会再写一批
+        val p = plan(item("psp:A"), item("psp:B", local = LocalPresence.MISSING))
+        var calls = 0
+        val c = RestoreController(
+            { calls++; Result.success(if (calls == 1) p else plan(item("psp:B", local = LocalPresence.MISSING))) },
+            { _, _ -> PullOutcome(downloaded = 1) },
+        )
+        c.start()
+        c.toggle(item("psp:A").key)
+
+        c.restore()
+
+        assertEquals(0, c.state.value.selectedCount, "刷新后选择集必须为空")
+        assertEquals(1, c.state.value.suggestedCount, "B 仍在可一键全选的范围里，但不能自动勾")
     }
 
     @Test
@@ -110,6 +165,7 @@ class RestoreControllerTest {
         )
         val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
         c.start()
+        c.toggle(item("psp:A").key)
 
         c.toggle(item("psp:B").key)
 
@@ -197,6 +253,7 @@ class RestoreControllerTest {
             { _, sel -> received = sel; PullOutcome(downloaded = 1, manifestPublished = true) },
         )
         c.start()
+        c.toggle(item("psp:A").key)
 
         val ok = c.restore()
 
@@ -224,6 +281,7 @@ class RestoreControllerTest {
             { _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
+        c.toggle(item("psp:A").key)
 
         c.restore()
 
@@ -239,6 +297,7 @@ class RestoreControllerTest {
             { _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
+        c.toggle(item("psp:A").key)
 
         c.restore()
 
@@ -256,6 +315,7 @@ class RestoreControllerTest {
         )
         c.start()
         assertEquals(LocalPresence.MISSING, c.state.value.plan!!.items.single().local)
+        c.toggle(missing.key)
 
         c.restore()
 
@@ -276,6 +336,7 @@ class RestoreControllerTest {
             puller = { _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
+        c.toggle(item("psp:A").key)
 
         c.restore()
 
@@ -290,6 +351,7 @@ class RestoreControllerTest {
             { _, _ -> PullOutcome(downloaded = 1, failed = 1, errors = listOf("B：写回失败")) },
         )
         c.start()
+        c.selectSuggested()
 
         val ok = c.restore()
 
@@ -304,6 +366,7 @@ class RestoreControllerTest {
         val p = plan(item("psp:A"))
         val c = RestoreController({ Result.success(p) }, { _, _ -> throw IllegalStateException("网络断了") })
         c.start()
+        c.toggle(item("psp:A").key)
 
         val ok = c.restore()
 
@@ -360,11 +423,13 @@ class RestoreControllerTest {
     )
 
     @Test
-    fun `多版本时默认勾最新 且整行点击能取消`() = runTest {
+    fun `多版本时整行点击选默认最新版 再点取消`() = runTest {
         val multi = multiVersionItem()
         val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
         c.start()
+        assertTrue(c.state.value.selected.isEmpty(), "进页不预勾")
 
+        c.toggle(multi.key)
         assertEquals("v-new-devB", c.chosenVersionOf(multi))
         assertEquals(setOf("v-new-devB"), c.state.value.selected)
 
@@ -377,6 +442,7 @@ class RestoreControllerTest {
         val multi = multiVersionItem()
         val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
         c.start()
+        c.toggle(multi.key)
 
         c.selectVersion(multi.key, "v-old-devA")
 
@@ -390,6 +456,7 @@ class RestoreControllerTest {
         val multi = multiVersionItem()
         val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
         c.start()
+        c.toggle(multi.key)
 
         c.selectVersion(multi.key, "v-from-other-slot")
 
@@ -401,6 +468,7 @@ class RestoreControllerTest {
         val multi = multiVersionItem()
         val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
         c.start()
+        c.toggle(multi.key)
 
         c.selectVersion(multi.key, "v-old-devA")
         c.toggle(multi.key)

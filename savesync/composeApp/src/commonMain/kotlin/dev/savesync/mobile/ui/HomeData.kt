@@ -103,12 +103,16 @@ data class BrokenRootRow(
 )
 
 /**
- * 状态点：绿=已同步 / 黄=待确认删除 / 红=错误 / 灰=未确认（UI §4.2）。
+ * 状态点：绿=已同步 / 黄=待确认删除 / 红=出错、打不开 / 灰=未同步（UI §4.2）。
  *
  * PENDING 的来源只有一个：`sync_state.pendingCount`，写的是 `pendingDelete`——
  * 本地存档消失了、云端那份先留着等用户决定。**不是"有东西等着传"**（v1.64 改文案）。
+ *
+ * v0.54 / 0.3.32：原来的 `UNKNOWN` 一个枚举背了两件事——"没有可写根"和"可写但从没同步过"，
+ * 界面一律写「未确认」，和扫描页的"确认目录"撞词：用户刚确认完，回主页却看到自己没确认。
+ * 现在拆开：[BROKEN] 写「打不开」（行内同步禁用），[NOT_SYNCED] 写「未同步」（行内同步可用）。
  */
-enum class RowState { SYNCED, PENDING, ERROR, UNKNOWN }
+enum class RowState { SYNCED, PENDING, ERROR, NOT_SYNCED, BROKEN }
 
 /**
  * 主页一次性快照。所有字段都来自事实表（`root_binding` / `sync_state`），
@@ -351,11 +355,11 @@ class HomeRepository(
         pendingCount: Int,
         lastSuccessAt: Long?,
     ): RowState = when {
-        noneWritable -> RowState.UNKNOWN
+        noneWritable -> RowState.BROKEN
         lastResult == "FAILED" -> RowState.ERROR
         pendingCount > 0 -> RowState.PENDING
         lastSuccessAt != null -> RowState.SYNCED
-        else -> RowState.UNKNOWN
+        else -> RowState.NOT_SYNCED
     }
 
     private companion object {

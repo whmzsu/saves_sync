@@ -134,7 +134,7 @@ class PullPlatformFilterTest {
         assertEquals("v1", it.defaultVersionKey, "默认那一版仍是它（展开时能选）")
         assertTrue(it.selectable, "异平台档仍允许人工勾选")
         assertEquals(false, it.defaultSelectable, "但默认绝不勾")
-        assertTrue(PullPlan(listOf(it), scannedAt = 0).defaultSelection.isEmpty())
+        assertTrue(PullPlan(listOf(it), scannedAt = 0).suggestedSelection.isEmpty())
     }
 
     @Test
@@ -150,7 +150,7 @@ class PullPlatformFilterTest {
         val it = item(listOf(version("v3", "a64-o34-pp-1.18.0", 300)))
 
         assertTrue(it.defaultSelectable)
-        assertEquals(setOf("v3"), PullPlan(listOf(it), scannedAt = 0).defaultSelection)
+        assertEquals(setOf("v3"), PullPlan(listOf(it), scannedAt = 0).suggestedSelection)
     }
 
     @Test
@@ -160,7 +160,7 @@ class PullPlatformFilterTest {
 
         assertEquals(false, it.tagged)
         assertTrue(it.defaultSelectable)
-        assertEquals(setOf("v3"), PullPlan(listOf(it), scannedAt = 0).defaultSelection)
+        assertEquals(setOf("v3"), PullPlan(listOf(it), scannedAt = 0).suggestedSelection)
     }
 
     @Test

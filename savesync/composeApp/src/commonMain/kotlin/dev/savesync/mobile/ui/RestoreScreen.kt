@@ -142,6 +142,40 @@ fun RestoreScreen(
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 }
+                // 页级选择状态行（v0.54 / 0.3.32）：进页不再替用户预勾，
+                // "本机没有的"收成一个显式按钮；已勾任意项时给一个全不选出口。
+                if (state.plan != null && !state.loading && state.error == null && !state.finished) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            when {
+                                state.selectedCount == 0 && state.suggestedCount > 0 ->
+                                    "未选任何存档 · 本机没有的 ${state.suggestedCount} 个"
+                                state.selectedCount == 0 -> "未选任何存档"
+                                else -> "已选 ${state.selectedCount} 个"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.selectedCount == 0) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        when {
+                            state.selectedCount > 0 -> TextButton(
+                                onClick = { controller.clearSelection() },
+                                enabled = !state.pulling,
+                            ) { Text("全不选") }
+                            state.suggestedCount > 0 -> TextButton(
+                                onClick = { controller.selectSuggested() },
+                                enabled = !state.pulling,
+                            ) { Text("全选本机没有的（${state.suggestedCount} 个）") }
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = { scope.launch { controller.start() } },
@@ -335,7 +369,9 @@ private fun GroupCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (selectable.size > 1) {
+                // v0.54：只有 1 个可选项的组也显示「全选/全不选」——原来 >1 才显示，
+                // 单条组想勾/取消只能逐条点精确命中，组头反而没有动作（razr 验收时就是卡在这）。
+                if (selectable.isNotEmpty()) {
                     TextButton(onClick = { controller.toggleGroup(group.emulatorName, group.saveKind, !allSelected) }) {
                         Text(if (allSelected) "全不选" else "全选")
                     }

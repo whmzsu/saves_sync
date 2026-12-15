@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.sync.EmulatorScan
@@ -91,6 +92,47 @@ fun ScanScreen(
                         },
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
+                }
+                // 页级汇总（v0.54 / 0.3.32）：默认全选下，这是用户唯一能看出"将启用哪几家"的地方。
+                // 没扫过 / 扫描中 / 扫描失败都不摆，免得对没扫过的页面说"没有可用的存档目录"。
+                if (state.scanned && !state.loading && state.error == null) {
+                    val groups = state.enabledEmulators
+                    val headline = when {
+                        state.selectableCount == 0 -> "没有可用的存档目录"
+                        state.selectedCount == 0 -> "未选任何目录"
+                        else -> EnabledEmulator.line(groups, state.selectedCount)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            headline,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.selectedCount == 0) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.groupCount > 0) {
+                            TextButton(
+                                onClick = {
+                                    if (state.selectedCount == 0) controller.selectAllRepresentatives()
+                                    else controller.clearSelection()
+                                },
+                                enabled = !state.saving,
+                            ) {
+                                Text(
+                                    if (state.selectedCount == 0) "全选可用（${state.groupCount} 个）"
+                                    else "全不选",
+                                )
+                            }
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
@@ -282,7 +324,7 @@ private fun EmptyState(onAddCustom: () -> Unit) {
         Text("没有找到支持的模拟器", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         Text(
-            "装一个 RetroArch 或 PPSSPP 再扫描，或者手动指定存档目录。",
+            "装一个受支持的模拟器再扫描，或者手动指定存档目录。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

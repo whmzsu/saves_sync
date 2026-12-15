@@ -3,6 +3,10 @@ package dev.savesync.mobile.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -10,8 +14,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.sync.FirstMeetItem
+
+/**
+ * 弹窗列表的分组视图（v0.54 / 0.3.32）：按模拟器名排序，组内保持服务层排好的顺序。
+ *
+ * 从前只列前 4 条 + "…还有 N 个"：一次同步命中好几家时，用户看不到全局范围却要做一个统一选择。
+ * 现在**列全**（界面里可滚动）并按模拟器分组——抽成纯函数便于单测"不截断、分组不重不漏"。
+ */
+internal fun firstMeetGroupsOf(items: List<FirstMeetItem>): List<Pair<String, List<FirstMeetItem>>> =
+    items.groupBy { it.emulatorName }.entries.sortedBy { it.key }.map { it.key to it.value }
 
 /**
  * 首次相遇（v1.69）：云端有历史、本机也有不同的内容，问一次。
@@ -31,32 +45,39 @@ fun FirstMeetDialog(
     onKeepBoth: () -> Unit,
 ) {
     if (items.isEmpty()) return
-    val shown = items.take(4)
+    val groups = firstMeetGroupsOf(items)
     AlertDialog(
         onDismissRequest = { /* 必须选一个，见上 */ },
         title = { Text("云端已有 ${items.size} 个存档") },
         text = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     "下面这些槽位云端早就有，内容和本机的不一样——可能是另一台设备上的进度。" +
                         "同一份存档有两份进度，代码不替你选。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(8.dp))
-                shown.forEach { item ->
+                groups.forEach { (emulatorName, list) ->
                     Text(
-                        "· ${item.title}",
+                        "$emulatorName（${list.size} 个）",
                         style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
                     )
+                    list.forEach { item ->
+                        // 组头已经写了模拟器名，这里只列槽位名；"整个目录"的写法由 displayName 带出
+                        Text(
+                            "· ${item.displayName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
-                if (items.size > shown.size) {
-                    Text(
-                        "…还有 ${items.size - shown.size} 个",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     // 备份落在应用私有目录（设置页「备份」里能看到落点、也能直接打开），
                     // 不是存档目录旁的 .bak 文件——文案写错会让人去文件管理器里白找

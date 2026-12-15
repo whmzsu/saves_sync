@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * 换机恢复页的状态与逻辑（UI §4.9「新设备接入」）。
  *
  * 三条产品判断写在这里（与 Compose 解耦，可单测）：
- * 1. **默认只勾"本地没有"的**。已存在的一律默认不勾——覆盖别人的档必须是人主动勾。
+ * 1. **进页一项都不预勾**（v0.54 / 0.3.32）。从前默认勾"本地没有"的全部项；多模拟器手机上
+ *    "本地没有"不再等于"用户想要"（razr 真机 82 条默认勾 21 条、跨 5 家）。写盘必须人主动勾；
+ *    "本机没有的"收成一个显式动作 [selectSuggested]（页级「全选本机没有的（S）」）。
  * 2. **不可选中的项点了也没反应**：同意的动作只针对"有明确去处"的条目。
  * 3. **一个都没勾时明确提示**，不发请求、不发布清单（空操作不该往云端写东西）。
  *
@@ -34,6 +36,8 @@ data class RestoreUiState(
     val deletingKey: String? = null,
 ) {
     val selectedCount: Int get() = selected.size
+    /** 「本机没有的」条数（v0.54）：页级「全选本机没有的（S）」上的数字。 */
+    val suggestedCount: Int get() = plan?.suggestedSelection?.size ?: 0
     val canRestore: Boolean get() = plan != null && !pulling && !loading && deletingKey == null && selected.isNotEmpty()
     val finished: Boolean get() = outcome != null
 }
@@ -136,6 +140,27 @@ class RestoreController(
     }
 
     /**
+     * 页级「全选本机没有的（S）」（v0.54 / 0.3.32）：一键选中 [PullPlan.suggestedSelection]。
+     *
+     * 与旧默认勾选同一批（可勾 + 本地没有 + 默认版同架构同系统）。它现在是用户按出来的一步，
+     * 不再随进页发生；换机标准场景仍是"点一下全取回"。
+     */
+    fun selectSuggested() {
+        val current = _state.value
+        val plan = current.plan ?: return
+        val keys = plan.suggestedSelection
+        if (keys.isEmpty()) return
+        _state.value = current.copy(selected = keys, message = null)
+    }
+
+    /** 页级「全不选」（v0.54 / 0.3.32）：清空选择，不碰列表与云端。 */
+    fun clearSelection() {
+        val current = _state.value
+        if (current.selected.isEmpty()) return
+        _state.value = current.copy(selected = emptySet(), message = null)
+    }
+
+    /**
      * 删除一个云端版本（v1.74）：二次确认在 UI 层做，这里只管执行与刷新。
      *
      * 成功后重新拉一次清单（删除改了云端事实，本地快照必须跟着重取），再给出明确说明：
@@ -213,10 +238,12 @@ class RestoreController(
         // 列表跟着事实走：不重扫的话，恢复完这一行还写着"本地没有"——
         // 用户会以为没成功（结果提示与列表自相矛盾）。重扫失败就保留旧列表，不清空。
         // 重扫被守卫拦下（guardMessage）也不覆盖：那条消息比"恢复完成"更重要。
+        // v0.54：刷新后**清空选择**——原来回勾 defaultSelection，会把没恢复的"本地没有"又勾上，
+        // 用户以为操作被重置、误点恢复会再写一批。
         runCatching { planner().getOrThrow() }.getOrNull()
             ?.takeIf { it.guardMessage == null }
             ?.let { fresh ->
-                _state.value = _state.value.copy(plan = fresh, selected = fresh.defaultSelection)
+                _state.value = _state.value.copy(plan = fresh, selected = emptySet())
             }
         return outcome.clean
     }
