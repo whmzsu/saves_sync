@@ -70,6 +70,8 @@
          根本解法仍是把下载与校验改成流式（待办里的 SlotHasher 流式化）。 -->
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="存档同步"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
