@@ -35,10 +35,20 @@ jobs:
       # ubuntu-latest 已预装 SDK 与 cmdline-tools，直接用预装的 sdkmanager 补版本即可。
       - name: Install Android SDK components
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          SDKMGR=$(command -v sdkmanager)
-          echo "sdkmanager: $SDKMGR"
+          # sdkmanager 在 runner 上不在 PATH，必须去 cmdline-tools 里找
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDK root: $SDK_ROOT"
+          SDKMGR=$(command -v sdkmanager 2>/dev/null || true)
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -1)
+          fi
+          echo "sdkmanager: ${SDKMGR:-NOT FOUND}"
+          if [ -z "$SDKMGR" ]; then
+            echo "::error::sdkmanager 未找到；SDK_ROOT=$SDK_ROOT"
+            exit 1
+          fi
           # compileSdk 35 / buildToolsVersion 37.0.0 写死在 build.gradle.kts，预装未必带
           yes | "$SDKMGR" "platforms;android-35" "build-tools;37.0.0" "platform-tools"
 
