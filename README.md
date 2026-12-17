@@ -1,5 +1,7 @@
 # SaveSync · 安卓模拟器存档同步
 
+[![CI](https://github.com/whmzsu/saves_sync/actions/workflows/ci.yml/badge.svg)](https://github.com/whmzsu/saves_sync/actions/workflows/ci.yml)
+
 把 8 家安卓模拟器的存档通过 **WebDAV** 同步到你自己的云盘，支持换机恢复。App 不上传存档内容到任何第三方服务，云盘由你自己提供。
 
 > 当前基线：**App 0.3.32（versionCode 35）· 架构 v1.81 · UI v0.54 · 单测 788 例全绿**。
@@ -26,6 +28,7 @@ RetroArch · melonDS · PPSSPP · Citra / Azahar（3DS）· DraStic（NDS）· A
 
 ```
 README.md              本文件：门面 + 文档导航
+.github/workflows/     GitHub Actions：push/PR 跑单测 + 编译门禁（不签 release 包）
 savesync/              Compose Multiplatform App（工程说明见 savesync/README.md）
 docs/                  用户指南、设计/交接/决策文档、M0~M27 里程碑真机报告
   screenshots/         真机截图（用户指南与设计文档内嵌引用）
