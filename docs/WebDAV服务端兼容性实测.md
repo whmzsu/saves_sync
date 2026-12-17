@@ -18,7 +18,7 @@
 
 > 群晖 DSM 无法容器化，未测。它的 WebDAV 实现基于 Apache `mod_dav`，按第 1 行推断应合规，但未实证。
 
-统一凭据：`admin / <测试口令>`（口令不入库，见凭证清单）；统一探针脚本：`dav-probe/dav_probe.sh`（15 项）。
+统一凭据：`admin / <测试口令>`（口令不入库，见凭证清单）；统一探针脚本：`archive/dav-probe/dav_probe.sh`（15 项，已归档）。
 
 ---
 
@@ -151,8 +151,8 @@ MOVE /a.txt -> /b.txt  (Overwrite: F)
 ## 8. 复现方式
 
 ```bash
-# 探针脚本（15 项）
-bash dav_probe.sh "<baseurl>" <user> <pass> "<标签>"
+# 探针脚本（15 项，已从 dav-probe/ 归档到 archive/dav-probe/）
+bash archive/dav-probe/dav_probe.sh "<baseurl>" <user> <pass> "<标签>"
 
 # 起测试服务端（5300u）
 docker run -d --name dav-nextcloud -p 8192:80 \
