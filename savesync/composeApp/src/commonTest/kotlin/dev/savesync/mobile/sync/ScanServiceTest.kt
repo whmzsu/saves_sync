@@ -7,6 +7,7 @@ import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.PathPolicy
@@ -666,6 +667,45 @@ class ScanServiceTest {
         val c = (r as CustomProbeResult.Probed).candidate
         assertFalse(c.broad, "自定义整目录不看一级条目数")
         assertNull(c.warning)
+    }
+
+    /**
+     * 0.3.43 真机反馈：melonDS 的手动指定 ROM 目录（600+ 游戏）点不了「确认使用」。
+     *
+     * melonDS 的根就是用户的 ROM 目录，ROM 与同名 `.sav` / `.mlN` 平铺在一起，
+     * 几百个游戏时一级条目过千是正常形态——与自定义整目录同理，不能按「宽得不像存档目录」拦。
+     */
+    @Test
+    fun `手动指定目录 melonDS：600 个游戏的 ROM 目录 不判宽 且可确认`() = runBlocking<Unit> {
+        val dir = "/storage/emulated/0/Roms/NDS"
+        val fs = MemoryFs().apply {
+            mkdir(dir)
+            repeat(600) { i ->
+                write("$dir/Game$i.nds", byteArrayOf(1))
+                write("$dir/Game$i.sav", byteArrayOf(2))
+            }
+        }
+        val adapter = FakeScanAdapter(
+            id = MelonDsAdapter.ID,
+            roots = emptyList(),
+            slots = listOf(
+                fileSlot(MelonDsAdapter.ID, "melonds:Game0", "Game0.sav", "$dir/Game0.sav", 1, 1_000, platform = "nds"),
+            ),
+        )
+        val melonDsType = CustomRootType(
+            adapterId = MelonDsAdapter.ID,
+            label = "melonDS",
+            rootKey = "NDS",
+            pathHint = dir,
+        )
+        val (svc, _, _) = service(fs, adapter, customTypes = listOf(melonDsType))
+
+        val r = svc.probeCustomRoot(MelonDsAdapter.ID, dir) as CustomProbeResult.Probed
+
+        assertTrue(r.candidate.usable)
+        assertEquals(1_200, r.candidate.evidence.entryCount, "证据照实报一级条目数")
+        assertFalse(r.candidate.broad, "melonDS 根是 ROM 目录，条目多不等于选错目录")
+        assertNull(r.candidate.warning, "不该出现「不像存档目录」的警告")
     }
 
     // ── 路径不许重叠（v1.37）────────────────────────────────────────────────────

@@ -5,6 +5,7 @@ import dev.savesync.mobile.domain.RootBinding
 import dev.savesync.mobile.domain.RootCapability
 import dev.savesync.mobile.domain.RootSource
 import dev.savesync.mobile.domain.SaveSlot
+import dev.savesync.mobile.emulator.MelonDsAdapter
 import dev.savesync.mobile.emulator.WholeDirAdapter
 import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
@@ -542,7 +543,9 @@ class ScanService(
         // 自定义目录是「整个目录一份存档」，不再做任何体量/数量拦截（0.3.41）：
         // 文件数、一级条目数、总字节都不设上限——例如 NDS 直接绑 ROM 目录，体积很容易超几百 MB。
         // 内置模拟器扫描根仍保留「一级条目 > BROAD_ENTRY_LIMIT 只挡自动确认」的宽目录提示。
-        val broad = adapter.id != WholeDirAdapter.ID && evidence.entryCount > BROAD_ENTRY_LIMIT
+        // 例外（0.3.43）：melonDS 的根就是用户的 ROM 目录（ROM 与同名 .sav/.mlN 平铺），
+        // 600+ 个游戏时一级条目轻松过千，属于正常形态，不能按「宽得不像存档目录」拦确认。
+        val broad = adapter.id !in BROAD_ENTRY_LIMIT_EXEMPT && evidence.entryCount > BROAD_ENTRY_LIMIT
         val broadNote = if (broad) {
             "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
                 "请确认路径是否选到了存储根或公共目录"
@@ -577,6 +580,14 @@ class ScanService(
  * 若干 core 目录。200 已经是极其宽松的上界——超了基本就是选到了存储根/公共目录。
  */
 internal const val BROAD_ENTRY_LIMIT = 200
+
+/**
+ * 「一级条目数」判据不成立的适配器（0.3.41 / 0.3.43）。
+ *
+ * - `custom`（整目录）：整个目录一份存档，用户绑的就是任意内容目录，条目数没有判别力。
+ * - `melonds`：根是用户的 ROM 目录，ROM 与存档平铺在一起，游戏多时条目数必然过百。
+ */
+private val BROAD_ENTRY_LIMIT_EXEMPT = setOf(WholeDirAdapter.ID, MelonDsAdapter.ID)
 
 /**
  * 0.3.41：自定义目录（整目录一份存档）的体量熔断已整体取消
