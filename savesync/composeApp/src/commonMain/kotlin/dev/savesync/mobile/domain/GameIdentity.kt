@@ -96,6 +96,22 @@ object GameIds {
 
     fun psp(saveDirName: String): String = "$PLATFORM_PSP:$saveDirName"
 
+    /** PSP 标题 ID 前缀：4 位字母 + 5 位数字（如 `NPHG00092` / `ULJM05800`）。 */
+    private val PSP_TITLE_ID_PREFIX = Regex("^([A-Za-z]{4}[0-9]{5})")
+
+    /**
+     * 从 PSP 标准存档目录名 / 即时存档名里取**基准标题 ID**（仅名字库匹配用，不改身份）。
+     *
+     * 真机实测的目录名常在 9 位标题 ID 后带槽位/版本后缀：
+     * - SAVEDATA：`NPHG00092DATA00`、`NPHG00092PROFILE00`、`ULJM05798SYSDATA`、`UCJS100900000`
+     * - PPSSPP_STATE：`NPHG00092_1.00_0`、`ULJM05800_1.02`、`NPHG00092_1.00_4.undo`
+     *
+     * 名称库只有 9 位标题 ID 的条目，原样拿去查必然不中。这里只抽出开头 9 位并转大写；
+     * 不像标题 ID 的串返回 null，由调用方保持原名兜底——不猜、不改 [psp] 的 gameId。
+     */
+    fun pspBaseTitleId(raw: String): String? =
+        PSP_TITLE_ID_PREFIX.find(raw.trim())?.groupValues?.get(1)?.uppercase()
+
     /**
      * DraStic 的 `gameId`：`nds:<文件名去扩展名>`。
      *

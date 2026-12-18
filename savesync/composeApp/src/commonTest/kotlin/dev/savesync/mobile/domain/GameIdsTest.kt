@@ -16,6 +16,20 @@ class GameIdsTest {
         assertEquals("psp:ULJM05440", GameIds.psp("ULJM05440"))
     }
 
+    /** 名字库匹配用：PSP 存档目录/即时存档名里抽出 9 位基准标题 ID（不用于 gameId 身份）。 */
+    @Test
+    fun pspBaseTitleIdStripsSavedataAndStateSuffixes() {
+        assertEquals("NPHG00092", GameIds.pspBaseTitleId("NPHG00092DATA00"))
+        assertEquals("NPHG00092", GameIds.pspBaseTitleId("NPHG00092PROFILE00"))
+        assertEquals("ULJM05798", GameIds.pspBaseTitleId("ULJM05798SYSDATA"))
+        assertEquals("UCJS10090", GameIds.pspBaseTitleId("UCJS100900000"))
+        assertEquals("ULJM05800", GameIds.pspBaseTitleId("ULJM05800_1.02_0"))
+        assertEquals("NPHG00092", GameIds.pspBaseTitleId("NPHG00092_1.00_4.undo"))
+        assertEquals("ULJM05440", GameIds.pspBaseTitleId("uljm05440"))
+        assertNull(GameIds.pspBaseTitleId("load_undo"))
+        assertNull(GameIds.pspBaseTitleId("ULJM0544"))
+    }
+
     @Test
     fun retroArchKeyIncludesCore() {
         assertEquals(

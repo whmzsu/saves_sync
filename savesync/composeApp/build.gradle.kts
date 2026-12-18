@@ -139,8 +139,10 @@ android {
         // 0.3.40 = 改名立即生效：设备名保存成功后立即重发本机清单（不等下次同步/恢复）；
         //          CI 动作升到 checkout@v7 / setup-java@v6 / cache@v6 / upload-artifact@v7
         // 0.3.41 = 取消自定义目录的文件数/条目数/体积上限（不再因体量禁止确认使用）
-        versionCode = 44
-        versionName = "0.3.41"
+        // 0.3.42 = PSP 名称匹配：存档目录/即时存档名带 DATA00、SYSDATA、_1.02_0 等后缀时
+        //          回退到 9 位基准标题 ID 查名称库（只换显示名，不改 gameId 与云端键）
+        versionCode = 45
+        versionName = "0.3.42"
     }
 
     signingConfigs {

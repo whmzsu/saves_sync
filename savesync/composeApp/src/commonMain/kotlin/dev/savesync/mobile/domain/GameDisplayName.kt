@@ -66,14 +66,32 @@ class GameNames private constructor(
         if (!localTitle.isNullOrBlank()) return GameDisplayName(localTitle, null)
         val platform = gameId.substringBefore(':')
         if (platform in SKIP_PLATFORMS) return GameDisplayName(rawName, null)
-        val names = idNames[gameId] ?: findByFileName(platform, gameId, rawName)
-        ?: return GameDisplayName(rawName, null)
+        val names = idNames[gameId]
+            ?: pspBaseNames(platform, gameId, rawName)
+            ?: findByFileName(platform, gameId, rawName)
+            ?: return GameDisplayName(rawName, null)
         val title = pick(names)
         return if (title.isBlank() || title == rawName) {
             GameDisplayName(rawName, null)
         } else {
             GameDisplayName(title, rawName)
         }
+    }
+
+    /**
+     * PSP 的兜底 ID 匹配（0.3.42）：目录/即时存档名带槽位或版本后缀
+     * （`NPHG00092DATA00` / `ULJM05798SYSDATA` / `ULJM05800_1.02_0` 等），
+     * 名称库只有 9 位标题 ID 行——从 `gameId` 与 `rawName` 各抽一次基准标题 ID 回查。
+     * 只影响显示名，**不改 gameId、云端路径与删除/恢复键**（判据表 §4.7）。
+     */
+    private fun pspBaseNames(platform: String, gameId: String, rawName: String): LocalizedNames? {
+        if (platform != GameIds.PLATFORM_PSP) return null
+        val bases = listOfNotNull(
+            GameIds.pspBaseTitleId(gameId.substringAfter(':')),
+            GameIds.pspBaseTitleId(rawName),
+        ).distinct()
+        for (base in bases) idNames["${GameIds.PLATFORM_PSP}:$base"]?.let { return it }
+        return null
     }
 
     private fun findByFileName(platform: String, gameId: String, rawName: String): LocalizedNames? {

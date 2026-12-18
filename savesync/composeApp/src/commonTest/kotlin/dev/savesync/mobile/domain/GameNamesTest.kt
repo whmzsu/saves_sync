@@ -19,6 +19,10 @@ class GameNamesTest {
         // 以下 ID 行摘自真实产物，不是测试自造的期望值
         "psp\tULJM05440\t\t幻想高尔夫 - 魔法飞球 携带版\tFantasy Golf Pangya Portable\t",
         "psp\tULUS10041\t\t侠盗猎车 - 自由城的故事\tGrand Theft Auto: Liberty City Stories\t",
+        "psp\tNPHG00092\t\t战神 - 斯巴达之魂\tGod of War: Ghost of Sparta\t",
+        "psp\tULJM05798\t\t\tThe 3rd Birthday\t",
+        "psp\tULJM05800\t\t怪物猎人 3 携带版\tMonster Hunter Portable 3rd\t",
+        "psp\tUCJS10090\t\t抵抗 - 复仇之刻\tResistance: Houfuku no Toki\t",
         "vita\tPCSH10008\t\t蒼藍革命之女武神\tVALKYRIA: AZURE REVOLUTION\t",
         "vita\tPCSC00001\t\t\tEverybody's Golf 6\tみんなのGOLF 6",
         "ps1\tSLUS-01158\t\t女神异闻录 2 - 罚\tPersona 2: Eternal Punishment\t",
@@ -116,6 +120,46 @@ class GameNamesTest {
         assertEquals("星河战队", db.of("ps1:assault", "assault").title)
         // NDS 没有 assault 行，且全局多平台冲突 → 不猜，回落原名
         assertEquals("assault", db.of("nds:assault", "assault").title)
+    }
+
+    @Test
+    fun `PSP 存档目录带槽位后缀时回退基准标题 ID 命中`() {
+        // 真机云端目录名：NPHG00092DATA00 / NPHG00092PROFILE00 / ULJM05798SYSDATA / UCJS100900000
+        val got = db.of("psp:NPHG00092DATA00", "NPHG00092DATA00")
+        assertEquals("战神 - 斯巴达之魂", got.title)
+        assertEquals("NPHG00092DATA00", got.original)
+        assertEquals("战神 - 斯巴达之魂", db.of("psp:NPHG00092PROFILE00", "NPHG00092PROFILE00").title)
+        assertEquals("The 3rd Birthday", db.of("psp:ULJM05798SYSDATA", "ULJM05798SYSDATA").title)
+        val digits = db.of("psp:UCJS100900000", "UCJS100900000")
+        assertEquals("抵抗 - 复仇之刻", digits.title)
+        assertEquals("UCJS100900000", digits.original)
+    }
+
+    @Test
+    fun `PSP 即时存档带版本号槽位后缀时同样命中`() {
+        // 真机云端：psp_ULJM05800_1.02（槽位 NPHG00092_1.00_0.ppst 同形）
+        val got = db.of("psp:ULJM05800_1.02", "ULJM05800_1.02_0")
+        assertEquals("怪物猎人 3 携带版", got.title)
+        assertEquals("ULJM05800_1.02_0", got.original)
+        assertEquals("怪物猎人 3 携带版", db.of("psp:ULJM05800_1.02_1.undo", "ULJM05800_1.02_1.undo").title)
+        // 小写目录名也按同一基准 ID 命中（与库里大写键对齐）
+        assertEquals("怪物猎人 3 携带版", db.of("psp:uljm05800_1.02", "uljm05800_1.02_0").title)
+    }
+
+    @Test
+    fun `PSP 后缀回退不越过平台边界 也不猜未入库的标题`() {
+        // 非 psp 平台不按 PSP 规则抽前缀
+        val nds = db.of("nds:NPHG00092DATA00", "NPHG00092DATA00")
+        assertEquals("NPHG00092DATA00", nds.title)
+        assertNull(nds.original)
+        // 未在库里的标题 ID 原样兜底
+        val unknown = db.of("psp:ULJM99999DATA00", "ULJM99999DATA00")
+        assertEquals("ULJM99999DATA00", unknown.title)
+        assertNull(unknown.original)
+        // 不是标题 ID 形态的串不抽前缀
+        val undo = db.of("psp:load_undo", "load_undo")
+        assertEquals("load_undo", undo.title)
+        assertNull(undo.original)
     }
 
     @Test
