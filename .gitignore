@@ -3,14 +3,12 @@
 savesync/.shots/
 
 # 游戏 ID→名称 映射库的【原始第三方数据】（本地下载、不进仓库）。
+# 归档在 archive/name-db-raw/，不再放在 composeResources/files/ 下——
+# Compose 会把 files/ 整个目录打进 APK，开发机上的 28MB 原始数据不该随包分发。
 # 来源：GameDB（GPL-3.0）、NoPayStation TSV、libretro-database DAT（3DS/DS）、
 #       rom-name-cn（英文名→中文名）、3dsdb（3DS title ID→原生名）。
 # 由开发机按需拉取，再用 savesync/tools/build_name_db.py 生成 names/ 下的精简产物。
-savesync/composeApp/src/commonMain/composeResources/files/gamedb/
-savesync/composeApp/src/commonMain/composeResources/files/nopaystation/
-savesync/composeApp/src/commonMain/composeResources/files/gametdb/
-savesync/composeApp/src/commonMain/composeResources/files/rom-name-cn/
-savesync/composeApp/src/commonMain/composeResources/files/3dsdb/
+archive/name-db-raw/
 # 注意：names/ 是生成产物（约 3MB），【进 git】随 App 分发；许可署名见 names/MANIFEST.md
 
 # WorkBuddy 本地工作日志与项目记忆，不进仓库

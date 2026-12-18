@@ -95,6 +95,8 @@ android {
         // 说不清架构时豁免，异平台档仍可手动勾。
         // 0.3.34 = 离线游戏名库接入：恢复页 / 待确认删除页的槽位名换成看得懂的游戏名，
         //  副标题保留原 ID；本地 PARAM.SFO 真名优先，查不到/库读失败一律回落原名
+        // 0.3.35 = 名称库改多语言（zh/en/ja）：按系统/App 语言取名字，缺该语言按
+        //  英文→中文→日文兜底；原始数据归档到 archive/name-db-raw/，不再随 APK 分发
         // 0.3.11 = 恢复前加适配器闸门 restoreBlocker：melonDS 的目标旁没有同名 ROM 时
         // 直接写进 problem、勾选前就能看见且不可勾（此前只有上传侧认孤儿档，恢复侧不设防，
         // 于是"删了 ROM 只剩 .sav"的档能在别的机器恢复成功、却永远读不到）；按目标父目录
@@ -126,8 +128,8 @@ android {
         // ④ ColorOS 的 `GET_INSTALLED_APPS` 是**运行时权限**（prot=dangerous），
         //    v1.79 起声明并在真有的机型上请求；用户拒绝才退回 KnownPackages 逐个查。
         // versionCode 每次发版必须 +1
-        versionCode = 37
-        versionName = "0.3.34"
+        versionCode = 38
+        versionName = "0.3.35"
     }
 
     signingConfigs {
@@ -170,14 +172,13 @@ android {
 
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
     sourceSets["main"].res.srcDirs("src/androidMain/res")
-    // v1.82：离线游戏名 TSV 从 commonMain 的 composeResources 挂进 Android assets 根。
-    // 只挂 names/ 子目录——整个 files/ 有 30MB 原始数据（gamedb/rom-name-cn/3dsdb），
-    // 全挂进去包会凭空胖一圈。平台侧用 context.assets.open("id-names.tsv") 读，
+    // v1.83：离线游戏名 TSV 从 commonMain 的 composeResources 挂进 Android assets 根。
+    // 只挂 names/ 子目录；平台侧用 context.assets.open("id-names.tsv") 读，
     // 不引 compose.resources 依赖（本机离线缓存没有那个 artifact，加了就编译不过）。
     sourceSets["main"].assets.srcDirs("src/commonMain/composeResources/files/names")
-    // 注意：Compose 自身仍会把整个 composeResources/files/ 打进 assets（带
-    // `composeResources/<pkg>.generated.resources/files/` 前缀）。开发机上有 30MB 原始数据，
-    // 所以本机包比 CI 包大——CI checkout 后没下载原始数据，不受影响。
+    // Compose 自身也会把 composeResources/files/ 复制到 assets（带
+    // `composeResources/<pkg>.generated.resources/files/` 前缀）。0.3.35 起原始数据已归档到
+    // archive/name-db-raw/，files/ 下只剩 names/，本机包与 CI 包不再有 30MB 差异。
     // 尝试过给 copyXxxComposeResourcesToAndroidAssets 加 exclude，对该任务不生效，已撤销；
     // 真要根治得把原始数据移出 composeResources/files/（改生成脚本输入路径），另开版本做。
 
