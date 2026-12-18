@@ -42,6 +42,31 @@ def has_cjk(s: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff\u3040-\u30ff]", s or ""))
 
 
+# 假名/韩文按「字母」判，不把日文中点 `・`（U+30FB）误算成假名，
+# 否则「真・三國無雙」这类中文名会被误判成日文。
+KANA_LETTER = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u31f0-\u31ff]")
+HANGUL = re.compile(r"[\uac00-\ud7af]")
+HAN = re.compile(r"[\u4e00-\u9fff]")
+
+
+def is_chinese_text(s: str) -> bool:
+    """含汉字，且不含假名/韩文（纯中文/繁体商品名）。"""
+    return bool(HAN.search(s or "")) and not KANA_LETTER.search(s or "") and not HANGUL.search(s or "")
+
+
+VITA_STORE_SUFFIX = re.compile(r"\s*製品版(\s*[（(][^）)]*[）)])?\s*$")
+
+
+def clean_vita_zh(s: str) -> str:
+    """NPS 亚洲区 Original Name 常带「製品版」(中英韓文版) 商店后缀。
+
+    去掉后缀后仍须是含汉字且无假名/韩文的名字；纯英文/纯「製品版」一律留空，
+    避免把商店商品名或日文原名误填进中文列。
+    """
+    s = VITA_STORE_SUFFIX.sub("", s or "").strip()
+    return s if is_chinese_text(s) else ""
+
+
 # NPS 的 Name 会把模拟器固件要求贴在标题尾部，如
 # `VALKYRIA ANATOMIA REVOLUTION (3.61+!) [3.63]`。只剥这一段成对的尾部标注，
 # 不动标题里真正的版本号（如 `Disney Infinity 2.0`），也不动其他括号内容。
@@ -90,21 +115,53 @@ def put_id(game_id: str, *, zh: str = "", en: str = "", ja: str = "") -> None:
         row[2] = ja
 
 
-# 1) PSP：GameDB serial -> 英文名；rom-name-cn 英文名 -> 中文名（无日文来源）
+# 1) PSP：GameDB serial -> 英文名；rom-name-cn 英文名 -> 中文名。
+# 日文/中文补充：NPS PSP_GAMES 的 Region=JP 的 CJK Name 进日文列，
+# Region=ASIA 的纯中文商品名（去体验版后缀）补中文列；只补已有键，不新增。
 psp_cn = read_name_csv(RAW / "rom-name-cn/Sony - PlayStation Portable.csv")
 for serial, en in json.loads((RAW / "gamedb/PSP.titles.json").read_text(encoding="utf-8")).items():
     gid = "psp:" + strip_serial(serial)
     hit = psp_cn.get(norm(en), ("", ""))
     put_id(gid, zh=hit[1], en=en)
 
-# 2) PS1：GameDB 的 serial 直接对上 DuckStation 快照键（记忆卡键是标题，走 name-localized）
+for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
+    tid = (r.get("Title ID") or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{9}", tid):
+        continue
+    gid = "psp:" + tid
+    if gid not in id_names:
+        continue
+    name = strip_firmware_tag((r.get("Name") or "").strip())
+    region = (r.get("Region") or "").strip().upper()
+    if region == "JP" and has_cjk(name):
+        put_id(gid, ja=name)
+    elif region == "ASIA" and is_chinese_text(name) and "體驗版" not in name and "體驗版" not in name:
+        put_id(gid, zh=name)
+
+# 2) PS1：GameDB 的 serial 直接对上 DuckStation 快照键（记忆卡键是标题，走 name-localized）。
 ps1_cn = read_name_csv(RAW / "rom-name-cn/Sony - PlayStation.csv")
 for serial, en in json.loads((RAW / "gamedb/PSX.titles.json").read_text(encoding="utf-8")).items():
     hit = ps1_cn.get(norm(en), ("", ""))
     put_id("ps1:" + serial.strip().upper(), zh=hit[1], en=en)
 
+# PS1 日文补充：NPS 的 PSX 商品编号（NP*）不在 GameDB 键里，无法按 ID 直连；
+# 改用「归一化英文名完全相等」join，且同一英文名只对应唯一日文原名时才填。
+psx_ja: dict[str, set[str]] = {}
+for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() != "JP":
+        continue
+    name = strip_firmware_tag((r.get("Name") or "").strip())
+    original = strip_firmware_tag((r.get("Original Name") or "").strip())
+    if has_cjk(original) and name:
+        psx_ja.setdefault(norm(name), set()).add(original)
+for gid, row in id_names.items():
+    if gid.startswith("ps1:") and row[1] and not row[2]:
+        cands = psx_ja.get(norm(row[1]), set())
+        if len(cands) == 1:
+            row[2] = next(iter(cands))
+
 # 3) Vita：NPS 的 Original Name 带地区标记，Name 是英文名。
-# Region=JP 的原名归日文列，其他地区（多为 ASIA 繁中）的 CJK 原名归中文列。
+# Region=JP 的原名归日文列，其他地区（多为 ASIA 繁中）去商店后缀后为纯中文才归中文列。
 for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
     tid = (r.get("Title ID") or "").strip().upper()
     if not re.fullmatch(r"[A-Z0-9]{9}", tid):
@@ -115,8 +172,12 @@ for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
     if not has_cjk(original):
         continue
     region = (r.get("Region") or "").strip().upper()
-    put_id("vita:" + tid, ja=original if region == "JP" else "",
-           zh=original if region != "JP" else "")
+    if region == "JP":
+        put_id("vita:" + tid, ja=original)
+    else:
+        zh = clean_vita_zh(original)
+        if zh:
+            put_id("vita:" + tid, zh=zh)
 
 # 4) 3DS：3dsdb catalog 的 base tid 是完整 16 位，release 自带地区。
 # en 沿用首次出现的 base name（与旧产物一致），中文优先 rom-name-cn，
@@ -153,7 +214,57 @@ for csv_path in sorted((RAW / "rom-name-cn").glob("*.csv")):
             row[0] = cn
         if not row[1]:
             row[1] = en
-        # rom-name-cn 只有中英两列，日文列留空，运行时按语言优先级兜底
+
+# 日文补充：rom-name-cn 只有中英两列，日文列从 NPS 与 3dsdb 的
+# 「英文名 → 日文原名」按归一化英文名精确 join；同一键出现多个不同日文名
+# （地区版/重制版撞名）时整键跳过，宁缺勿错。
+name_ja_join: dict[str, set[str]] = {}
+
+
+def add_ja_join(en: str, ja: str) -> None:
+    key = norm(en)
+    if key and has_cjk(ja):
+        name_ja_join.setdefault(key, set()).add(ja)
+
+
+for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        nm = strip_firmware_tag((r.get("Name") or "").strip())
+        add_ja_join(nm, nm)
+
+for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        add_ja_join(strip_firmware_tag((r.get("Name") or "").strip()),
+                    strip_firmware_tag((r.get("Original Name") or "").strip()))
+
+for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        add_ja_join(strip_firmware_tag((r.get("Name") or "").strip()),
+                    strip_firmware_tag((r.get("Original Name") or "").strip()))
+
+for t in catalog.get("titles", []):
+    jp_names, en_names = set(), set()
+    for reg, rels in (t.get("releases") or {}).items():
+        for rel in rels:
+            base = rel.get("base") or {}
+            tid = (base.get("tid") or "").lower()
+            if not re.fullmatch(r"00040000[0-9a-f]{8}", tid):
+                continue
+            nm = (base.get("name") or "").strip()
+            if reg == "JP" and has_cjk(nm):
+                jp_names.add(nm)
+            elif reg in {"US", "EU"} and nm:
+                en_names.add(nm)
+    for en_name in en_names:
+        for ja_name in jp_names:
+            add_ja_join(en_name, ja_name)
+
+for key, row in name_localized.items():
+    if row[2]:
+        continue
+    cands = name_ja_join.get(key, set())
+    if len(cands) == 1:
+        row[2] = next(iter(cands))
 
 # ---------------------------------------------------------------- 输出
 OUT.mkdir(parents=True, exist_ok=True)
@@ -175,6 +286,8 @@ write_tsv(OUT / "name-localized.tsv", ["nameKey", "nameZh", "nameEn", "nameJa"],
 
 id_zh = sum(1 for r in id_rows if r[1])
 id_ja = sum(1 for r in id_rows if r[3])
+loc_zh = sum(1 for r in name_rows if r[1])
+loc_ja = sum(1 for r in name_rows if r[3])
 manifest = f"""# 离线游戏名库（生成产物，进 git）
 
 由 `savesync/tools/build_name_db.py` 从第三方原始数据生成。原始数据归档在 `archive/name-db-raw/`，
@@ -193,17 +306,23 @@ python savesync/tools/build_name_db.py
 | 文件 | 行数 | 有中文名 | 有日文名 | 用途 |
 |---|---:|---:|---:|---|
 | `id-names.tsv` | {len(id_rows)} | {id_zh} | {id_ja} | ID 固定平台：`psp:` / `ps1:` / `vita:` / `3ds:` |
-| `name-localized.tsv` | {len(name_rows)} | {len(name_rows)} | 0 | 文件名派生平台：`nds:` / `melonds:` / `retroarch:` 按归一化文件名查 |
+| `name-localized.tsv` | {len(name_rows)} | {loc_zh} | {loc_ja} | 文件名派生平台：`nds:` / `melonds:` / `retroarch:` 按归一化文件名查 |
 
-四列 TSV 均为 `nameZh / nameEn / nameJa`，**不是三份翻译**：只有原始数据源明确给出地区名时才填对应列，
+四列 TSV 均为 `nameZh / nameEn / nameJa`，**不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
 没有来源就留空。运行时按「界面语言命中 → 英文 → 中文 → 日文 → 原 ID / 文件名」选第一个非空列。
 
 ## 语言归属判据
 
-- Vita：NoPayStation 的 `Region=JP` 时 `Original Name` 进日文列，其他地区的 CJK 原名进中文列。
+- PSP：NoPayStation `PSP_GAMES` 的 `Region=JP` 的 CJK `Name` 进日文列；`Region=ASIA` 的纯中文商品名
+  （去掉体验版后缀、无假名/韩文）补中文列；只补已有键，不新增条目。
+- PS1：NoPayStation `PSX_GAMES` 的 `Region=JP` 的 `Original Name` 经**归一化英文名完全相等** join 到
+  已有 `ps1:` 键；同一英文名对应多个不同日文原名时跳过（PSX 商品编号 NP* 不在 GameDB 键里，无法按 ID 直连）。
+- Vita：NoPayStation `PSV_GAMES` 的 `Region=JP` 的 CJK `Original Name` 进日文列；其他地区去掉
+  `製品版` 等商店后缀后，仍含汉字且不含假名/韩文才进中文列（纯英文/纯「製品版」/日韩文留空）。
 - 3DS：3dsdb release 的 `region=JP` 且名字含假名/汉字时进日文列；中文优先取 rom-name-cn，
   其次取 CN/HK/TW 地区的原生名；英文名沿用首次出现的 base name（与旧产物一致）。
-- PSP / PS1 / 文件名派生平台：现有原始数据只有中英两列，日文列为空，不臆造译名。
+- `name-localized.tsv` 的日文列：rom-name-cn 只有中英两列，日文按归一化英文名从 NoPayStation 与 3dsdb
+  的「英文名 → 日文原名」精确 join；同一键出现多个不同日文名时整键跳过，宁缺勿错。
 
 ## 归一化规则（Kotlin 侧必须一致）
 
@@ -213,6 +332,8 @@ python savesync/tools/build_name_db.py
 
 - Vita 名称尾部的固件要求标注（如 `(3.61+!) [3.63]`）在写入产物前剥掉；只匹配成对且位于末尾的形态，
   不动 `Disney Infinity 2.0` 这类标题里的版本号。原始 NPS 数据里共命中 834 条。
+- Vita 中文列还会剥掉 `製品版` / `(中英韓文版)` 商店后缀，并只保留纯中文名；避免把商店商品名或
+  日文/韩文原名误填进中文列。
 - `id-names.tsv` 的键保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
   不做按形状过滤；PS1/3DS 同理。
 

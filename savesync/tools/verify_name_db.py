@@ -45,6 +45,23 @@ def has_cjk(s: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff\u3040-\u30ff]", s or ""))
 
 
+KANA_LETTER = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u31f0-\u31ff]")
+HANGUL = re.compile(r"[\uac00-\ud7af]")
+HAN = re.compile(r"[\u4e00-\u9fff]")
+
+
+def is_chinese_text(s: str) -> bool:
+    return bool(HAN.search(s or "")) and not KANA_LETTER.search(s or "") and not HANGUL.search(s or "")
+
+
+VITA_STORE_SUFFIX = re.compile(r"\s*製品版(\s*[（(][^）)]*[）)])?\s*$")
+
+
+def clean_vita_zh(s: str) -> str:
+    s = VITA_STORE_SUFFIX.sub("", s or "").strip()
+    return s if is_chinese_text(s) else ""
+
+
 FIRMWARE_TAG = re.compile(r"\s*\([0-9]+\.[0-9]+\+?[^)]*\)\s*\[[0-9]+\.[0-9]+\]\s*$")
 
 
@@ -90,10 +107,38 @@ for serial, en in json.loads((RAW / SOURCES["psp"]).read_text(encoding="utf-8"))
     hit = psp_cn.get(norm(en), ("", ""))
     put(orig, "psp:" + strip_serial(serial), en=en, zh=hit[1])
 
+for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
+    tid = (r.get("Title ID") or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{9}", tid):
+        continue
+    gid = "psp:" + tid
+    if gid not in orig:
+        continue
+    name = strip_firmware_tag((r.get("Name") or "").strip())
+    region = (r.get("Region") or "").strip().upper()
+    if region == "JP" and has_cjk(name):
+        put(orig, gid, ja=name)
+    elif region == "ASIA" and is_chinese_text(name) and "體驗版" not in name and "體驗版" not in name:
+        put(orig, gid, zh=name)
+
 ps1_cn = read_name_csv(RAW / "rom-name-cn/Sony - PlayStation.csv")
 for serial, en in json.loads((RAW / SOURCES["ps1"]).read_text(encoding="utf-8")).items():
     hit = ps1_cn.get(norm(en), ("", ""))
     put(orig, "ps1:" + serial.strip().upper(), en=en, zh=hit[1])
+
+psx_ja: dict[str, set[str]] = {}
+for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() != "JP":
+        continue
+    name = strip_firmware_tag((r.get("Name") or "").strip())
+    original = strip_firmware_tag((r.get("Original Name") or "").strip())
+    if has_cjk(original) and name:
+        psx_ja.setdefault(norm(name), set()).add(original)
+for gid, row in orig.items():
+    if gid.startswith("ps1:") and row[1] and not row[2]:
+        cands = psx_ja.get(norm(row[1]), set())
+        if len(cands) == 1:
+            row[2] = next(iter(cands))
 
 for r in read_tsv(RAW / SOURCES["vita"]):
     tid = (r.get("Title ID") or "").strip().upper()
@@ -105,8 +150,12 @@ for r in read_tsv(RAW / SOURCES["vita"]):
     if not has_cjk(original):
         continue
     region = (r.get("Region") or "").strip().upper()
-    put(orig, "vita:" + tid, ja=original if region == "JP" else "",
-        zh=original if region != "JP" else "")
+    if region == "JP":
+        put(orig, "vita:" + tid, ja=original)
+    else:
+        zh = clean_vita_zh(original)
+        if zh:
+            put(orig, "vita:" + tid, zh=zh)
 
 cn3 = read_name_csv(RAW / "rom-name-cn/Nintendo - Nintendo 3DS.csv")
 for t in json.loads((RAW / SOURCES["3ds"]).read_text(encoding="utf-8")).get("titles", []):
@@ -183,11 +232,57 @@ generic: dict[str, list[str]] = {}
 for path in sorted((RAW / "rom-name-cn").glob("*.csv")):
     for k, (en, cn) in read_name_csv(path).items():
         generic.setdefault(k, [cn, en])
+
+
+def add_ja_join(mp: dict[str, set[str]], en: str, ja: str) -> None:
+    key = norm(en)
+    if key and has_cjk(ja):
+        mp.setdefault(key, set()).add(ja)
+
+
+name_ja_join: dict[str, set[str]] = {}
+for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        nm = strip_firmware_tag((r.get("Name") or "").strip())
+        add_ja_join(name_ja_join, nm, nm)
+for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        add_ja_join(name_ja_join, strip_firmware_tag((r.get("Name") or "").strip()),
+                    strip_firmware_tag((r.get("Original Name") or "").strip()))
+for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        add_ja_join(name_ja_join, strip_firmware_tag((r.get("Name") or "").strip()),
+                    strip_firmware_tag((r.get("Original Name") or "").strip()))
+for t in json.loads((RAW / SOURCES["3ds"]).read_text(encoding="utf-8")).get("titles", []):
+    jp_names, en_names = set(), set()
+    for reg, rels in (t.get("releases") or {}).items():
+        for rel in rels:
+            base = rel.get("base") or {}
+            tid = (base.get("tid") or "").lower()
+            if not re.fullmatch(r"00040000[0-9a-f]{8}", tid):
+                continue
+            nm = (base.get("name") or "").strip()
+            if reg == "JP" and has_cjk(nm):
+                jp_names.add(nm)
+            elif reg in {"US", "EU"} and nm:
+                en_names.add(nm)
+    for en_name in en_names:
+        for ja_name in jp_names:
+            add_ja_join(name_ja_join, en_name, ja_name)
+
 name_rows = read_tsv(NAMES / "name-localized.tsv")
+
+
+def loc_ja(key: str) -> str:
+    cands = name_ja_join.get(key, set())
+    return next(iter(cands)) if len(cands) == 1 else ""
+
+
 nc_bad = [
     r for r in name_rows
     if generic.get(r["nameKey"], ["", ""])[0] != r["nameZh"]
     or generic.get(r["nameKey"], ["", ""])[1] != r["nameEn"]
+    or loc_ja(r["nameKey"]) != r["nameJa"]
 ]
 
 # ---------------------------------------------------------------- 输出
@@ -222,7 +317,7 @@ lines += [
     "## 全量差集（附加）",
     "",
     f"- 原始可复现键 {len(orig)}，产物键 {len(prod_keys)}：产物多 {len(extra)} 条，原始有而产物缺 {len(missing)} 条。",
-    f"- `name-localized.tsv` {len(name_rows)} 行，与 43 个原始 CSV 的中英两列映射不一致 {len(nc_bad)} 行。",
+    f"- `name-localized.tsv` {len(name_rows)} 行，与 43 个原始 CSV 的中英列 + NPS/3dsdb 日文归并规则不一致 {len(nc_bad)} 行。",
 ]
 if extra:
     lines.append(f"- 产物多出的键（前 10）：{', '.join(extra[:10])}")
@@ -250,7 +345,9 @@ lines += [
     "- **不代表原始数据本身正确**。GameDB 混入 PS2 serial、3DS 注入 TID 这类源头噪声，另见",
     "  `docs/抽检-游戏名映射库-100.md` 的互联网交叉核对；那 100 条里确认的 1 条错配",
     "  （`psp:SLPM62365`）仍保留在产物中——PSP 的键是 `SAVEDATA/<目录名>`，按形状过滤会误删自制游戏。",
-    "- 日文列只来自原始数据里明确带 `Region=JP` 的名字，没有来源时留空，**不是机器翻译**。",
+    "- 日文列只来自原始数据里明确带 `Region=JP` 的名字（PS1 与 `name-localized` 走归一化英文名精确 join，",
+    "  多个不同日文名并存时跳过），没有来源时留空，**不是机器翻译**；跨平台按英文名 join 的条目",
+    "  仍可能受同名游戏影响，属于已知口径限制。",
     "- 判定规则与 `build_name_db.py` 同源，改生成规则时必须同步改本脚本，否则这里会退化成自证。",
 ]
 
