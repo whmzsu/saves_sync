@@ -29,4 +29,24 @@ class ManifestPublisher(
             .map { RemoteSlotRef(it.gameId, it.slotPath, it.slotKind) }
         return e.publishManifest(deviceId, slots, deviceName).isSuccess
     }
+
+    companion object {
+        /**
+         * 只重发本机清单（v0.3.40，改设备名后立即调用，不等下次同步/恢复）。
+         *
+         * 与同步/恢复走同一个 [ManifestPublisher]，不另写一份"发哪些槽位、带什么名字"：
+         * 槽位仍是 `save_version` 里 PRESENT 的最新一行，名字仍是调用方算好的生效名。
+         * 未连云端（没有枚举器）或发布失败返回 false、不抛——名字已存本地，下次同步/恢复会再带。
+         */
+        suspend fun republish(
+            versions: SaveVersionStore,
+            enumerator: RemoteEnumerator?,
+            deviceId: String,
+            deviceName: String,
+        ): Boolean {
+            val e = enumerator ?: return false
+            return runCatching { ManifestPublisher(versions, e, deviceId, deviceName).publish() }
+                .getOrDefault(false)
+        }
+    }
 }

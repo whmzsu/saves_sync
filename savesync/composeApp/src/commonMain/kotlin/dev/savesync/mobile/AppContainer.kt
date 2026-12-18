@@ -186,6 +186,12 @@ class AppContainer(
      * 写库失败时抛异常，调用方据此不改界面。
      */
     val setDeviceName: suspend (String) -> String = { dev.savesync.mobile.domain.DeviceName.normalize(it) },
+    /**
+     * 改完设备名后立即重发本机设备清单（v0.3.40）：别的设备下次进恢复页就能看到新名字，
+     * 不用等本机下一次同步。后台调用，不阻塞保存、不弹提示；未连云端 / 后端不支持 /
+     * 发布失败一律返回 false（名字已存本地，下次同步或恢复会再带上）。
+     */
+    val publishDeviceManifest: suspend () -> Boolean = { false },
 
     // ── M5 收口（v1.21）：已确认的绑定也要重验 ──────────────────────────────
     /**

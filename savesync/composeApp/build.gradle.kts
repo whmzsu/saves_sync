@@ -136,8 +136,10 @@ android {
         // 0.3.39 = 多设备可辨识：设备名（默认机型名 / 设置页可改）写进设备清单 name 行，
         //          版本行显示「来自 <名字>（短ID）」，恢复页顶部横幅带本机名
         //          （见 docs/设计-设备名称与版本可辨识.md）
-        versionCode = 42
-        versionName = "0.3.39"
+        // 0.3.40 = 改名立即生效：设备名保存成功后立即重发本机清单（不等下次同步/恢复）；
+        //          CI 动作升到 checkout@v7 / setup-java@v6 / cache@v6 / upload-artifact@v7
+        versionCode = 43
+        versionName = "0.3.40"
     }
 
     signingConfigs {

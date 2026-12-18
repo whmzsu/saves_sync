@@ -505,6 +505,16 @@ class MainActivity : ComponentActivity() {
                     DeviceName.resolve(settingsStore.deviceName(), AndroidDeviceProfile.modelName())
                 }
             },
+            // 改名成功后立即重发设备清单（v0.3.40）：用 buildFactory 与同步/恢复同一套参数（同一个生效名）。
+            // 未连云盘时 buildFactory 返回 null → false；失败吞掉——名字已存本地，下次同步/恢复会再带
+            publishDeviceManifest = {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        buildFactory(database, http, configStore, credentials, settingsStore)
+                            ?.publishManifestNow() ?: false
+                    }.getOrDefault(false)
+                }
+            },
             localDayIndex = { ts -> localDayIndexOf(ts) },
             // 探针要写文件，明确切 IO——别占 Compose 的 main dispatcher
             revalidateBindings = { withContext(Dispatchers.IO) { scanService.revalidateAll() } },

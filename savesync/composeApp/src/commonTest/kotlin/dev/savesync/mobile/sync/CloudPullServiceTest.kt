@@ -626,6 +626,57 @@ class CloudPullServiceTest {
     }
 
     @Test
+    fun `改名后立即重发清单 带的就是新名字`() = runTest {
+        val versions = MemoryVersionStore()
+        val enumerator = FakeEnumerator()
+
+        assertTrue(ManifestPublisher.republish(versions, enumerator, "me-device", "客厅主机"))
+
+        assertEquals(1, enumerator.publishCount)
+        assertEquals("客厅主机", enumerator.publishedName)
+    }
+
+    @Test
+    fun `没连云端时立即重发返回 false 不抛`() = runTest {
+        val versions = MemoryVersionStore()
+
+        assertFalse(ManifestPublisher.republish(versions, null, "me-device", "客厅主机"))
+    }
+
+    @Test
+    fun `立即重发失败返回 false 不抛 名字已存本地`() = runTest {
+        val versions = MemoryVersionStore()
+        val enumerator = FakeEnumerator().apply { failPublish = "网络断了" }
+
+        assertFalse(ManifestPublisher.republish(versions, enumerator, "me-device", "客厅主机"))
+        assertEquals(0, enumerator.publishCount)
+    }
+
+    @Test
+    fun `改名后立即重发 名单与同步走同一份槽位`() = runTest {
+        val versions = MemoryVersionStore()
+        versions.insert(
+            SaveVersion(
+                versionKey = "v1",
+                gameId = "psp:ULJM05440",
+                slotPath = "SAVEDATA/ULJM05440",
+                checksum = "aaaa",
+                uploadedAt = 1,
+                deviceId = "me-device",
+                state = VersionState.PRESENT,
+                slotKind = SlotKind.FILE,
+            ),
+        )
+        val enumerator = FakeEnumerator()
+
+        assertTrue(ManifestPublisher.republish(versions, enumerator, "me-device", "客厅主机"))
+
+        val (device, slots) = assertNotNull(enumerator.published)
+        assertEquals("me-device", device)
+        assertEquals(listOf("psp:ULJM05440"), slots.map { it.gameId })
+    }
+
+    @Test
     fun `发布清单时带上设置页的设备名`() = runTest {
         val versions = MemoryVersionStore()
         val enumerator = FakeEnumerator()

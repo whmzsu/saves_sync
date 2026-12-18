@@ -393,7 +393,12 @@ fun App(container: AppContainer, startAt: String? = null) {
                             scope.launch {
                                 // 写库成功才更新界面（不做乐观显示）；清空会拿到回落后的系统机型名
                                 val next = runCatching { container.setDeviceName(raw) }.getOrNull()
-                                if (next != null) deviceName = next
+                                if (next != null) {
+                                    deviceName = next
+                                    // 改名成功后在后台立刻重发设备清单（v0.3.40）：界面不等网络，
+                                    // 失败也不提示——名字已存本地，下次同步/恢复带的清单会再写上
+                                    launch { runCatching { container.publishDeviceManifest() } }
+                                }
                             }
                         },
                         onBack = { goBack() },

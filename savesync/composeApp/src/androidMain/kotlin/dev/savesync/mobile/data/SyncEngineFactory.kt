@@ -211,6 +211,17 @@ class SyncEngineFactory(
         }.getOrDefault(false)
     }
 
+    /**
+     * 改完设备名立即重发本机设备清单（v0.3.40）：不等下一次同步/恢复。
+     *
+     * 未连云端或后端不支持枚举时返回 false（不是错误）；发布失败也返回 false、不抛
+     * ——名字已经存在本地，下次同步/恢复带的清单会再写上。
+     */
+    suspend fun publishManifestNow(): Boolean {
+        val b = backend ?: return false
+        return ManifestPublisher.republish(versions, b as? RemoteEnumerator, deviceId, deviceName)
+    }
+
     fun create(
         configProvider: () -> dev.savesync.mobile.domain.SyncConfig,
         /** 巡检顺带修目录健康（v1.23）：由 `ScanService` 提供，不传则不同步期维护。 */
