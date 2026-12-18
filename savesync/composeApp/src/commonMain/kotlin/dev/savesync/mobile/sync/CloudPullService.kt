@@ -48,6 +48,11 @@ data class PullItem(
     val emulatorId: String?,
     val emulatorName: String,
     val displayName: String,
+    /**
+     * 显示名被离线库换过时的原 ID / 原文件名（v1.82）；null = 不显示副标题。
+     * 只给 UI 看，不参与 key / gameId / 任何判据——名字改了，身份没改。
+     */
+    val nameOriginal: String? = null,
     /** 最新一版：用于本地状态比较与默认显示。 */
     val remote: RemoteSlot?,
     /**
@@ -249,6 +254,12 @@ class CloudPullService(
     private val backupKeep: Int = SaveBackup.KEEP,
     /** 本机运行环境（v1.45）：判断云端版本"是不是本机这一套"的默认依据。 */
     private val profile: DeviceProfile = DeviceProfile(),
+    /**
+     * 离线游戏名库（v1.82）；默认空表 = 行为与接入前逐字一致，单测不需要构造它。
+     * 生产侧由 SyncEngineFactory 注入同一实例，与待确认删除页共用，保证一个判据源。
+     */
+    private val gameNames: dev.savesync.mobile.domain.GameNames =
+        dev.savesync.mobile.domain.GameNames.EMPTY,
 ) {
 
     private val backupRoot: String = backupDir ?: tempDir
@@ -336,7 +347,15 @@ class CloudPullService(
         adapter: EmulatorAdapter?,
         binding: RootBinding?,
     ): PullItem? {
-        val label = displayNameOfSlot(ref)
+        // v1.82：名字先按老判据算出原名，再问名称库要不要换成看得懂的游戏名。
+        // 自定义目录 / PS2 固定槽位不会走到查表分支（displayNameOfSlot 之前已返回），
+        // 也不写副标题——它们的名字本身就是身份/类别，不是待翻译的 ID。
+        val rawLabel = displayNameOfSlot(ref)
+        val named = runCatching { gameNames.of(ref.gameId, rawLabel) }.getOrDefault(
+            dev.savesync.mobile.domain.GameDisplayName(rawLabel)
+        )
+        val label = named.title
+        val nameOriginal = named.original
         // 种类先问适配器（v1.47）：后面所有分支（含 blocked）都要带出去，
         // 否则"还没确认目录"的即时存档会掉进游戏存档卡里，分类本身就是假的
         val saveKind = adapter?.let { a ->
@@ -347,6 +366,7 @@ class CloudPullService(
             emulatorId = adapter?.id,
             emulatorName = adapter?.let { emulatorNameOf(it.id) } ?: "未知模拟器",
             displayName = label,
+            nameOriginal = nameOriginal,
             remote = null,
             rootPath = binding?.path.orEmpty(),
             localPath = "",
@@ -389,6 +409,7 @@ class CloudPullService(
             emulatorId = adapter.id,
             emulatorName = name,
             displayName = label,
+            nameOriginal = nameOriginal,
             remote = remote,
             versions = allVersions,
             rootPath = binding.path,

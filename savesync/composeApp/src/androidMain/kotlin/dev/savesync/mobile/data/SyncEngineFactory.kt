@@ -58,6 +58,8 @@ class SyncEngineFactory(
     private val fs = AndroidFileOps()
     private val inventory = AndroidPackageInventory(context)
     private val reboot = SharedPrefsRebootDetector(db.appSettingQueries)
+    /** 离线游戏名库（v1.82）：每个工厂实例读一次，恢复页与待确认页共用同一份判据。 */
+    private val gameNames = AndroidGameNames.load(context)
 
     /** 加新模拟器只需 `adapters += XxxAdapter(...)`。 */
     private val adapters: List<EmulatorAdapter> = listOf(
@@ -262,6 +264,8 @@ class SyncEngineFactory(
             backupKeep = backupKeep,
             // v1.45：恢复页默认只列与本机同架构/同系统的即时存档版本
             profile = AndroidDeviceProfile.current(),
+            // v1.82：离线游戏名库（与待确认页共用同一实例）
+            gameNames = gameNames,
         )
     }
 
@@ -312,6 +316,8 @@ class SyncEngineFactory(
                     backend.list(gameId, slotPath).map { it.size }
                 }
             },
+            // v1.82：与恢复页共用同一份名称库判据
+            gameNames = gameNames,
         )
     }
 }

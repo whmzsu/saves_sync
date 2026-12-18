@@ -289,11 +289,19 @@ private fun PendingRow(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
+            // v1.82：库命中时主标题显示游戏名，副标题保留槽位原名（用户要能对上文件）。
             Text(
-                entry.displayName,
+                entry.resolvedName,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
             )
+            if (entry.nameResolved != null) {
+                Text(
+                    entry.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 "${entry.emulatorName} · ${entry.rootPath}",
                 style = MaterialTheme.typography.labelSmall,

@@ -46,6 +46,14 @@ data class PendingEntry(
      * 否则用户会去清一条"文件明明还在"的记录，还以为存档被删了。
      */
     val filePresent: Boolean = false,
+    /**
+     * 离线名称库换名后的主标题（v1.82）。非 null 时 UI 显示它、副标题显示 [displayName] 原名；
+     * null = 没命中 / 库不可用，UI 维持今天那一行 [displayName]。
+     *
+     * **替换的是显示名，不是 [displayName] 本身**：确认框要逐条念出槽位名，
+     * 那份名单必须与文件名对得上，不能因为界面换了游戏名就改写清理目标的身份。
+     */
+    val nameResolved: String? = null,
 ) {
     val key: String get() = keyOf(gameId, slotPath)
 
@@ -56,14 +64,10 @@ data class PendingEntry(
      * 只覆盖一个文件。自定义根的 `slotPath` 是占位符 `root`（`WholeDirAdapter.ROOT_SLOT`），
      * 直接显示就是一行"root"（M34 真机截图里就是这样）——这时改用目录名。
      */
-    val displayName: String
-        get() {
-            val dirName = rootPath.trimEnd('/').substringAfterLast('/')
-            val leaf = slotPath.trimEnd('/').substringAfterLast('/')
-                .takeIf { it.isNotBlank() && it != "root" }
-                ?: dirName
-            return if (slotKind == SlotKind.DIRECTORY) "$leaf（整个目录）" else leaf
-        }
+    val displayName: String get() = displayNameOf(rootPath, slotPath, slotKind)
+
+    /** 列表主标题：库命中时用名字，否则原名。确认框仍用 [displayName]，保证身份可读。 */
+    val resolvedName: String get() = nameResolved ?: displayName
 
     /** 云端确实有版本（可以恢复）。`-1`（不知道）不算。 */
     val hasCloudCopy: Boolean get() = cloudVersions > 0
@@ -95,6 +99,17 @@ data class PendingEntry(
     companion object {
         /** 与 `local_snapshot` 的主键口径一致。 */
         fun keyOf(gameId: String, slotPath: String): String = "$gameId\n$slotPath"
+
+        /**
+         * 槽位原名的**唯一判据源**：列表标题、确认框、名称库查询都调这里，不许各拼一份。
+         */
+        fun displayNameOf(rootPath: String, slotPath: String, kind: SlotKind): String {
+            val dirName = rootPath.trimEnd('/').substringAfterLast('/')
+            val leaf = slotPath.trimEnd('/').substringAfterLast('/')
+                .takeIf { it.isNotBlank() && it != "root" }
+                ?: dirName
+            return if (kind == SlotKind.DIRECTORY) "$leaf（整个目录）" else leaf
+        }
     }
 }
 
@@ -156,6 +171,9 @@ class PendingService(
     /** null = 云盘没连（版本数一律 -1，界面不给清理入口）。 */
     private val cloud: CloudVersionCounter? = null,
     private val nameOf: (String) -> String = EmulatorNames::of,
+    /** 离线游戏名库（v1.82）；默认空表 = 行为与接入前逐字一致，单测不必构造。 */
+    private val gameNames: dev.savesync.mobile.domain.GameNames =
+        dev.savesync.mobile.domain.GameNames.EMPTY,
 ) {
 
     /**
@@ -199,6 +217,12 @@ class PendingService(
                     lastSyncedAt = versions.latest(row.gameId, row.slotPath)?.uploadedAt,
                     cloudVersions = cloud?.count(row.gameId, row.slotPath)?.getOrNull() ?: -1,
                     filePresent = fs.kind(localPathOf(b, row.slotPath)) != EntryKind.MISSING,
+                    // v1.82：只换列表显示，不改 displayName（确认框/清理键仍按槽位原名）。
+                    nameResolved = runCatching {
+                        val raw = PendingEntry.displayNameOf(b.path, row.slotPath, row.slotKind)
+                        val named = gameNames.of(row.gameId, raw)
+                        named.original?.let { named.title }
+                    }.getOrNull(),
                 )
             }
         }

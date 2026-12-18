@@ -437,6 +437,15 @@ private fun ItemRow(
             Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = item.selectable)
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.displayName, style = MaterialTheme.typography.bodyMedium)
+                // v1.82：名字被离线库换掉时留一行原 ID —— 用户还要拿它去模拟器里找存档目录。
+                if (item.nameOriginal != null) {
+                    Text(
+                        item.nameOriginal!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
                 Spacer(Modifier.height(2.dp))
                 val status = RestoreController.statusText(item)
                     Text(
