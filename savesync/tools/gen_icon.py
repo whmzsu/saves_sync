@@ -104,7 +104,7 @@ def main():
         save_png(make_legacy(px), f"mipmap-{name}/ic_launcher.png")
         save_png(make_legacy(px, round_icon=True), f"mipmap-{name}/ic_launcher_round.png")
 
-    # 预览用大图（放 .workbuddy）
+    # 预览用大图（写到系统临时目录 PREVIEW，不进仓库）
     make_foreground(432).save(os.path.join(PREVIEW, "icon_fg_preview.png"))
     make_legacy(432).save(os.path.join(PREVIEW, "icon_preview.png"))
     bg = Image.new("RGBA", (432, 432), BG + (255,))

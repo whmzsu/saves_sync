@@ -67,7 +67,7 @@ python g.py :composeApp:assembleRelease   # 签名包，需 local.properties 配
 
 ## 凭证
 
-签名 keystore 与口令**在仓库之外**（`C:\Users\whmzs\.savesync\`），丢了就无法发布覆盖升级包。移交方式见 [`docs/交接-凭证清单.md`](docs/交接-凭证清单.md)。
+签名 keystore 与口令**在仓库之外**（`%USERPROFILE%\.savesync\`），丢了就无法发布覆盖升级包。移交方式见 [`docs/交接-凭证清单.md`](docs/交接-凭证清单.md)。
 CI 发版只在受保护的 GitHub environment `release` 里经 Secrets 注入（不是备份，也不挂仓库级），规则见 [`docs/发布与签名.md`](docs/发布与签名.md) §7。
 
 ## 已知边界

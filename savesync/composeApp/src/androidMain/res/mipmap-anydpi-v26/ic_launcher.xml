@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 自适应图标（API 26+）：底 #6750A4 + 前景白云与同步箭头（由 .workbuddy/gen_icon.py 生成）。
+<!-- 自适应图标（API 26+）：底 #6750A4 + 前景白云与同步箭头（由 savesync/tools/gen_icon.py 生成）。
      旧系统（API 24/25）走 mipmap-*/ic_launcher.png 的圆角方形版本。 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
