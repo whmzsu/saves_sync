@@ -1,8 +1,11 @@
-# 技术预案：targetSdk 29 锁定与上架 Play 的存储改造
+# 技术预案：targetSdk 29 锁定与上架 Play 的存储改造（已归档：不上 Play）
 
-> 结论摘要：**当前 `targetSdk = 29` 已经无法上架 Google Play**（自 2026-08-31 起新应用与更新都要求 API 36+）。
-> 若不上 Play，现状不需要改；若要上 Play，推荐路线是 **targetSdk 36 + `MANAGE_EXTERNAL_STORAGE`（所有文件访问）
-> 保留现有绝对路径 `FileOps`**，而不是重写成 SAF tree I/O。本文件是评估预案，待拍板后再动手。
+> **2026-12-18 用户拍板：不上 Google Play** → 维持路线 A（`targetSdk 29` + `requestLegacyExternalStorage`，只走 GitHub Releases 侧载）。
+> 本文件留档备查，P1–P5 **不执行**；不按 Play 要求升 targetSdk、不做 AAB / 隐私政策 / Data safety。
+>
+> 原始结论摘要：**当前 `targetSdk = 29` 已经无法上架 Google Play**（自 2026-08-31 起新应用与更新都要求 API 36+）。
+> 若要上 Play，推荐路线是 **targetSdk 36 + `MANAGE_EXTERNAL_STORAGE`（所有文件访问）
+> 保留现有绝对路径 `FileOps`**，而不是重写成 SAF tree I/O。
 
 ## 1. 现状盘点（代码事实）
 
@@ -66,8 +69,8 @@
 - **一次大改导致回归**：targetSdk 升级与权限流程单独发版，不和功能改动混在一起；先出判据表、每阶段独立 commit/版本，可回滚。
 - **16 KB 页对齐 / 依赖升级**：升级后若 Compose 版本变动，先跑 808 例单测与 release 包体积/启动验收，再真机冒烟。
 
-## 7. 待用户决策
+## 7. 决策记录
 
-1. 是否真要把 SaveSync 上 Google Play？不上则维持 A，不再投入。
-2. 若上：是否接受「所有文件访问」授权引导？是否还需要支持 RK3528 裁剪盒子（决定 B 单包还是 D 双 flavor）？
-3. 确认后再按 P1→P5 排版本；P2 的权限引导界面会先给判据表再实现。
+- **2026-12-18：不上 Google Play（用户拍板）**。维持路线 A：`targetSdk 29` + 绝对路径 `FileOps`，GitHub Releases 侧载。
+  P1–P5 不启动；第 2 条（是否接受「所有文件访问」引导 / RK3528 裁剪盒子 / 单包还是双 flavor）随之不再需要回答。
+  日后真要上架再回来按 P1→P5 评估（P2 权限引导界面仍须先出判据表）。

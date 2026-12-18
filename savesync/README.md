@@ -51,7 +51,7 @@ GitHub 上 push `master` 触发 `ci.yml`（单测 + debug/release 编译门禁�
 
 工具链：JDK 20（`local.properties` 指定，该文件不入库）、Gradle 8.7、AGP 8.6.1、
 Kotlin 2.0.20、Compose Multiplatform 1.7.3、SQLDelight 2.0.2。
-`targetSdk = 29` + `requestLegacyExternalStorage` 是定稿决策（架构 §6.1 / §13），**不要顺手改成 35**。
+`targetSdk = 29` + `requestLegacyExternalStorage` 是定稿决策（架构 §6.1 / §13），**不要顺手改成 35**；2026-12-18 用户拍板不上 Google Play，维持侧载（`docs/技术预案-targetSdk升级与存储访问.md` 已归档不执行）。
 
 ## 硬约束（改代码前先看完整版：交接文档 §4）
 
