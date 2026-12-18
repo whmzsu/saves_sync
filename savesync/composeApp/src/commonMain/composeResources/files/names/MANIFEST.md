@@ -14,12 +14,13 @@ python savesync/tools/build_name_db.py
 ## 产物
 
 单文件 `game-names.tsv`：`platform ⇥ id ⇥ nameKey ⇥ nameZh ⇥ nameEn ⇥ nameJa`，共 60283 行
-（中文 47605、日文 3989）。
+（中文 47605、英文 60283、日文 3989；英文非空的 60283 行里 59,006 行含拉丁字母、
+1,277 行 ID 行是 CJK 原名兜底）。
 
-| 行类型 | 行数 | 有中文名 | 有日文名 | 键 |
-|---|---:|---:|---:|---|
-| ID 固定（`psp`/`ps1`/`vita`/`3ds`） | 28660 | 15982 | 3619 | `platform` + `id`，`nameKey` 留空 |
-| 文件名派生（`3do`, `3ds`, `atari2600`, `atari5200`, `atari7800`, `gameandwatch`, `gamegear`, `gb`, `gba`, `gbc`, `gc`, `mastersystem`, `megadrive`, `msx`, `n64`, `nds`, `nes`, `ngp`, `ngpc`, `pcengine`, `pcenginecd`, `pokemini`, `ps1`, `psp`, `sega32x`, `segacd`, `snes`, `sufamiturbo`, `supergrafx`, `virtualboy`, `wii`, `wiiu`, `wonderswan`, `wonderswancolor`） | 31623 | 31623 | 370 | `platform` + `nameKey`，`id` 留空（源无标题 ID，不编造） |
+| 行类型 | 行数 | 有中文名 | 有英文名 | 有日文名 | 键 |
+|---|---:|---:|---:|---:|---|
+| ID 固定（`psp`/`ps1`/`vita`/`3ds`） | 28660 | 15982 | 28660（含 1277 行 CJK 原名） | 3619 | `platform` + `id`，`nameKey` 留空 |
+| 文件名派生（`3do`, `3ds`, `atari2600`, `atari5200`, `atari7800`, `gameandwatch`, `gamegear`, `gb`, `gba`, `gbc`, `gc`, `mastersystem`, `megadrive`, `msx`, `n64`, `nds`, `nes`, `ngp`, `ngpc`, `pcengine`, `pcenginecd`, `pokemini`, `ps1`, `psp`, `sega32x`, `segacd`, `snes`, `sufamiturbo`, `supergrafx`, `virtualboy`, `wii`, `wiiu`, `wonderswan`, `wonderswancolor`） | 31623 | 31623 | 31623 | 370 | `platform` + `nameKey`，`id` 留空（源无标题 ID，不编造） |
 
 `nameZh / nameEn / nameJa` **不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
 没有来源就留空。运行时按「界面语言命中 → 英文 → 中文 → 日文 → 原 ID / 文件名」选第一个非空列。
