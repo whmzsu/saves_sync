@@ -7,8 +7,9 @@ import java.util.Locale
 /**
  * 从 APK assets 读离线游戏名库（v1.82 / 0.3.36；0.3.37 起进程级缓存 + 延迟加载）。
  *
- * assets 由 `build.gradle.kts` 把 `composeResources/files/names/` 直接挂进来，
- * 与生成脚本的产物是同一份文件——不在源码里复制第二份，避免出现"改了产物忘了改 assets"。
+ * 0.3.38 起 assets 直接来自标准 Android 目录 `src/androidMain/assets/game-names.tsv`
+ * （由 `build_name_db.py` 生成到该处，与生成脚本是同一份文件；不再经 composeResources，
+ * 避免 APK 里被挂载 + Compose 复制成两份）。
  * 0.3.36 起只读单文件 `game-names.tsv`（platform / id / nameKey / 三语言名）。
  *
  * 界面语言取 `configuration.locales[0]`：它同时反映**系统语言**和 Android 13+ 用户在

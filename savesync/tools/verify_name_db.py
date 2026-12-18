@@ -23,8 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "archive/name-db-raw"
-FILES = ROOT / "savesync/composeApp/src/commonMain/composeResources/files"
-NAMES = FILES / "names"
+# 产物是标准 Android asset（0.3.38 起不再经 composeResources，避免 APK 内双份）
+NAMES = ROOT / "savesync/composeApp/src/androidMain/assets"
 SEED = 20261218
 PLATFORMS = ("psp", "ps1", "vita", "3ds")
 SOURCES = {

@@ -1,7 +1,8 @@
 # 离线游戏名库（生成产物，进 git）
 
 由 `savesync/tools/build_name_db.py` 从第三方原始数据生成。原始数据归档在 `archive/name-db-raw/`，
-不进 git（见根 `.gitignore`）；本目录是**生成产物**，可随源码分发，因此保留下列来源署名。
+不进 git（见根 `.gitignore`）。本文件与 `savesync/composeApp/src/androidMain/assets/game-names.tsv`
+都是**生成产物**，随源码分发（TSV 直接打进 APK assets，不进 composeResources），因此保留下列来源署名。
 
 ## 生成命令
 
@@ -14,8 +15,8 @@ python savesync/tools/build_name_db.py
 ## 产物
 
 单文件 `game-names.tsv`：`platform ⇥ id ⇥ nameKey ⇥ nameZh ⇥ nameEn ⇥ nameJa`，共 60283 行
-（中文 47605、英文 60283、日文 3989；英文非空的 60283 行里 59,006 行含拉丁字母、
-1,277 行 ID 行是 CJK 原名兜底）。
+（中文 47605、英文 60283、日文 3989；英文非空的 60283 行里 59006 行含拉丁字母、
+1277 行 ID 行是 CJK 原名兜底）。
 
 | 行类型 | 行数 | 有中文名 | 有英文名 | 有日文名 | 键 |
 |---|---:|---:|---:|---:|---|

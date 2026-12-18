@@ -7,9 +7,11 @@ savesync/.shots/
 # Compose 会把 files/ 整个目录打进 APK，开发机上的 28MB 原始数据不该随包分发。
 # 来源：GameDB（GPL-3.0）、NoPayStation TSV、libretro-database DAT（3DS/DS）、
 #       rom-name-cn（英文名→中文名）、3dsdb（3DS title ID→原生名）。
-# 由开发机按需拉取，再用 savesync/tools/build_name_db.py 生成 names/ 下的精简产物。
+# 由开发机按需拉取，再用 savesync/tools/build_name_db.py 生成精简产物。
 archive/name-db-raw/
-# 注意：names/ 是生成产物（约 3MB），【进 git】随 App 分发；许可署名见 names/MANIFEST.md
+# 注意：savesync/composeApp/src/androidMain/assets/game-names.tsv 是生成产物（约 4.8MB），
+# 【进 git】随 App 分发（Android 标准 assets 目录，不经 composeResources 以免 APK 双份）；
+# 许可署名见 savesync/tools/name-db-MANIFEST.md
 
 # WorkBuddy 本地工作日志与项目记忆，不进仓库
 .workbuddy/

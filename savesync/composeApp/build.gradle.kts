@@ -131,8 +131,10 @@ android {
         // 0.3.36 = 游戏名库合并单文件 + 平台列（见 docs/设计-游戏显示名接入.md §4.5）
         // 0.3.37 = 名称库加载性能：进程缓存 + 工厂延迟加载 + 恢复/待确认 service 移出主线程
         //          （见 docs/设计-名称库加载性能.md；数据与检索规则不变）
-        versionCode = 40
-        versionName = "0.3.37"
+        // 0.3.38 = 打包修复：名称库移出 composeResources，放进标准 androidMain/assets（0.3.38）
+        //          （此前同一份 TSV 被挂载 + Compose 复制各打一次进 APK，见 docs/游戏名映射库.md）
+        versionCode = 41
+        versionName = "0.3.38"
     }
 
     signingConfigs {
@@ -175,15 +177,12 @@ android {
 
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
     sourceSets["main"].res.srcDirs("src/androidMain/res")
-    // v1.83：离线游戏名 TSV 从 commonMain 的 composeResources 挂进 Android assets 根。
-    // 只挂 names/ 子目录；0.3.36 起平台侧用 context.assets.open("game-names.tsv") 读单文件，
-    // 不引 compose.resources 依赖（本机离线缓存没有那个 artifact，加了就编译不过）。
-    sourceSets["main"].assets.srcDirs("src/commonMain/composeResources/files/names")
-    // Compose 自身也会把 composeResources/files/ 复制到 assets（带
-    // `composeResources/<pkg>.generated.resources/files/` 前缀）。0.3.35 起原始数据已归档到
-    // archive/name-db-raw/，files/ 下只剩 names/，本机包与 CI 包不再有 30MB 差异。
-    // 尝试过给 copyXxxComposeResourcesToAndroidAssets 加 exclude，对该任务不生效，已撤销；
-    // 真要根治得把原始数据移出 composeResources/files/（改生成脚本输入路径），另开版本做。
+    // 离线游戏名库：0.3.38 起直接放在标准 Android assets 目录
+    // `src/androidMain/assets/game-names.tsv`，由 Android 自动合并，无需在这里挂 srcDirs。
+    // 历史坑：0.3.34–0.3.37 曾把 `composeResources/files/names/` 挂进 assets，同时 Compose 的
+    // copyComposeResourcesToAndroidAssets 也会把该目录复制到
+    // `assets/composeResources/<pkg>.generated.resources/files/names/`，导致同一份 4.8MB TSV
+    // 在 APK 里出现两份。移出 composeResources 后只剩 `assets/game-names.tsv` 一份。
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"

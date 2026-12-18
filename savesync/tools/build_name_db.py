@@ -2,9 +2,11 @@
 """生成离线游戏名查找库（App 启动时读进 Map，查不到兜底原 ID / 文件名）。
 
 输入：archive/name-db-raw/ 下四类第三方原始数据（不进 git，见根 .gitignore）。
-输出：composeResources/files/names/ 下产物（进 git）：
-  - game-names.tsv   平台 / ID / 归一化文件名 -> 中文名 / 英文名 / 日文名（单文件）
-  - MANIFEST.md      来源、许可证、生成命令、条目数
+输出（进 git）：
+  - savesync/composeApp/src/androidMain/assets/game-names.tsv
+      平台 / ID / 归一化文件名 -> 中文名 / 英文名 / 日文名（单文件，直接作为 Android asset 进 APK）
+  - savesync/tools/name-db-MANIFEST.md
+      来源、许可证、生成命令、条目数
 
 列定义（0.3.36 起合并 id-names.tsv + name-localized.tsv）：
   platform  id  nameKey  nameZh  nameEn  nameJa
@@ -30,9 +32,12 @@ from pathlib import Path
 # 仓库根：本文件在 <root>/savesync/tools/ 下
 ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "archive/name-db-raw"
-FILES = ROOT / "savesync/composeApp/src/commonMain/composeResources/files"
-OUT = FILES / "names"
+# 产物直接放进标准 Android assets 目录（0.3.38 起）：
+# 不再经 composeResources，避免 Compose 的 copyComposeResourcesToAndroidAssets
+# 把同一份 TSV 再复制一遍进 APK（assets 根 + composeResources/... 双份）。
+OUT = ROOT / "savesync/composeApp/src/androidMain/assets"
 OUT_FILE = OUT / "game-names.tsv"
+MANIFEST_FILE = ROOT / "savesync/tools/name-db-MANIFEST.md"
 
 # rom-name-cn 的 43 个 CSV -> 产物 platform 列。
 CSV_PLATFORMS: dict[str, str] = {
@@ -323,7 +328,10 @@ for (platform, key), row in name_localized.items():
 
 # ---------------------------------------------------------------- 输出
 OUT.mkdir(parents=True, exist_ok=True)
-for stale in (OUT / "id-names.tsv", OUT / "name-localized.tsv"):
+MANIFEST_FILE.parent.mkdir(parents=True, exist_ok=True)
+for stale in (OUT / "id-names.tsv", OUT / "name-localized.tsv", OUT / "MANIFEST.md",
+              OUT.parent.parent / "commonMain/composeResources/files/names/id-names.tsv",
+              OUT.parent.parent / "commonMain/composeResources/files/names/name-localized.tsv"):
     stale.unlink(missing_ok=True)
 
 
@@ -360,12 +368,18 @@ loc_zh = sum(1 for r in name_rows if r[3])
 loc_ja = sum(1 for r in name_rows if r[5])
 all_zh = id_zh + loc_zh
 all_ja = id_ja + loc_ja
+id_en = sum(1 for r in id_rows if r[4])
+loc_en = sum(1 for r in name_rows if r[4])
+all_en = id_en + loc_en
+# 英文列里完全不含拉丁字母的是 CJK 原名兜底（源数据该 ID 只有日/中文名），不是伪造英文名
+id_en_cjk = sum(1 for r in id_rows if r[4] and not re.search(r"[A-Za-z]", r[4]))
 loc_platforms = sorted({r[0] for r in name_rows})
 
 manifest = f"""# 离线游戏名库（生成产物，进 git）
 
 由 `savesync/tools/build_name_db.py` 从第三方原始数据生成。原始数据归档在 `archive/name-db-raw/`，
-不进 git（见根 `.gitignore`）；本目录是**生成产物**，可随源码分发，因此保留下列来源署名。
+不进 git（见根 `.gitignore`）。本文件与 `savesync/composeApp/src/androidMain/assets/game-names.tsv`
+都是**生成产物**，随源码分发（TSV 直接打进 APK assets，不进 composeResources），因此保留下列来源署名。
 
 ## 生成命令
 
@@ -378,12 +392,13 @@ python savesync/tools/build_name_db.py
 ## 产物
 
 单文件 `game-names.tsv`：`platform ⇥ id ⇥ nameKey ⇥ nameZh ⇥ nameEn ⇥ nameJa`，共 {len(all_rows)} 行
-（中文 {all_zh}、日文 {all_ja}）。
+（中文 {all_zh}、英文 {all_en}、日文 {all_ja}；英文非空的 {all_en} 行里 {all_en - id_en_cjk} 行含拉丁字母、
+{id_en_cjk} 行 ID 行是 CJK 原名兜底）。
 
-| 行类型 | 行数 | 有中文名 | 有日文名 | 键 |
-|---|---:|---:|---:|---|
-| ID 固定（`psp`/`ps1`/`vita`/`3ds`） | {len(id_rows)} | {id_zh} | {id_ja} | `platform` + `id`，`nameKey` 留空 |
-| 文件名派生（{", ".join(f"`{p}`" for p in loc_platforms)}） | {len(name_rows)} | {loc_zh} | {loc_ja} | `platform` + `nameKey`，`id` 留空（源无标题 ID，不编造） |
+| 行类型 | 行数 | 有中文名 | 有英文名 | 有日文名 | 键 |
+|---|---:|---:|---:|---:|---|
+| ID 固定（`psp`/`ps1`/`vita`/`3ds`） | {len(id_rows)} | {id_zh} | {id_en}（含 {id_en_cjk} 行 CJK 原名） | {id_ja} | `platform` + `id`，`nameKey` 留空 |
+| 文件名派生（{", ".join(f"`{p}`" for p in loc_platforms)}） | {len(name_rows)} | {loc_zh} | {loc_en} | {loc_ja} | `platform` + `nameKey`，`id` 留空（源无标题 ID，不编造） |
 
 `nameZh / nameEn / nameJa` **不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
 没有来源就留空。运行时按「界面语言命中 → 英文 → 中文 → 日文 → 原 ID / 文件名」选第一个非空列。
@@ -427,11 +442,11 @@ python savesync/tools/build_name_db.py
 
 查不到一律兜底显示原 gameId / 文件名，不编造名字。
 """
-(OUT / "MANIFEST.md").write_text(manifest, encoding="utf-8", newline="\n")
+MANIFEST_FILE.write_text(manifest, encoding="utf-8", newline="\n")
 
 print(f"game-names.tsv: {len(all_rows)} 行（ID {len(id_rows)} / 文件名 {len(name_rows)}；"
       f"中文 {all_zh}，日文 {all_ja}）")
-print(f"MANIFEST.md 已写入 {OUT}")
+print(f"MANIFEST 已写入 {MANIFEST_FILE}")
 for prefix in ("psp:", "ps1:", "vita:", "3ds:"):
     rows = [r for r in all_rows if r[0] == prefix[:-1] and r[1]]
     print(f"  {prefix} {len(rows)} 条，中文 {sum(1 for r in rows if r[3])}，日文 {sum(1 for r in rows if r[5])}")
