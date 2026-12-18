@@ -59,8 +59,11 @@ python savesync/tools/build_name_db.py
 | 平台 | 来源 | 许可 / 署名 |
 |---|---|---|
 | PSP / PSX serial→英文名 | [niemasd/GameDB](https://github.com/niemasd/GameDB) | GPL-3.0；数据来自 UMDatabase / PSXDatacenter / Redump |
-| 3DS title ID→原生名 | [ghost-land/3dsdb](https://github.com/ghost-land/3dsdb) | 见仓库 LICENSE |
+| 3DS title ID→原生名 | [ghost-land/3dsdb](https://github.com/ghost-land/3dsdb) | GPL-3.0 |
 | Vita Title ID→原名/英文名 | [NoPayStation](https://nopaystation.org/) | 见站点说明 |
 | 英文名→中文名 | [yingw/rom-name-cn](https://github.com/yingw/rom-name-cn)（原始库；TonnyD0 的 fork 内容与其完全一致） | 仓库未附 LICENSE 文件，仅署名来源 |
 
 查不到一律兜底显示原 gameId / 文件名，不编造名字。
+
+> **许可边界**：本文件描述的 `game-names.tsv` 是第三方数据的整理产物，**不在 SaveSync 源码的 MIT 许可范围内**；
+> 生成脚本 `build_name_db.py` 适用 MIT。完整声明见仓库根 `NOTICE.md`。
