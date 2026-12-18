@@ -2,7 +2,7 @@
 
 把安卓模拟器（PPSSPP / RetroArch / DraStic / melonDS / Azahar（3DS）/ ARMSX2（PS2）/ DuckStation（PS1）/ Vita3K（PS Vita））的存档通过 WebDAV 同步到你自己的云盘，支持换机恢复。
 
-当前状态：**架构 v1.81 / UI v0.54 / App 0.3.33（versionCode 36）/ 单测 788 例全绿**。
+当前状态：**架构 v1.84 / UI v0.54 / App 0.3.38（versionCode 41）/ 单测 808 例全绿**。
 整链已在真机验过（Redmi K80 至尊版 + RK3528 盒子），文件层与恢复链路可用；少量进度级往返见文末"已知边界"。
 **接手请先读 [`../docs/交接-项目现状.md`](../docs/交接-项目现状.md)**（能力边界、代码地图、硬约束、已知坑、下一步），
 它是唯一的权威现状描述——本 README 只做入口。
@@ -28,7 +28,8 @@ composeApp/
     SyncState.sq  RootBinding.sq  AppSetting.sq  EmulatorCustom.sq
     SaveVersion.sq  LocalSnapshot.sq  GameName.sq
   src/androidMain/  MainActivity（唯一装配平台实现的地方）、Keystore、SQLDelight 存储
-  src/commonTest/   788 例：合并契约 / 探针 / WebDAV / 触发 / 适配器 / 扫描 / 健康 / 排期 / 恢复闸门 / UI 控制器
+    assets/         离线游戏名库 game-names.tsv（0.3.38 起标准 Android assets，生成脚本 savesync/tools/build_name_db.py）
+  src/commonTest/   808 例：合并契约 / 探针 / WebDAV / 触发 / 适配器 / 扫描 / 健康 / 排期 / 恢复闸门 / UI 控制器 / 游戏显示名与名称库缓存
 ```
 
 ## 构建 / 测试
