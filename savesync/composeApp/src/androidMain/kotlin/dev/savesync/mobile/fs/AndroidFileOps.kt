@@ -100,8 +100,32 @@ class AndroidFileOps : FileOps {
         } catch (_: Throwable) {
             ok = false
         }
-        if (!ok) delete(to)
-        return ok
+        if (!ok) {
+            delete(to)
+            return false
+        }
+        // 保留源文件的修改时间（v0.3.44）：恢复写回的是"那一份存档"，不是新文件。
+        // 失败（平台/文件系统拒绝）不影响内容已复制成功。
+        val t = src.lastModified()
+        if (t > 0) File(to).setLastModified(t)
+        return true
+    }
+
+    override fun lastModified(path: String): Long = try {
+        File(path).lastModified()
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /**
+     * 改文件 mtime。**Android 7.x 的共享存储（旧 FUSE/sdcardfs）会拒绝 utimes**：
+     * MI MAX（7.0）实测 `File.setLastModified` 返回 false，mtime 停在写入时刻；
+     * Android 14（razr）实测允许。失败只返回 false，由调用方"尽力而为"，不影响内容。
+     */
+    override fun setLastModified(path: String, millis: Long): Boolean = try {
+        millis > 0L && File(path).setLastModified(millis)
+    } catch (_: Throwable) {
+        false
     }
 
     override fun list(path: String): List<FsEntry>? {
@@ -204,8 +228,15 @@ class AndroidFileOps : FileOps {
                 if (src.renameTo(dst)) {
                     true
                 } else {
+                    val t = src.lastModified()
                     val bytes = src.readBytes()
-                    if (writeBytes(to, bytes)) src.delete() else false
+                    if (writeBytes(to, bytes)) {
+                        if (t > 0) dst.setLastModified(t)
+                        src.delete()
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
         }

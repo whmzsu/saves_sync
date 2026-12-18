@@ -229,6 +229,21 @@ object DavProtocol {
     fun versionUrl(gameId: String, slotPath: String, versionKey: String): String =
         "${slotDir(gameId, slotPath)}/${esc(versionKey)}"
 
+    /**
+     * 旁路元数据目录（v0.3.44）：槽位目录下的 `.meta/`，每个版本一份「相对路径 → 原 mtime」表。
+     *
+     * 为什么不放进版本目录里：版本目录下的一切都会被当成存档内容（递归下载、目录聚合校验），
+     * 多一个文件就会污染校验和，也会被旧客户端原样写回本地。放在槽位目录下则被 `list()` 的
+     * [parseVersionKey] 过滤掉（`metaUrl` 里的文件名仍是合法版本名，但目录名 `.meta` 不是版本），
+     * 旧客户端不会把它当版本，新客户端读不到就当"这版没带时间"，照老路恢复。
+     */
+    const val META_DIR = ".meta"
+
+    fun metaDir(gameId: String, slotPath: String): String = "${slotDir(gameId, slotPath)}/$META_DIR"
+
+    fun metaUrl(gameId: String, slotPath: String, versionKey: String): String =
+        "${metaDir(gameId, slotPath)}/${esc(versionKey)}"
+
     fun trashUrl(gameId: String, slotPath: String, uniqueName: String): String =
         "$ROOT/$TRASH/${esc(gameId)}/${escPath(slotPath)}/$uniqueName"
 

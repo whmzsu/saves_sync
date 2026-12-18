@@ -97,6 +97,8 @@ object DavVersionCounter {
                 continue
             }
             if (!e.isCollection) continue
+            // 旁路时间表目录（v0.3.44）不是槽位、更不是版本：不钻进去，也不占 PROPFIND 预算
+            if (e.name == DavProtocol.META_DIR) continue
             n += countUnder(propfind, e.path, depth + 1, budget, bySlot) ?: return null
         }
         return n

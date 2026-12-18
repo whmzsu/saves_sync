@@ -106,4 +106,12 @@ class MemoryFs : FileOps {
             }
             .toList()
     }
+
+    override fun lastModified(path: String): Long = mtimes[path] ?: 0L
+
+    override fun setLastModified(path: String, millis: Long): Boolean {
+        if (!files.containsKey(path) && !dirs.contains(path)) return false
+        mtimes[path] = millis
+        return true
+    }
 }

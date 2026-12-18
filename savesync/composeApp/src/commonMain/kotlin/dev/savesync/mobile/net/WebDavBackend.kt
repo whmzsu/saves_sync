@@ -349,6 +349,11 @@ class WebDavBackend(
             checksum = SlotHasher.aggregateHashes(leaves.map { it.rel to it.sha256 })
             versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.DIRECTORY, platformOf(slot))
             uploadDirectory(dir, versionKey, leaves)
+            // 原始 mtime 旁路表（v0.3.44）：恢复时靠它把 PPSSPP 等显示的保存时间写回去
+            uploadTimes(
+                slot.game.gameId, slot.relativePath, versionKey,
+                leaves.associate { it.rel to fs.lastModified(it.path) },
+            )
         } else {
             val path = (data as? ResourceRef.FsPath)?.path
                 ?: throw DavException(0, "PUT", dir, "不支持的本地引用：$data")
@@ -358,6 +363,7 @@ class WebDavBackend(
             checksum = facts.sha256
             versionKey = DavProtocol.versionKey(nowMillis(), deviceId, checksum, SlotKindTag.FILE, platformOf(slot))
             uploadFile(dir, versionKey, path, facts.size)
+            uploadTimes(slot.game.gameId, slot.relativePath, versionKey, mapOf(SlotTimes.SINGLE_KEY to fs.lastModified(path)))
         }
 
         slotOf[versionKey] = slot.game.gameId to slot.relativePath
@@ -393,6 +399,33 @@ class WebDavBackend(
         }
         verifySize(finalPath, size)
     }
+
+    /**
+     * 把一个版本的「相对路径 → 原 mtime」表写到槽位旁路目录（v0.3.44）。
+     *
+     * **尽力而为**：存档本体已经传完并校验过了，时间表只是让恢复后 PPSSPP 等显示的保存时间
+     * 不变。这里失败不能让整次上传判失败——否则下一轮会重传同一份内容、云端多出一个
+     * 重复版本。没带表的版本恢复时按老行为处理（mtime 为下载时刻）。
+     */
+    private suspend fun uploadTimes(gameId: String, slotPath: String, versionKey: String, entries: Map<String, Long>) {
+        val real = entries.filterValues { it > 0L }
+        if (real.isEmpty()) return
+        runCatching {
+            ensureDirs(DavProtocol.metaDir(gameId, slotPath))
+            putOrThrow(DavProtocol.metaUrl(gameId, slotPath, versionKey), SlotTimes.encode(real).encodeToByteArray())
+        }
+    }
+
+    /**
+     * 取某版本的时间表；没有（老版本 / 读失败 / 内容坏）一律返回空表，恢复流程照旧。
+     * 时间不能成为恢复的门槛——最坏就是时间显示成下载时刻（v0.3.44 之前一直如此）。
+     */
+    private suspend fun fetchTimes(gameId: String, slotPath: String, versionKey: String): Map<String, Long> =
+        runCatching {
+            val resp = request("GET", DavProtocol.metaUrl(gameId, slotPath, versionKey))
+            if (resp.status.value !in 200..299) return@runCatching emptyMap()
+            SlotTimes.decode(resp.bodyAsText())
+        }.getOrDefault(emptyMap())
 
     private suspend fun uploadDirectory(dir: String, versionKey: String, leaves: List<SlotHasher.Leaf>) {
         val tmpDir = "$dir/${DavProtocol.TMP_PREFIX}${randomToken()}"
@@ -505,6 +538,10 @@ class WebDavBackend(
     override suspend fun download(remote: RemoteSlot, target: ResourceRef): Result<ResourceRef> = runCatching {
         val (gameId, slotPath) = slotOf[remote.versionKey]
             ?: throw DavException(0, "GET", remote.versionKey, "先 list 再 download：缺少槽位上下文")
+        // 原始 mtime 表（v0.3.44）：下载后按它把每个文件的时间设回原值，写回本地时
+        // `copyFile` 会继续带着这个时间搬过去，PPSSPP 等存档列表看到的仍是当年保存的时间。
+        // 老版本没表 → 空表 → 行为与改前完全一致。
+        val times = fetchTimes(gameId, slotPath, remote.versionKey)
 
         if (remote.members.isNotEmpty()) {
             // 目录型版本：**递归**下载。
@@ -518,6 +555,12 @@ class WebDavBackend(
             val fetched = ArrayList<String>()
             downloadTree(base, base, destRoot, 0, fetched)
             if (fetched.isEmpty()) throw DavException(0, "GET", base, "云端版本目录里没有文件")
+            if (times.isNotEmpty()) {
+                for (rel in fetched) {
+                    val at = times[rel] ?: continue
+                    fs.setLastModified("$destRoot/$rel", at) // 尽力而为：设不上不影响内容已下载
+                }
+            }
             return@runCatching target
         }
 
@@ -543,6 +586,7 @@ class WebDavBackend(
             fs.delete(part)
             throw DavException(0, "GET", url, "写本地失败：$path")
         }
+        times[SlotTimes.SINGLE_KEY]?.let { fs.setLastModified(path, it) }
         target
     }
 
@@ -572,6 +616,9 @@ class WebDavBackend(
             }
             Unit
         }
+        // 版本走了，时间表也跟着删（v0.3.44）；尽力而为，删不掉不影响归档结果。
+        runCatching { request("DELETE", DavProtocol.metaUrl(gameId, slotPath, remote.versionKey)) }
+        Unit
     }
 
     // ------------------------------------------------------------ 设备清单（RemoteEnumerator）
