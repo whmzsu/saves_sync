@@ -172,6 +172,20 @@ class AppContainer(
      * 并在恢复页把本机上传的版本标出来。空串 = 未注入（单测/降级），界面不显示标记。
      */
     val deviceId: String = "",
+    /**
+     * 本机生效设备名（v0.3.39）：设置页自定义名（若有），否则系统机型名；已归一。
+     * 用于恢复页顶部横幅，与写进设备清单的 `name` 同一个来源。空串 = 未注入（单测/降级），横幅用旧文案。
+     */
+    val deviceName: String = "",
+    /** 系统机型名（`Build.MODEL`，已归一）；设置页提示「清空恢复默认」时显示它。 */
+    val deviceModelName: String = "",
+    /** 进设置页 / 启动时读一次生效设备名（要查 `app_setting`，所以是 suspend）。 */
+    val loadDeviceName: suspend () -> String = { deviceName },
+    /**
+     * 设置页改设备名：传空串/纯空白 = 恢复系统机型名；返回改动后的**生效名**（已归一）。
+     * 写库失败时抛异常，调用方据此不改界面。
+     */
+    val setDeviceName: suspend (String) -> String = { dev.savesync.mobile.domain.DeviceName.normalize(it) },
 
     // ── M5 收口（v1.21）：已确认的绑定也要重验 ──────────────────────────────
     /**

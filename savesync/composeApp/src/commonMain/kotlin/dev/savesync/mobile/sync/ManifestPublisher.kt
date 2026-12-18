@@ -17,6 +17,8 @@ class ManifestPublisher(
     private val versions: SaveVersionStore,
     private val enumerator: RemoteEnumerator?,
     private val deviceId: String,
+    /** 本机设备名（v0.3.39，可空）：空串 = 不写 `name` 行，输出与老版本逐字节一致。 */
+    private val deviceName: String = "",
 ) {
 
     /** 后端不支持枚举时返回 false（不是错误：老后端仍可做本地驱动同步）。 */
@@ -25,6 +27,6 @@ class ManifestPublisher(
         val slots = versions.latestPerSlot()
             .filter { it.state == VersionState.PRESENT }
             .map { RemoteSlotRef(it.gameId, it.slotPath, it.slotKind) }
-        return e.publishManifest(deviceId, slots).isSuccess
+        return e.publishManifest(deviceId, slots, deviceName).isSuccess
     }
 }

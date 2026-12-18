@@ -50,4 +50,35 @@ class DeviceLabelTest {
         // 保守场景：若上游传入带分隔符的 device，shortId 会 filter 掉非字母数字
         assertTrue(DeviceLabel.isLocal(short, "d-a1b2c3-d4"))
     }
+
+    // ── 设备名（v0.3.39） ──────────────────────────────────────────────────────
+
+    @Test
+    fun `别的设备有名字时版本行显示真名字 短ID仍保留`() {
+        assertEquals("来自 moto razr 2022（bbbbbbbb）", DeviceLabel.sourceSuffix("bbbbbbbb", full, "moto razr 2022"))
+    }
+
+    @Test
+    fun `名字为空或等于短ID时退回旧文案`() {
+        assertEquals("来自另一台设备（bbbbbbbb）", DeviceLabel.sourceSuffix("bbbbbbbb", full, ""))
+        assertEquals("来自另一台设备（bbbbbbbb）", DeviceLabel.sourceSuffix("bbbbbbbb", full, "   "))
+        assertEquals("来自另一台设备（BBBBBBBB）", DeviceLabel.sourceSuffix("BBBBBBBB", full, "bbbbbbbb"))
+    }
+
+    @Test
+    fun `本机版本永远说本机 不受设备名影响`() {
+        assertEquals("来自本机", DeviceLabel.sourceSuffix(short, full, "moto razr 2022"))
+    }
+
+    @Test
+    fun `设备名过长截成24字符加省略号`() {
+        val long = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"
+        val suffix = DeviceLabel.sourceSuffix("bbbbbbbb", full, long)
+        assertEquals("来自 ${long.take(24)}…（bbbbbbbb）", suffix)
+    }
+
+    @Test
+    fun `云端老数据没短ID时不印名字也不印空括号`() {
+        assertEquals("来自另一台设备", DeviceLabel.sourceSuffix("", full, "moto razr 2022"))
+    }
 }

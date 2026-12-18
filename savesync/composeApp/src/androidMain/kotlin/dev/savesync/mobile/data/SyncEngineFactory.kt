@@ -53,6 +53,11 @@ class SyncEngineFactory(
     private val backupKeep: Int = SaveBackup.KEEP,
     /** 云端每个槽位保留几个版本（v1.49，来自设置页）。默认 30。 */
     private val cloudKeep: Int = VersionRetention.DEFAULT_KEEP,
+    /**
+     * 设备名（v0.3.39）：写进设备清单的 `name` 行。空串 = 不写（老行为）。
+     * 由调用方用 `DeviceName.resolve(设置页自定义, Build.MODEL)` 算出，与横幅同一个来源。
+     */
+    private val deviceName: String = "",
 ) {
 
     private val fs = AndroidFileOps()
@@ -221,7 +226,7 @@ class SyncEngineFactory(
             clock = clock,
             deviceId = deviceId,
             tempDir = context.cacheDir.absolutePath + "/savesync-dl",
-            manifest = ManifestPublisher(versions, b as? RemoteEnumerator, deviceId),
+            manifest = ManifestPublisher(versions, b as? RemoteEnumerator, deviceId, deviceName),
             // 整目录自定义根的备份落点（v1.38）：必须在被同步目录之外，
             // 也不能用 cacheDir——系统随时会清，备份等于没备
             backupDir = context.filesDir.absolutePath + "/savesync-backup",
@@ -262,7 +267,7 @@ class SyncEngineFactory(
             fs = fs,
             clock = clock,
             tempDir = context.cacheDir.absolutePath + "/savesync-pull",
-            manifest = ManifestPublisher(versions, enumerator, deviceId),
+            manifest = ManifestPublisher(versions, enumerator, deviceId, deviceName),
             backupDir = context.filesDir.absolutePath + "/savesync-backup",
             backupKeep = backupKeep,
             // v1.45：恢复页默认只列与本机同架构/同系统的即时存档版本

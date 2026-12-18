@@ -95,6 +95,11 @@ fun App(container: AppContainer, startAt: String? = null) {
     // 才重算一次，于是那句话会一直停在"9 分 59 秒后"不动：真机两张相隔 12 分钟的截图逐像素相同。
     // 倒计时不走，和根本没有倒计时是一回事，所以这里每秒推一次。
     var now by remember { mutableStateOf(container.nowMillis()) }
+    /**
+     * 本机生效设备名（v0.3.39）：恢复页横幅与设置页共用。启动/回前台时从 `app_setting` 读一次，
+     * 设置页改完立刻用返回值刷新（与写进设备清单的名字同一个来源）。
+     */
+    var deviceName by remember { mutableStateOf(container.deviceName) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_000)
@@ -158,6 +163,7 @@ fun App(container: AppContainer, startAt: String? = null) {
     // 顺序不能反过来：重验要写探针文件，放在首屏前面会让冷启动多等一个 IO 往返；
     // 而"先显示旧事实、重验后自动更正"正是本项目一贯的取值方式（不做乐观显示，但也不空等）。
     LaunchedEffect(Unit) {
+        deviceName = runCatching { container.loadDeviceName() }.getOrDefault(deviceName)
         refresh()
         runCatching { container.revalidateBindings() }
         refresh()
@@ -381,6 +387,15 @@ fun App(container: AppContainer, startAt: String? = null) {
                         cloud = cloud,
                         deviceId = container.deviceId,
                         appVersion = container.appVersion,
+                        deviceName = deviceName,
+                        deviceModelName = container.deviceModelName,
+                        onDeviceNameChange = { raw ->
+                            scope.launch {
+                                // 写库成功才更新界面（不做乐观显示）；清空会拿到回落后的系统机型名
+                                val next = runCatching { container.setDeviceName(raw) }.getOrNull()
+                                if (next != null) deviceName = next
+                            }
+                        },
                         onBack = { goBack() },
                         onOpenCloud = {
                             cloudBackTo = Screen.Settings
@@ -587,6 +602,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                         onBack = { goBack() },
                         formatClock = container.formatClock,
                         deviceId = container.deviceId,
+                        deviceName = deviceName,
                         formatClockExact = container.formatClockSeconds,
                     )
                 }

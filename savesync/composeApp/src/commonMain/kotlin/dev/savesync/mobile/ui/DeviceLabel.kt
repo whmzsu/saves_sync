@@ -1,5 +1,6 @@
 package dev.savesync.mobile.ui
 
+import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.net.DavProtocol
 
 /**
@@ -29,10 +30,16 @@ object DeviceLabel {
      * 以前两种都写成 `来自 ab12cd34`：本机那版也要用户自己去认那串十六进制。
      * 挑版本的时候这个判断是硬需求——"这是我这台刚存的，还是另一台传的"，看 hex 认不出来。
      * 所以本机直说"本机"，别人的先说"另一台设备"，再把短 ID 放括号里当**辅助**（两台以上时靠它区分）。
+     *
+     * v0.3.39：别的设备在清单里写了 `name` 时，把「另一台设备」换成真名字
+     * （`来自 moto razr 2022（ab12cd34）`）。名字未知 / 为空 / 等于短 ID（拿十六进制当名字没有信息量）
+     * 一律退回旧文案；本机那版永远是「来自本机」，不受影响。
      */
-    fun sourceSuffix(versionDeviceId: String, fullDeviceId: String): String = when {
-        isLocal(versionDeviceId, fullDeviceId) -> "来自本机"
-        versionDeviceId.isBlank() -> "来自另一台设备"
-        else -> "来自另一台设备（$versionDeviceId）"
+    fun sourceSuffix(versionDeviceId: String, fullDeviceId: String, deviceName: String? = null): String {
+        if (isLocal(versionDeviceId, fullDeviceId)) return "来自本机"
+        if (versionDeviceId.isBlank()) return "来自另一台设备"
+        val name = DeviceName.display(deviceName.orEmpty())
+        val usable = name.isNotEmpty() && !name.equals(versionDeviceId, ignoreCase = true)
+        return if (usable) "来自 $name（$versionDeviceId）" else "来自另一台设备（$versionDeviceId）"
     }
 }

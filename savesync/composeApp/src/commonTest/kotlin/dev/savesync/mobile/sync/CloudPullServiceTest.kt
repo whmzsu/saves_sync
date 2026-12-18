@@ -45,6 +45,9 @@ class CloudPullServiceTest {
 
     private class FakeEnumerator(var refs: List<RemoteSlotRef> = emptyList()) : RemoteEnumerator {
         var published: Pair<String, List<RemoteSlotRef>>? = null
+        var publishedName: String? = null
+        var names: Map<String, String> = emptyMap()
+        var failNames: Boolean = false
         var failEnumerate: String? = null
         var failPublish: String? = null
         var publishCount = 0
@@ -52,11 +55,21 @@ class CloudPullServiceTest {
         override suspend fun enumerateSlots(): Result<List<RemoteSlotRef>> =
             failEnumerate?.let { Result.failure(IllegalStateException(it)) } ?: Result.success(refs)
 
-        override suspend fun publishManifest(deviceId: String, slots: List<RemoteSlotRef>): Result<Unit> {
+        override suspend fun publishManifest(
+            deviceId: String,
+            slots: List<RemoteSlotRef>,
+            name: String,
+        ): Result<Unit> {
             failPublish?.let { return Result.failure(IllegalStateException(it)) }
             publishCount++
             published = deviceId to slots
+            publishedName = name
             return Result.success(Unit)
+        }
+
+        override suspend fun deviceNames(): Map<String, String> {
+            if (failNames) throw IllegalStateException("读设备名失败")
+            return names
         }
     }
 
@@ -608,7 +621,41 @@ class CloudPullServiceTest {
         assertTrue(outcome.manifestPublished)
         val (device, slots) = assertNotNull(k.enumerator.published)
         assertEquals("me-device", device)
+        assertEquals("", k.enumerator.publishedName, "未注入设备名时不写名字行（老行为）")
         assertTrue(slots.any { it.gameId == "psp:ULJM05440" }, "拉回来的槽位也要进清单，否则下一台设备看不到")
+    }
+
+    @Test
+    fun `发布清单时带上设置页的设备名`() = runTest {
+        val versions = MemoryVersionStore()
+        val enumerator = FakeEnumerator()
+        val ok = ManifestPublisher(versions, enumerator, "me-device", "书桌主机").publish()
+
+        assertTrue(ok)
+        assertEquals("书桌主机", enumerator.publishedName)
+    }
+
+    @Test
+    fun `plan 携带枚举顺手读到的设备名映射`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        k.enumerator.names = mapOf("bbbbbbbb" to "moto razr 2022")
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertEquals(mapOf("bbbbbbbb" to "moto razr 2022"), plan.deviceNames)
+    }
+
+    @Test
+    fun `设备名读不到时为空表 不影响恢复页加载`() = runTest {
+        val k = kit(refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))
+        seedFile(k)
+        k.enumerator.failNames = true
+
+        val plan = k.service.plan().getOrThrow()
+
+        assertTrue(plan.deviceNames.isEmpty(), "读不到名字只退回旧文案，不能拖垮整页")
+        assertEquals(1, plan.items.size)
     }
 
     @Test

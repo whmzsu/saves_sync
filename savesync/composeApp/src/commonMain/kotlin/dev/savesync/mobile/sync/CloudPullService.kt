@@ -177,6 +177,11 @@ data class PullPlan(
      * 混在一起会让用户以为"只有几条坏了"，其实是云端布局本身不对。
      */
     val guardMessage: String? = null,
+    /**
+     * 设备目录名（8 位短 ID）→ 设备名（v0.3.39）。由 [enumerateSlots] 顺手读出，不额外请求；
+     * 为空表 / 查不到某台设备时，版本行退回「来自另一台设备（短ID）」旧文案。
+     */
+    val deviceNames: Map<String, String> = emptyMap(),
 ) {
 
     /**
@@ -273,6 +278,8 @@ class CloudPullService(
         // 否则每杀一次就在私有缓存里多留一整份存档副本，用户既看不见也删不掉
         TempWorkspace.sweep(fs, tempDir, TEMP_PREFIX, clock.nowMillis())
         val refs = enumerator.enumerateSlots().getOrThrow()
+        // 设备名映射是枚举时顺手读到的旁路信息：拿不到就当空表，绝不因为它让整页恢复失败
+        val deviceNames = runCatching { enumerator.deviceNames() }.getOrDefault(emptyMap())
         val now = clock.nowMillis()
         // 上传侧有"暴增熔断"（DavRemoteReconciler），下载侧原来一条都没有。
         // 一次列出几百个槽位，正常用户不可能有这么多游戏；更可能是某台设备把
@@ -285,6 +292,7 @@ class CloudPullService(
                 guardMessage = "云端列出了 ${refs.size} 个存档，超过 ${MAX_REMOTE_SLOTS} 个的上限，已暂停恢复。" +
                     "这通常意味着某台设备把非存档目录（如存储根、Documents）当成存档目录同步了上去。" +
                     "请先在云端检查 save-sync/games/ 下有哪些目录，确认无误后再重试。",
+                deviceNames = deviceNames,
             )
         }
         val bindingCache = HashMap<String, List<RootBinding>>()
@@ -306,6 +314,7 @@ class CloudPullService(
         PullPlan(
             items = items.sortedWith(compareBy({ it.emulatorName }, { it.displayName })),
             scannedAt = now,
+            deviceNames = deviceNames,
         )
     }
 

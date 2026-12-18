@@ -1,11 +1,14 @@
 package dev.savesync.mobile.net
 
+import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.domain.SlotKind
 import dev.savesync.mobile.spi.RemoteSlotRef
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DavManifestTest {
 
@@ -66,16 +69,59 @@ class DavManifestTest {
     }
 
     @Test
-    fun `坏行跳过 未知关键字忽略`() {
+    fun `坏行跳过 已知可选行照读 未知关键字忽略`() {
         val text = """
             savesync-manifest 1
             device devA
             name 我的手机
+            future 未知字段
             slot 只有两个字段	FILE
             slot g1	s1	FILE
             slot g2	s2	WHAT
         """.trimIndent()
         val decoded = assertNotNull(DavManifest.decode(text))
         assertEquals(listOf("g1"), decoded.slots.map { it.gameId })
+        assertEquals("我的手机", decoded.name)
+    }
+
+    // ── 设备名（v0.3.39） ──────────────────────────────────────────────────────
+
+    @Test
+    fun `设备名往返 且写在 device 行之后`() {
+        val text = DavManifest.encode("dev", listOf(ref("g1", "s1")), "我的手机")
+        val lines = text.trimEnd('\n').lines()
+        assertEquals("savesync-manifest 1", lines[0])
+        assertEquals("device dev", lines[1])
+        assertEquals("name 我的手机", lines[2])
+        val decoded = assertNotNull(DavManifest.decode(text))
+        assertEquals("我的手机", decoded.name)
+    }
+
+    @Test
+    fun `名字为空时不写 name 行 输出与老格式逐字节一致`() {
+        val slots = listOf(ref("g1", "s1"))
+        val old = DavManifest.encode("dev", slots)
+        assertEquals(old, DavManifest.encode("dev", slots, ""))
+        assertEquals(old, DavManifest.encode("dev", slots, "   \n\t "))
+        assertFalse(old.contains("\nname "), "没有名字就不该多出一行")
+        assertEquals(3, old.trimEnd('\n').lines().size)
+    }
+
+    @Test
+    fun `老清单没有 name 行时名字为空串`() {
+        val decoded = assertNotNull(
+            DavManifest.decode("savesync-manifest 1\ndevice dev\nslot g1\ts1\tFILE\n")
+        )
+        assertEquals("", decoded.name)
+    }
+
+    @Test
+    fun `名字被归一化并限制最大长度`() {
+        val long = "  我的  手机\n" + "很".repeat(60)
+        val text = DavManifest.encode("dev", emptyList(), long)
+        val decoded = assertNotNull(DavManifest.decode(text))
+        assertEquals(DeviceName.MAX_LENGTH, decoded.name.length)
+        assertTrue(decoded.name.startsWith("我的 手机 很"))
+        assertFalse(decoded.name.contains("\n") || decoded.name.contains("  "))
     }
 }

@@ -1,6 +1,7 @@
 package dev.savesync.mobile.data
 
 import android.os.Build
+import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.domain.DeviceProfile
 
 /**
@@ -19,4 +20,12 @@ object AndroidDeviceProfile {
         abi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
         osSdk = Build.VERSION.SDK_INT,
     )
+
+    /**
+     * 默认设备名（v0.3.39）：系统机型名 `Build.MODEL`（如 `moto razr 2022`），与上传/展示共用归一化。
+     *
+     * 这是**唯一来源**：设置页清空自定义时回落到它，恢复页横幅显示的也是它，
+     * 别人看到的设备名必须与我看到的是同一个字符串。
+     */
+    fun modelName(): String = DeviceName.normalize(Build.MODEL.orEmpty())
 }

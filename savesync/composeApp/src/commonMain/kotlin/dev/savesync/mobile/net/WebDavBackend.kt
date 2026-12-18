@@ -579,7 +579,14 @@ class WebDavBackend(
     /** 上次成功发布的清单文本：内容没变就不再 PUT（每次同步省一个请求）。 */
     private var publishedManifest: String? = null
 
+    /**
+     * 最近一次 enumerateSlots 读到的「设备目录名（短 ID）→ 设备名」（v0.3.39）。
+     * 每次枚举开头清空：读失败时返回空表而不是上一次的旧名字。
+     */
+    private var lastDeviceNames: Map<String, String> = emptyMap()
+
     override suspend fun enumerateSlots(): Result<List<RemoteSlotRef>> = runCatching {
+        lastDeviceNames = emptyMap()
         val root = DavProtocol.devicesDir()
         val resp = request("PROPFIND", root, PROPFIND_DEPTH1, depth = "1")
         when (resp.status.value) {
@@ -592,19 +599,29 @@ class WebDavBackend(
             .map { it.name }
 
         val merged = LinkedHashMap<String, RemoteSlotRef>()
+        val names = LinkedHashMap<String, String>()
         for (name in deviceDirs) {
             val url = "${root}/${DavProtocol.esc(name)}/${DavProtocol.MANIFEST}"
             val res = request("GET", url)
             // 单台设备的清单坏掉只跳过它：换机下拉少几项，好过整个流程报错
             if (res.status.value !in 200..299) continue
             val decoded = DavManifest.decode(res.bodyAsText()) ?: continue
+            // 键必须是清单目录名（8 位短 ID，与版本里的 device8 同口径），不能用清单里的完整 ID
+            if (decoded.name.isNotEmpty()) names[name] = decoded.name
             for (slot in decoded.slots) merged.putIfAbsent(slot.key, slot)
         }
+        lastDeviceNames = names
         merged.values.toList()
     }
 
-    override suspend fun publishManifest(deviceId: String, slots: List<RemoteSlotRef>): Result<Unit> = runCatching {
-        val text = DavManifest.encode(deviceId, slots)
+    override suspend fun deviceNames(): Map<String, String> = lastDeviceNames
+
+    override suspend fun publishManifest(
+        deviceId: String,
+        slots: List<RemoteSlotRef>,
+        name: String,
+    ): Result<Unit> = runCatching {
+        val text = DavManifest.encode(deviceId, slots, name)
         if (text == publishedManifest) return@runCatching Unit
         val dir = DavProtocol.deviceDir(deviceId)
         ensureDirs(dir)

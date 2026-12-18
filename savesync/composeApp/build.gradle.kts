@@ -133,8 +133,11 @@ android {
         //          （见 docs/设计-名称库加载性能.md；数据与检索规则不变）
         // 0.3.38 = 打包修复：名称库移出 composeResources，放进标准 androidMain/assets（0.3.38）
         //          （此前同一份 TSV 被挂载 + Compose 复制各打一次进 APK，见 docs/游戏名映射库.md）
-        versionCode = 41
-        versionName = "0.3.38"
+        // 0.3.39 = 多设备可辨识：设备名（默认机型名 / 设置页可改）写进设备清单 name 行，
+        //          版本行显示「来自 <名字>（短ID）」，恢复页顶部横幅带本机名
+        //          （见 docs/设计-设备名称与版本可辨识.md）
+        versionCode = 42
+        versionName = "0.3.39"
     }
 
     signingConfigs {

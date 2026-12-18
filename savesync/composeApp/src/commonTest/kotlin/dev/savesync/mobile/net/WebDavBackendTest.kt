@@ -528,6 +528,24 @@ class WebDavBackendTest {
     }
 
     @Test
+    fun `publishManifest 把设备名写进清单 改名后会重新上传`() = runTest {
+        val dav = FakeDav()
+        val b = backend(dav)
+        val slots = listOf(RemoteSlotRef("psp:A", "SAVEDATA/A", SlotKind.DIRECTORY))
+        val expected = DavProtocol.manifestUrl(device)
+
+        b.publishManifest(device, slots, "书桌主机").getOrThrow()
+        assertEquals("书桌主机", DavManifest.decode(dav.files.getValue(expected).decodeToString())!!.name)
+
+        // 名字变了 = 清单内容变了，必须重传；还是同名的第二次则跳过
+        val putsBefore = dav.log.count { it.startsWith("PUT ") && it.endsWith(DavProtocol.MANIFEST) }
+        b.publishManifest(device, slots, "掌机").getOrThrow()
+        val putsAfter = dav.log.count { it.startsWith("PUT ") && it.endsWith(DavProtocol.MANIFEST) }
+        assertEquals(putsBefore + 1, putsAfter)
+        assertEquals("掌机", DavManifest.decode(dav.files.getValue(expected).decodeToString())!!.name)
+    }
+
+    @Test
     fun `enumerateSlots 合并多台设备的清单`() = runTest {
         val dav = FakeDav()
         val a = "device-aaaa-1111"
@@ -587,6 +605,49 @@ class WebDavBackendTest {
 
         assertEquals(1, refs.size, "坏清单只跳过它自己，不能拖垮整个枚举")
         assertEquals("psp:A", refs.single().gameId)
+    }
+
+    @Test
+    fun `enumerateSlots 顺手记录设备目录名到设备名的映射`() = runTest {
+        val dav = FakeDav()
+        val a = "d11111111" // 短 ID（devices/ 目录名）就是名单里的 8 位
+        val c = "d22222222"
+        val shortA = DavProtocol.deviceShort(a)
+        val shortC = DavProtocol.deviceShort(c)
+        dav.putFile(
+            DavProtocol.manifestUrl(a),
+            DavManifest.encode(a, listOf(RemoteSlotRef("psp:A", "SAVEDATA/A", SlotKind.DIRECTORY)), "书桌主机").encodeToByteArray(),
+        )
+        dav.putFile(
+            DavProtocol.manifestUrl(c),
+            // 老客户端：没有 name 行
+            DavManifest.encode(c, listOf(RemoteSlotRef("psp:C", "SAVEDATA/C", SlotKind.DIRECTORY))).encodeToByteArray(),
+        )
+
+        val b = backend(dav)
+        b.enumerateSlots().getOrThrow()
+
+        val names = b.deviceNames()
+        assertEquals(mapOf(shortA to "书桌主机"), names, "键必须是 8 位短 ID；没写名字的设备不入表")
+        assertFalse(shortC in names)
+    }
+
+    @Test
+    fun `枚举读失败时设备名映射清空 不保留上一次的旧名字`() = runTest {
+        val dav = FakeDav()
+        val a = "d11111111"
+        dav.putFile(
+            DavProtocol.manifestUrl(a),
+            DavManifest.encode(a, emptyList(), "书桌主机").encodeToByteArray(),
+        )
+        val b = backend(dav)
+        b.enumerateSlots().getOrThrow()
+        assertEquals(setOf(DavProtocol.deviceShort(a)), b.deviceNames().keys)
+
+        // 下一次枚举在 PROPFIND 阶段失败：不能拿上一轮的名字继续用
+        dav.unauthorized = true
+        assertTrue(b.enumerateSlots().isFailure)
+        assertTrue(b.deviceNames().isEmpty())
     }
 
     // ---------------------------------------------------------------- 服务端模拟

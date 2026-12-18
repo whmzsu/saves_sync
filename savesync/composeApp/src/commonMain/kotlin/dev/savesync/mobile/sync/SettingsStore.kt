@@ -42,12 +42,23 @@ interface SettingsStore {
     suspend fun cloudKeep(): Int
     suspend fun setCloudKeep(keep: Int)
 
+    /**
+     * 设备名（v0.3.39）：设置页里用户自定义的名字，已归一；空串 = 没自定义（回落到系统机型名）。
+     *
+     * 与 `device.id` 同样存在 `app_setting`，但它是**意愿**（用户想把这台机叫什么），
+     * 不进 `SyncConfig`：引擎只在发布设备清单时顺带写出去，不影响调度判定。
+     * 清空（[setDeviceName] 传空串 / 纯空白）即删除该键，恢复默认。
+     */
+    suspend fun deviceName(): String
+    suspend fun setDeviceName(name: String)
+
     companion object {
         const val KEY_AUTO_SYNC = "sync.auto"
         const val KEY_PERIOD_MINUTES = "sync.periodMinutes"
         const val KEY_DISABLED_EMULATORS = "sync.disabledEmulators"
         const val KEY_BACKUP_KEEP = "backup.keep"
         const val KEY_CLOUD_KEEP = "cloud.keep"
+        const val KEY_DEVICE_NAME = "device.name"
 
         const val DEFAULT_PERIOD_MINUTES = 10
         val ALLOWED_PERIODS = listOf(0, 5, 10, 30, 60)
@@ -77,5 +88,9 @@ interface SettingsStore {
 
         fun normalizeCloudKeep(keep: Int): Int =
             if (keep in ALLOWED_CLOUD_KEEPS) keep else DEFAULT_CLOUD_KEEP
+
+        /** 设备名归一化（v0.3.39）：与上传/展示共用 [dev.savesync.mobile.domain.DeviceName.normalize]。 */
+        fun normalizeDeviceName(raw: String): String =
+            dev.savesync.mobile.domain.DeviceName.normalize(raw)
     }
 }

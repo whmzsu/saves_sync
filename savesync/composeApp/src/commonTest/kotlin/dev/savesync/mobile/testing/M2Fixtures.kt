@@ -287,6 +287,7 @@ class MemorySettingsStore(
     var disabled: Set<String> = emptySet(),
     var keep: Int = SettingsStore.DEFAULT_BACKUP_KEEP,
     var cloudKeep: Int = SettingsStore.DEFAULT_CLOUD_KEEP,
+    var deviceName: String = "",
 ) : SettingsStore {
     override suspend fun syncConfig(deviceId: String) = SyncConfig(
         periodMinutes = period,
@@ -309,6 +310,11 @@ class MemorySettingsStore(
 
     override suspend fun cloudKeep() = cloudKeep
     override suspend fun setCloudKeep(keep: Int) { this.cloudKeep = SettingsStore.normalizeCloudKeep(keep) }
+
+    override suspend fun deviceName() = deviceName
+    override suspend fun setDeviceName(name: String) {
+        deviceName = SettingsStore.normalizeDeviceName(name)
+    }
 }
 
 fun binding(

@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
+import dev.savesync.mobile.data.AndroidDeviceProfile
 import dev.savesync.mobile.data.AndroidProcessProbe
 import dev.savesync.mobile.data.AndroidClock
 import dev.savesync.mobile.data.AndroidCredentialStore
@@ -43,6 +44,7 @@ import dev.savesync.mobile.debug.M4TestScreen
 import dev.savesync.mobile.debug.GuardTestScreen
 import dev.savesync.mobile.debug.SelfTestScreen
 import dev.savesync.mobile.debug.SyncTestScreen
+import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.domain.TriggerSource
 import dev.savesync.mobile.emulator.WholeDirAdapter
@@ -489,6 +491,20 @@ class MainActivity : ComponentActivity() {
             },
             formatDateTime = { ts -> synchronized(fullFmt) { fullFmt.format(Date(ts)) } },
             deviceId = base.deviceId(),
+            // 设备名（v0.3.39）：系统机型名是默认值；设置页自定义存 app_setting，两者都先归一
+            deviceModelName = AndroidDeviceProfile.modelName(),
+            loadDeviceName = {
+                withContext(Dispatchers.IO) {
+                    DeviceName.resolve(settingsStore.deviceName(), AndroidDeviceProfile.modelName())
+                }
+            },
+            setDeviceName = { raw ->
+                withContext(Dispatchers.IO) {
+                    settingsStore.setDeviceName(raw)
+                    // 回读生效值：清空/纯空白时这里会变回系统机型名，界面显示的就是真实生效的那个
+                    DeviceName.resolve(settingsStore.deviceName(), AndroidDeviceProfile.modelName())
+                }
+            },
             localDayIndex = { ts -> localDayIndexOf(ts) },
             // 探针要写文件，明确切 IO——别占 Compose 的 main dispatcher
             revalidateBindings = { withContext(Dispatchers.IO) { scanService.revalidateAll() } },
@@ -530,6 +546,8 @@ class MainActivity : ComponentActivity() {
             backupKeep = settingsStore.backupKeep(),
             // 云端保留版本数（v1.49）：只在"这次真的传了东西"时用得上
             cloudKeep = settingsStore.cloudKeep(),
+            // 设备名（v0.3.39）：与横幅同源（设置页自定义 → 否则 Build.MODEL），写进设备清单
+            deviceName = DeviceName.resolve(settingsStore.deviceName(), AndroidDeviceProfile.modelName()),
         )
         val config = settingsStore.syncConfig(factory.deviceId())
         // 巡检顺带修目录健康（v1.23）：坏掉的根就地降级、回来的根重探恢复。
@@ -567,6 +585,7 @@ class MainActivity : ComponentActivity() {
             this, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
             backupKeep = settingsStore.backupKeep(),
             cloudKeep = settingsStore.cloudKeep(),
+            deviceName = DeviceName.resolve(settingsStore.deviceName(), AndroidDeviceProfile.modelName()),
         )
     }
 
@@ -584,6 +603,8 @@ class MainActivity : ComponentActivity() {
             this@MainActivity, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
             // 恢复也是"覆盖本地"，份数与自动同步共用同一个设置（v1.40）
             backupKeep = settingsStore.backupKeep(),
+            // 恢复完成也会发布本机清单（ManifestPublisher），名字要跟着带上
+            deviceName = DeviceName.resolve(settingsStore.deviceName(), AndroidDeviceProfile.modelName()),
         ).createPullService()
     }
 

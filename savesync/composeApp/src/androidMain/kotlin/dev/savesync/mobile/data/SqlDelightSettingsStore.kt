@@ -86,4 +86,17 @@ class SqlDelightSettingsStore(
     override suspend fun setCloudKeep(keep: Int) = withContext(Dispatchers.IO) {
         queries.put(SettingsStore.KEY_CLOUD_KEEP, SettingsStore.normalizeCloudKeep(keep).toString())
     }
+
+    override suspend fun deviceName(): String = withContext(Dispatchers.IO) {
+        SettingsStore.normalizeDeviceName(
+            queries.select(SettingsStore.KEY_DEVICE_NAME).executeAsOneOrNull().orEmpty()
+        )
+    }
+
+    override suspend fun setDeviceName(name: String) = withContext(Dispatchers.IO) {
+        val clean = SettingsStore.normalizeDeviceName(name)
+        // 空 = 恢复系统机型名：删键而不是存空串，存储里只留「用户真的自定义过」的名字
+        if (clean.isEmpty()) queries.delete(SettingsStore.KEY_DEVICE_NAME)
+        else queries.put(SettingsStore.KEY_DEVICE_NAME, clean)
+    }
 }

@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.sync.LocalPresence
@@ -61,6 +62,13 @@ private val LocalExactClock = compositionLocalOf<(Long) -> String> { { "" } }
 private val LocalCloudDelete = compositionLocalOf<((String, String) -> Unit)?> { null }
 
 /**
+ * 别的设备的名字（v0.3.39）：`设备目录名（短 ID）→ 设备名`，来自 [dev.savesync.mobile.sync.PullPlan.deviceNames]
+ * （进页枚举设备清单时顺手读到的）。空表 = 未升级 / 读不到，版本行退回「来自另一台设备（短ID）」。
+ * 与上面两个一样走局部传递，免得给四层组件都加参数。
+ */
+private val LocalDeviceNames = compositionLocalOf<Map<String, String>> { emptyMap() }
+
+/**
  * 从云端恢复（换机下拉，UI §4.9）。
  *
  * 默认只勾"本地没有"的；"本地已有不同版本"要人主动勾——覆盖别人的档是唯一不可逆的动作，
@@ -73,6 +81,8 @@ fun RestoreScreen(
     formatClock: (Long) -> String = { "" },
     /** 本机完整 deviceId；用于顶部显示 + 把本机上传的版本标出来。 */
     deviceId: String = "",
+    /** 本机生效设备名（v0.3.39）；空串 = 未注入，顶部横幅保持旧文案。 */
+    deviceName: String = "",
     /**
      * 与 [formatClock] 同义，但**带秒**（v1.68）。
      *
@@ -229,12 +239,13 @@ fun RestoreScreen(
                         }
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            LocalIdBanner(deviceId)
+                            LocalIdBanner(deviceId, deviceName)
                             // 精确时刻只往下递给"多版本"的版本行（见 [versionLine]）；
                             // 走局部传递而不是给 RestoreList/GroupCard/ItemRow 各加一个参数，
                             // 少改四处签名、也不会漏传某一层
                             CompositionLocalProvider(
                                 LocalExactClock provides formatClockExact,
+                                LocalDeviceNames provides state.plan?.deviceNames.orEmpty(),
                                 LocalCloudDelete provides (
                                     if (controller.canDeleteCloud && state.deletingKey == null) {
                                         { itemKey, versionKey -> confirmDelete = itemKey to versionKey }
@@ -260,18 +271,25 @@ private fun Centered(content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** 恢复页顶部横幅：告诉用户"本机 ID"，版本行里的"（本机）"标记才有对照。 */
+/** 恢复页顶部横幅：告诉用户"本机是谁（名字 + ID）"，版本行里的「来自本机 / 另一台设备」才有对照。 */
 @Composable
-private fun LocalIdBanner(deviceId: String) {
+private fun LocalIdBanner(deviceId: String, deviceName: String) {
     val short = DeviceLabel.shortId(deviceId)
     if (short.isEmpty()) return
+    // 本机名与本机上传到设备清单的 name 同源（v0.3.39）；名字为空时逐字保持旧文案
+    val name = DeviceName.display(deviceName)
+    val text = if (name.isEmpty()) {
+        "本机 ID：$short · 版本行写「来自本机」的是这台设备传的，写「另一台设备」的是别的设备传的"
+    } else {
+        "本机：$name · ID：$short · 版本行写「来自本机」的是这台设备传的，写「另一台设备」的是别的设备传的"
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         Text(
-            "本机 ID：$short · 版本行写「来自本机」的是这台设备传的，写「另一台设备」的是别的设备传的",
+            text,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -618,7 +636,7 @@ private fun versionLine(
     }
     val parts = mutableListOf("云端 $time")
     if (v.sizeBytes > 0) parts += sizeText(v.sizeBytes)
-    parts += DeviceLabel.sourceSuffix(v.deviceId, deviceId)
+    parts += DeviceLabel.sourceSuffix(v.deviceId, deviceId, LocalDeviceNames.current[v.deviceId])
     val p = v.platform
     when {
         p != null -> {

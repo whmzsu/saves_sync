@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.domain.CloudConfig
+import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.sync.BackupFile
 import dev.savesync.mobile.sync.BackupPlace
 import dev.savesync.mobile.sync.BackupRow
@@ -63,6 +65,12 @@ fun SettingsScreen(
     cloud: CloudConfig?,
     deviceId: String,
     appVersion: String,
+    /** 本机生效设备名（v0.3.39）：横幅与上传到设备清单的名字同源；可在此修改。 */
+    deviceName: String = "",
+    /** 系统机型名（默认设备名）；弹窗里「留空恢复默认」时显示给用户看。 */
+    deviceModelName: String = "",
+    /** 保存设备名：空串/纯空白 = 恢复系统机型名；实际生效值由调用方回写。 */
+    onDeviceNameChange: (String) -> Unit = {},
     onBack: () -> Unit,
     onOpenCloud: () -> Unit,
     onToggleAuto: (Boolean) -> Unit,
@@ -125,7 +133,13 @@ fun SettingsScreen(
             )
             CloudVersionSection(cloudKeep, onPickCloudKeep)
             EmulatorSection(state, onToggleEmulator)
-            DeviceSection(deviceId, appVersion)
+            DeviceSection(
+                deviceId = deviceId,
+                appVersion = appVersion,
+                deviceName = deviceName,
+                deviceModelName = deviceModelName,
+                onDeviceNameChange = onDeviceNameChange,
+            )
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -853,8 +867,40 @@ private fun EmulatorSection(state: HomeData, onToggleEmulator: (String, Boolean)
 }
 
 @Composable
-private fun DeviceSection(deviceId: String, appVersion: String) {
+private fun DeviceSection(
+    deviceId: String,
+    appVersion: String,
+    deviceName: String,
+    deviceModelName: String,
+    onDeviceNameChange: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
     SectionCard("本机") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "设备名称",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    deviceName.ifBlank { "未命名" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            TextButton(onClick = { editing = true }) { Text("修改") }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            // 三件事说清：在哪看得见、默认是什么、能改
+            "显示在恢复页顶部和版本行的「来自 …」里，也会随设备清单告知其它设备。" +
+                "默认用系统机型名" +
+                (if (deviceModelName.isNotBlank()) "（$deviceModelName）" else "") +
+                "，可改成自己认得的名。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
         val short = DeviceLabel.shortId(deviceId)
         InfoLine("本机 ID", short.ifEmpty { "未生成" })
         Spacer(Modifier.height(4.dp))
@@ -867,6 +913,57 @@ private fun DeviceSection(deviceId: String, appVersion: String) {
         Spacer(Modifier.height(10.dp))
         InfoLine("版本", appVersion.ifBlank { "—" })
     }
+
+    if (editing) {
+        DeviceNameDialog(
+            current = deviceName,
+            model = deviceModelName,
+            onDismiss = { editing = false },
+            onSave = {
+                editing = false
+                onDeviceNameChange(it)
+            },
+        )
+    }
+}
+
+/**
+ * 修改设备名（v0.3.39）：单行输入 + 两句实话（超长会截断；留空恢复系统机型名）。
+ * 不做本地校验拦截——归一化（去空白、截到 24 字符）由存储侧统一做，界面不另写一套。
+ */
+@Composable
+private fun DeviceNameDialog(
+    current: String,
+    model: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var text by remember(current) { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设备名称") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    label = { Text("名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "最多 ${DeviceName.MAX_LENGTH} 个字符，超出会截断。" +
+                        "留空保存 = 恢复系统机型名" +
+                        (if (model.isNotBlank()) "（$model）" else "") + "。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("保存") } },
+    )
 }
 
 @Composable

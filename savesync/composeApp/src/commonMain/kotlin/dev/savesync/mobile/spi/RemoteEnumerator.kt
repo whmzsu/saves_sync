@@ -38,6 +38,17 @@ interface RemoteEnumerator {
      * 清单是**索引不是事实**：它只回答"这个 gameId 在远端哪个目录"，版本与 checksum
      * 一律以 `list()` 的实时结果为准。所以清单损坏/缺失最多导致"换机下拉看不到旧数据"，
      * 不会导致拉错文件。
+     *
+     * @param name 本机设备名（v0.3.39，可空/空串 = 不写名字行，输出与老版本逐字节一致）。
      */
-    suspend fun publishManifest(deviceId: String, slots: List<RemoteSlotRef>): Result<Unit>
+    suspend fun publishManifest(deviceId: String, slots: List<RemoteSlotRef>, name: String = ""): Result<Unit>
+
+    /**
+     * 最近一次 [enumerateSlots] 顺手读到的「设备目录名（8 位短 ID）→ 设备名」映射（v0.3.39）。
+     *
+     * 键是 `devices/` 下的目录名（与版本里的 `deviceId` 短 ID 同一口径），不是清单里的完整 ID。
+     * 名字行缺失 / 为空 / 清单读不到 / 还没枚举过 → 该设备不在表里（调用方退回旧文案）。
+     * 不额外发请求；默认实现返回空表（老后端 / 单测假实现等价于未升级）。
+     */
+    suspend fun deviceNames(): Map<String, String> = emptyMap()
 }
