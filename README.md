@@ -6,6 +6,8 @@
 
 > 当前基线：**App 0.3.39（versionCode 42）· 架构 v1.85 · UI v0.54 · 单测 828 例全绿**。
 > 整链在多台真机验过（Redmi K80 至尊版 / razr 2022 / 双 MI MAX / RK3528 盒子），文件层与恢复链路可用；少量进度级往返见文末边界。
+>
+> 许可：**源代码 MIT**（见 [LICENSE](LICENSE)）；随包分发的离线游戏名库 `game-names.tsv`、图标与截图**不在 MIT 范围**，来源与条款见 [NOTICE.md](NOTICE.md)。
 
 ## 从哪开始
 
