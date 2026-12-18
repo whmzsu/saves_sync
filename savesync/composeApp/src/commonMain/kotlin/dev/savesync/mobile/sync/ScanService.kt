@@ -539,22 +539,14 @@ class ScanService(
             emptyList()
         }
         val evidence = evidenceOf(binding.path, slots)
-        // 自定义目录是「整个目录一份存档」：一级条目数/文件数都不再是拦截判据（0.3.41 取消文件数上限）。
-        // 一个真有几百上千个存档文件的目录看着很正常，不该拦着用户确认。
-        // 只保留总体积熔断（> MAX_CUSTOM_BYTES），防止把存储根/公共目录整个传上云。
-        val customBulk = if (adapter.id == WholeDirAdapter.ID) bulkOf(fs, binding.path) else null
-        val broad = if (customBulk != null) {
-            customBulk.second > MAX_CUSTOM_BYTES
-        } else {
-            evidence.entryCount > BROAD_ENTRY_LIMIT
-        }
-        val broadNote = when {
-            customBulk != null && customBulk.second > MAX_CUSTOM_BYTES ->
-                "这个目录共 ${mbText(customBulk.second)}，整个目录会作为一份存档上传；请确认路径是否正确"
-            broad -> "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
+        // 自定义目录是「整个目录一份存档」，不再做任何体量/数量拦截（0.3.41）：
+        // 文件数、一级条目数、总字节都不设上限——例如 NDS 直接绑 ROM 目录，体积很容易超几百 MB。
+        // 内置模拟器扫描根仍保留「一级条目 > BROAD_ENTRY_LIMIT 只挡自动确认」的宽目录提示。
+        val broad = adapter.id != WholeDirAdapter.ID && evidence.entryCount > BROAD_ENTRY_LIMIT
+        val broadNote = if (broad) {
+            "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
                 "请确认路径是否选到了存储根或公共目录"
-            else -> null
-        }
+        } else null
         return RootCandidate(
             binding = binding,
             evidence = evidence,
@@ -587,39 +579,9 @@ class ScanService(
 internal const val BROAD_ENTRY_LIMIT = 200
 
 /**
- * 自定义目录（整目录一份存档）的体量熔断（v1.35；文件数上限在 0.3.41 按用户要求取消）。
- *
- * 一级条目数与文件数对"整个目录"都没有判别力：一个真有几百上千个存档文件的目录很正常，
- * 不能因为文件多就拦着不让确认。现在只保留**总字节**上限：
- * 整目录会被整个传上云，选到存储根/公共目录时可能装进几十 GB。512 MB 对真实存档目录仍很远。
+ * 0.3.41：自定义目录（整目录一份存档）的体量熔断已整体取消
+ * （文件数、一级条目数、总字节均不再限制，NDS 绑 ROM 目录等大目录可直接确认）。
  */
-internal const val MAX_CUSTOM_BYTES = 512L * 1024 * 1024
-
-/**
- * 递归统计文件数与总字节。**不跟随符号链接**：`fs.list` 给的路径是实路径，
- * 且这里只用 `isDirectory` 判断，不会因为 loop 无限递归。
- */
-internal fun bulkOf(fs: FileOps, dir: String): Pair<Int, Long> {
-    var files = 0
-    var bytes = 0L
-    val stack = ArrayDeque<String>().apply { addLast(dir) }
-    while (stack.isNotEmpty()) {
-        val cur = stack.removeLast()
-        for (e in fs.list(cur) ?: emptyList()) {
-            if (e.isDirectory) stack.addLast(e.path) else {
-                files++
-                bytes += e.size
-            }
-        }
-    }
-    return files to bytes
-}
-
-/** 人类可读的体积（一位小数）。commonMain 没有 `String.format`，手算。 */
-internal fun mbText(bytes: Long): String {
-    val tenths = bytes * 10 / (1024 * 1024)
-    return "${tenths / 10}.${tenths % 10} MB"
-}
 
 
 /** 探针结论应用到绑定上的唯一写法，避免 probe/revalidate 两处字段漏改。 */
