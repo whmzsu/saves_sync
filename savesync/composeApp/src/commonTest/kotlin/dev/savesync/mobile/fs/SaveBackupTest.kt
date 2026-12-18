@@ -41,6 +41,22 @@ class SaveBackupTest {
     }
 
     @Test
+    fun `文件备份与回滚保留原始 mtime`() {
+        val t0 = 1_600_000_000_000L
+        val fs = MemoryFs()
+            .mkdir("/root/SAVEDATA/X")
+            .write("/root/SAVEDATA/X/PARAM.SFO", "OLD".encodeToByteArray(), t0)
+
+        val dest = SaveBackup.of(fs, "/root/SAVEDATA/X/PARAM.SFO", "/root", "SAVEDATA/X/PARAM.SFO", 1_000)!!
+        assertEquals(t0, fs.lastModified(dest), ".bak 复制要保留源时间")
+
+        fs.write("/root/SAVEDATA/X/PARAM.SFO", "NEW".encodeToByteArray(), 2_000L)
+        assertTrue(SaveBackup.restoreTo(fs, dest, "/root/SAVEDATA/X/PARAM.SFO"))
+        assertEquals("OLD", fs.readBytes("/root/SAVEDATA/X/PARAM.SFO")!!.decodeToString())
+        assertEquals(t0, fs.lastModified("/root/SAVEDATA/X/PARAM.SFO"), "回滚也要把原时间带回来（v0.3.44）")
+    }
+
+    @Test
     fun `源不存在时返回 null 而不是假装备份了`() {
         val fs = MemoryFs().mkdir("/root")
 

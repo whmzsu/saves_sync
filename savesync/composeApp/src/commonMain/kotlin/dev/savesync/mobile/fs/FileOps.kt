@@ -55,14 +55,37 @@ interface FileOps {
      * **搬运**而不是**读内容**：后者要求整份文件先驻留内存，一个 200MB 的即时存档
      * 会让备份这一步直接 OOM（而备份失败就等于不能覆盖）。平台实现应为流式。
      *
+     * **保留源的修改时间**（v0.3.44）：写回不是"新写一份文件"，而是把那一份原样放回去。
+     * PPSSPP 等模拟器的存档列表日期读的就是文件 mtime（PPSSPP 读 `PARAM.SFO`），
+     * 不保留的话每恢复一次，游戏里看到的保存时间就变成恢复时刻。备份 `.bak` 也走这里，
+     * 所以回滚同样保时间。[setLastModified] 失败不影响复制结果（时间戳是尽力而为）。
+     *
      * 失败时删除写了一半的目标文件并返回 `false`。
      */
     fun copyFile(from: String, to: String): Boolean {
         val bytes = readBytes(from) ?: return false
-        if (writeBytes(to, bytes)) return true
+        if (writeBytes(to, bytes)) {
+            val t = lastModified(from)
+            if (t > 0) setLastModified(to, t)
+            return true
+        }
         delete(to)
         return false
     }
+
+    /**
+     * 文件/目录的最后修改时间（epoch millis）；拿不到（不存在 / 无权限 / 平台不支持）返回 0，
+     * 与 [FsEntry.lastModified] 同义。默认 0 让只读替身不用逐个实现。
+     */
+    fun lastModified(path: String): Long = 0L
+
+    /**
+     * 设置最后修改时间（epoch millis）；`true` = 平台接受。默认不支持返回 `false`。
+     *
+     * 改造前安卓实现里只有调试自测用 `java.io.File.setLastModified`；现在恢复链要靠它
+     * 把 `PARAM.SFO` 等文件的原始时间写回去（v0.3.44）。
+     */
+    fun setLastModified(path: String, millis: Long): Boolean = false
 
     /** `null` = 目录不可读（**不是**"目录为空"）。这个区分是无权限场景的唯一线索。 */
     fun list(path: String): List<FsEntry>?
@@ -137,8 +160,10 @@ interface FileOps {
      */
     fun move(from: String, to: String): Boolean {
         if (from == to) return kind(from) == EntryKind.FILE
+        val t = lastModified(from)
         val bytes = readBytes(from) ?: return false
         if (!writeBytes(to, bytes)) return false
+        if (t > 0) setLastModified(to, t)
         delete(from)
         return true
     }

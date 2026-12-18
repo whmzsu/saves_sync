@@ -143,8 +143,10 @@ android {
         //          回退到 9 位基准标题 ID 查名称库（只换显示名，不改 gameId 与云端键）
         // 0.3.43 = melonDS 根免于「一级条目 > 200」宽目录拦截：其根就是 ROM 目录，
         //          600+ 个游戏时条目过千属正常形态，不能再因此禁用「确认使用」
-        versionCode = 46
-        versionName = "0.3.43"
+        // 0.3.44 = 保留原始文件 mtime：上传写槽位旁路时间表（.meta/<versionKey>），
+        //          恢复/本地回滚后把文件时间设回原值（PPSSPP 存档日期读 PARAM.SFO mtime）
+        versionCode = 47
+        versionName = "0.3.44"
     }
 
     signingConfigs {

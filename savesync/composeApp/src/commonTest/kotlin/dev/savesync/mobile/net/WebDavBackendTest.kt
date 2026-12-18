@@ -8,6 +8,7 @@ import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.fs.FileOps
 import dev.savesync.mobile.fs.FsEntry
 import dev.savesync.mobile.spi.RemoteSlotRef
+import dev.savesync.mobile.testing.MemoryFs
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -65,7 +66,7 @@ class WebDavBackendTest {
 
     private fun fsWith(path: String, bytes: ByteArray) = FakeFs().apply { files[path] = bytes }
 
-    private fun backend(dav: FakeDav, fs: FakeFs = FakeFs()) =
+    private fun backend(dav: FakeDav, fs: FileOps = FakeFs()) =
         WebDavBackend(
             http = HttpClient(dav.engine()),
             config = DavConfig(base, "admin", "test-pass"),
@@ -339,6 +340,111 @@ class WebDavBackendTest {
         )
         val r = b.download(remote, ResourceRef.FsPath("/local/x"))
         assertTrue(r.isFailure)
+    }
+
+    // ---------------------------------------------- 原始 mtime 旁路表（v0.3.44 方案 A）
+
+    private fun dirSlot() = SaveSlot(
+        game = GameIdentity(
+            platform = "psp",
+            gameId = gameId,
+            displayName = "テスト",
+            sourceEmulator = "ppsspp",
+        ),
+        kind = SlotKind.DIRECTORY,
+        relativePath = slotPath,
+        checksum = "",
+        sizeBytes = 0,
+        modifiedAt = 0,
+        localRef = ResourceRef.FsPath("/local/slot"),
+    )
+
+    @Test
+    fun `upload 单文件槽位写旁路时间表 下载时把 mtime 设回原值`() = runTest {
+        val dav = FakeDav()
+        val t0 = 1_600_000_000_000L
+        val src = MemoryFs().mkdir("/local").write("/local/x", "hello".toByteArray(), t0)
+        val checksum = backend(dav, src).upload(slot("hello".toByteArray()), ResourceRef.FsPath("/local/x")).getOrThrow()
+        val versionName = dav.files.keys.single { it.startsWith("$dirDecoded/v") }.substringAfterLast('/')
+        val metaPath = DavProtocol.metaUrl(gameId, slotPath, versionName)
+        assertEquals(
+            mapOf(SlotTimes.SINGLE_KEY to t0),
+            SlotTimes.decode(dav.files.getValue(metaPath).decodeToString()),
+            "时间表必须记录上传前的本地 mtime：${dav.files.keys}",
+        )
+
+        val dst = MemoryFs().mkdir("/dl")
+        val b2 = backend(dav, dst)
+        val remote = b2.list(gameId, slotPath).getOrThrow().single()
+        b2.download(remote, ResourceRef.FsPath("/dl/out.sav")).getOrThrow()
+
+        assertEquals("hello", dst.readBytes("/dl/out.sav")!!.decodeToString())
+        assertEquals(t0, dst.lastModified("/dl/out.sav"), "恢复出来的文件 mtime 必须是原值，不是下载时刻")
+        assertEquals(checksum.take(8), versionName.removeSuffix(".sav").split('-')[2], "旁路表不能改变版本名里的 checksum 段")
+    }
+
+    @Test
+    fun `download 没有时间表的旧版本照常恢复 不改时间`() = runTest {
+        val dav = FakeDav()
+        val content = "old-save".toByteArray()
+        val ck = sha256(content)
+        dav.putFile("$dirDecoded/v20261210T110301Z-abcdef12-${ck.take(8)}.sav", content)
+        val dst = MemoryFs().mkdir("/dl")
+        val b = backend(dav, dst)
+        val remote = b.list(gameId, slotPath).getOrThrow().single()
+
+        b.download(remote, ResourceRef.FsPath("/dl/out.sav")).getOrThrow()
+
+        assertEquals("old-save", dst.readBytes("/dl/out.sav")!!.decodeToString())
+        assertEquals(0L, dst.lastModified("/dl/out.sav"), "没表就什么都不设（生产上就是下载时刻，与改前一致）")
+    }
+
+    @Test
+    fun `upload 目录槽位记录每个文件的时间 下载恢复各自 mtime`() = runTest {
+        val dav = FakeDav()
+        val t1 = 1_600_000_000_000L
+        val t2 = 1_500_000_000_123L
+        val src = MemoryFs().mkdir("/local/slot").mkdir("/local/slot/sub")
+            .write("/local/slot/PARAM.SFO", "SFO".toByteArray(), t1)
+            .write("/local/slot/sub/DATA.BIN", "BIN".toByteArray(), t2)
+        val b = backend(dav, src)
+        b.upload(dirSlot(), ResourceRef.FsPath("/local/slot")).getOrThrow()
+
+        val versionName = dav.files.keys
+            .filter { it.startsWith("$dirDecoded/v") }
+            .map { it.removePrefix("$dirDecoded/").substringBefore('/') }
+            .distinct().single()
+        val meta = SlotTimes.decode(
+            dav.files.getValue(DavProtocol.metaUrl(gameId, slotPath, versionName)).decodeToString(),
+        )
+        assertEquals(mapOf("PARAM.SFO" to t1, "sub/DATA.BIN" to t2), meta)
+
+        val dst = MemoryFs().mkdir("/dl")
+        val b2 = backend(dav, dst)
+        val remote = b2.list(gameId, slotPath).getOrThrow().single()
+        b2.download(remote, ResourceRef.FsPath("/dl/target")).getOrThrow()
+
+        assertEquals("SFO", dst.readBytes("/dl/target/PARAM.SFO")!!.decodeToString())
+        assertEquals(t1, dst.lastModified("/dl/target/PARAM.SFO"))
+        assertEquals("BIN", dst.readBytes("/dl/target/sub/DATA.BIN")!!.decodeToString())
+        assertEquals(t2, dst.lastModified("/dl/target/sub/DATA.BIN"))
+    }
+
+    @Test
+    fun `archive 同时删掉该版本的时间表`() = runTest {
+        val dav = FakeDav()
+        val t0 = 1_600_000_000_000L
+        val src = MemoryFs().mkdir("/local").write("/local/x", "hello".toByteArray(), t0)
+        val b = backend(dav, src)
+        b.upload(slot("hello".toByteArray()), ResourceRef.FsPath("/local/x")).getOrThrow()
+        val versionName = dav.files.keys.single { it.startsWith("$dirDecoded/v") }.substringAfterLast('/')
+        val metaPath = DavProtocol.metaUrl(gameId, slotPath, versionName)
+        assertTrue(dav.files.containsKey(metaPath), "前提：时间表已写入")
+
+        val remote = b.list(gameId, slotPath).getOrThrow().single()
+        b.archive(remote).getOrThrow()
+
+        assertFalse(dav.files.containsKey(metaPath), "版本归档/删除后时间表不能留成孤儿：${dav.files.keys}")
     }
 
     // ---------------------------------------------------------------- archive
@@ -728,10 +834,23 @@ class WebDavBackendTest {
                 req.method.value == "MOVE" -> {
                     val dest = decode(DavXml.pathOf(req.headers["Destination"]!!))
                     val src = files[path]
-                    if (src == null) respondError(HttpStatusCode.NotFound) else {
+                    if (src != null) {
                         files[dest] = src
                         files.remove(path)
                         respond("", HttpStatusCode.Created)
+                    } else if (dirs.contains(path)) {
+                        // 目录型版本的 MOVE：整棵子树一起改名（真实服务端就是这样）
+                        val prefix = "$path/"
+                        for (k in files.keys.filter { it.startsWith(prefix) }) {
+                            files[dest + k.removePrefix(path)] = files.remove(k)!!
+                        }
+                        for (d in dirs.filter { it == path || it.startsWith(prefix) }.toList()) {
+                            dirs.remove(d)
+                            dirs += dest + d.removePrefix(path)
+                        }
+                        respond("", HttpStatusCode.Created)
+                    } else {
+                        respondError(HttpStatusCode.NotFound)
                     }
                 }
 
