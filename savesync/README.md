@@ -37,8 +37,12 @@ composeApp/
 cd savesync
 python g.py :composeApp:assembleDebug      # 产物 composeApp/build/outputs/apk/debug/
 python g.py :composeApp:testDebugUnitTest
-python g.py :composeApp:assembleRelease    # 签名包，需 local.properties 配好 keystore
+python g.py :composeApp:assembleRelease    # 签名包，需 local.properties 配好 keystore（或 SAVESYNC_* 环境变量）
 ```
+
+GitHub 上 push `master` 触发 `ci.yml`（单测 + debug/release 编译门禁，不读密钥）；发版推 `v*` tag 走
+`release.yml`（environment `release` 审批 + Secrets 注入 → 单测 + 签包 → 指纹/版本门禁 → GitHub Release）。
+发版步骤与密钥规则见 `../docs/发布与签名.md` §7。
 
 用 `g.py` 而不是 `./gradlew`：中文路径下 JDK 20 的 test worker 会把 classpath 解错
 （`ClassNotFoundException`，类实际已编译）。`g.py` 已自适应——纯 ASCII 路径直接调 `gradlew`，

@@ -1,0 +1,198 @@
+name: Release
+
+# 打 tag 触发（或手动指定已有 tag 复跑）：
+#   单测 → 用 environment `release` 的 Secrets 解码 keystore → 签 release 包 →
+#   复核证书指纹/包名/版本/非 debuggable → 创建 GitHub Release（APK + SHA256SUMS）。
+#
+# 密钥只在 environment `release` 上（需人工批准才注入）；ci.yml 与普通 PR 拿不到。
+# 本地发版不受影响：build.gradle.kts 仍是环境变量优先、local.properties 回落。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（形如 v0.3.33，必须已推送且与 versionName 一致）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      # tag 与源码版本必须一致；tag 必须在 master 历史里；同名 Release 已存在就拒绝。
+      - name: Validate tag, version and release state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "tag: $TAG"
+          case "$TAG" in v*) ;; *) echo "::error::tag 必须以 v 开头（如 v0.3.33）"; exit 1 ;; esac
+          VER=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' savesync/composeApp/build.gradle.kts)
+          VC=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' savesync/composeApp/build.gradle.kts)
+          [ -n "$VER" ] && [ -n "$VC" ] || { echo "::error::读不到 versionName / versionCode"; exit 1; }
+          echo "versionName=$VER versionCode=$VC"
+          [ "$TAG" = "v$VER" ] || { echo "::error::tag $TAG 与 versionName $VER 不一致"; exit 1; }
+          git fetch --no-tags origin master:refs/remotes/origin/master
+          git merge-base --is-ancestor HEAD origin/master || { echo "::error::tag 所在提交不在 master 历史里"; exit 1; }
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG 已存在，不能重复发布；请升版本号另打 tag"; exit 1
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "VC=$VC" >> "$GITHUB_ENV"
+
+      # 与 ci.yml 同一套工具链（JDK 20 / 预装 SDK + 显式装 build-tools）。
+      - name: Set up JDK 20
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '20'
+
+      - name: Install Android SDK components
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR=$(command -v sdkmanager 2>/dev/null || true)
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -1)
+          fi
+          [ -n "$SDKMGR" ] || { echo "::error::sdkmanager 未找到；SDK_ROOT=$SDK_ROOT"; exit 1; }
+          yes | "$SDKMGR" "platforms;android-35" "build-tools;37.0.0" "platform-tools"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('savesync/gradle/libs.versions.toml', 'savesync/gradle/wrapper/gradle-wrapper.properties', 'savesync/**/*.gradle.kts') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      # 只有到这里才碰密钥：keystore 解码到 runner 临时目录，口令经 GITHUB_ENV 传给 Gradle
+      # （Actions 自动掩码 secret 值）。不写 local.properties，不把任何东西写回仓库。
+      - name: Decode signing material from Secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::缺少 environment release 的 secret KEYSTORE_BASE64"; exit 1; }
+          [ -n "$STORE_PASSWORD" ] || { echo "::error::缺少 environment release 的 secret STORE_PASSWORD"; exit 1; }
+          umask 077
+          KS="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
+          {
+            echo "SAVESYNC_STORE_FILE=$KS"
+            echo "SAVESYNC_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "SAVESYNC_KEY_ALIAS=${KEY_ALIAS:-savesync}"
+            echo "SAVESYNC_KEY_PASSWORD=${KEY_PASSWORD:-$STORE_PASSWORD}"
+          } >> "$GITHUB_ENV"
+          echo "keystore → $KS ($(stat -c%s "$KS") bytes)"
+
+      - name: Unit tests + signed release build
+        working-directory: savesync
+        run: bash ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleRelease --no-daemon
+
+      - name: Test summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          files = glob.glob('savesync/composeApp/build/test-results/testDebugUnitTest/TEST-*.xml')
+          t = f = e = s = 0
+          for p in files:
+              r = ET.parse(p).getroot()
+              t += int(r.get('tests', 0)); f += int(r.get('failures', 0))
+              e += int(r.get('errors', 0)); s += int(r.get('skipped', 0))
+          line = f'单测 **{t}** 例 · 失败 {f} · 错误 {e} · 跳过 {s}\n'
+          print(line.strip())
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              out.write('## 测试结果\n\n' + line)
+          PY
+
+      # 发版硬门禁：证书指纹必须等于仓库里固化的公开指纹；包名/版本/非 debuggable 一致。
+      # 任何一项不过都失败，绝不发出未签名或换过 key 的包。
+      - name: Verify signature, fingerprint and version
+        run: |
+          set -euo pipefail
+          APK="savesync/composeApp/build/outputs/apk/release/composeApp-release.apk"
+          [ -f "$APK" ] || { echo "::error::没有签名的 release APK（$APK 不存在）"; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APKSIGNER="$BT/apksigner"
+          AAPT2="$BT/aapt2"
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERTS"
+          FP=$(printf '%s\n' "$CERTS" | sed -n 's/.*certificate SHA-256 digest: \([0-9a-fA-F]\{64\}\).*/\1/p' | head -1 | tr 'A-F' 'a-f')
+          EXPECTED=$(grep -v '^[[:space:]]*#' savesync/ci/release-certificate.sha256 | tr -d '[:space:]' | tr 'A-F' 'a-f')
+          [ -n "$EXPECTED" ] && [ "$FP" = "$EXPECTED" ] || {
+            echo "::error::签名指纹不匹配：期望 $EXPECTED，实际 $FP"; exit 1
+          }
+          echo "fingerprint OK: $FP"
+          "$APKSIGNER" verify --verbose "$APK" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" || {
+            echo "::error::缺少 v2 签名方案"; exit 1
+          }
+          BADGING=$("$AAPT2" dump badging "$APK")
+          echo "$BADGING" | grep -E "^package:" || true
+          echo "$BADGING" | grep -q "^package: name='dev.savesync.mobile'" || { echo "::error::包名不是 dev.savesync.mobile"; exit 1; }
+          echo "$BADGING" | grep -q "versionCode='$VC'" || { echo "::error::versionCode 不是 $VC"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='$VER'" || { echo "::error::versionName 不是 $VER"; exit 1; }
+          if echo "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::release 包带了 debuggable 标记"; exit 1
+          fi
+
+      - name: Prepare release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "savesync/composeApp/build/outputs/apk/release/composeApp-release.apk" "dist/SaveSync-$VER.apk"
+          (cd dist && sha256sum "SaveSync-$VER.apk" > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      # 发版说明：有 docs/releases/<tag>.md 就用它，否则让 GitHub 自动生成。
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -f "docs/releases/$TAG.md" ]; then
+            NOTES=(--notes-file "docs/releases/$TAG.md")
+          else
+            NOTES=(--generate-notes)
+          fi
+          gh release create "$TAG" "dist/SaveSync-$VER.apk" dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "SaveSync $VER" "${NOTES[@]}" --verify-tag
+
+      - name: Upload release assets as workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ github.run_id }}
+          path: dist/*
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # 无论成败都删掉 runner 上的 keystore。
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

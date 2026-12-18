@@ -1,0 +1,4 @@
+# SaveSync 发布签名证书（公开信息，不是秘密）：release APK 必须由这把 key 签出。
+# 来源：apksigner verify --print-certs（release APK）· 证书 DN=CN=SaveSync, OU=Personal, O=SaveSync
+# 换指纹 = 换应用身份（老用户只能卸载重装），release 工作流与本地验签都要对照这一行。
+8fcc9008043263e871958e6576487922de77a5f4ddfacdfb5bec217381685f81

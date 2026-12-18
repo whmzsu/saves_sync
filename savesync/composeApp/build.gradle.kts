@@ -10,8 +10,9 @@ plugins {
 }
 
 /**
- * release 签名参数从 `local.properties`（不提交版本库）读，缺一项就当"没有签名配置"：
- * `assembleRelease` 仍能出包，只是未签名、装不上。绝不把口令写进这个文件。
+ * release 签名参数优先读环境变量（CI 发版时由 GitHub Secrets 注入，runner 上不落
+ * local.properties），其次读 `local.properties`（不提交版本库）。缺一项就当"没有签名配置"：
+ * `assembleRelease` 仍能出包，只是未签名、装不上。绝不把口令写进版本库。
  *
  * keystore 放在仓库之外（`C:/Users/<user>/.savesync/savesync-release.jks`）：
  * 它一旦丢了，已安装的用户就再也装不上后续版本的升级包，而放在仓库里会被 `git clean -xdf` 带走。
@@ -20,8 +21,16 @@ val signProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
-val storeFileProp: String? = signProps.getProperty("savesync.storeFile")?.takeIf { it.isNotBlank() }
-val storePassProp: String? = signProps.getProperty("savesync.storePassword")?.takeIf { it.isNotBlank() }
+
+/** 环境变量优先、local.properties 回落；空串按"没配"处理。 */
+fun signSetting(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: signProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val storeFileProp: String? = signSetting("SAVESYNC_STORE_FILE", "savesync.storeFile")
+val storePassProp: String? = signSetting("SAVESYNC_STORE_PASSWORD", "savesync.storePassword")
+val keyAliasProp: String = signSetting("SAVESYNC_KEY_ALIAS", "savesync.keyAlias") ?: "savesync"
+val keyPassProp: String? = signSetting("SAVESYNC_KEY_PASSWORD", "savesync.keyPassword") ?: storePassProp
 val hasSigning = storeFileProp != null && storePassProp != null && file(storeFileProp).exists()
 
 kotlin {
@@ -124,8 +133,8 @@ android {
             create("release") {
                 storeFile = file(storeFileProp!!)
                 storePassword = storePassProp
-                keyAlias = signProps.getProperty("savesync.keyAlias", "savesync")
-                keyPassword = signProps.getProperty("savesync.keyPassword", storePassProp)
+                keyAlias = keyAliasProp
+                keyPassword = keyPassProp
             }
         }
     }

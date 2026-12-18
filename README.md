@@ -11,6 +11,7 @@
 
 | 你是谁 | 先看 |
 |---|---|
+| **直接安装 / 升级** | [Releases](https://github.com/whmzsu/saves_sync/releases) 下载 `SaveSync-<版本>.apk` + `SHA256SUMS`，先读 [`docs/用户指南.md`](docs/用户指南.md) |
 | **使用者**：怎么装、怎么配云盘、怎么同步、怎么换机 | [`docs/用户指南.md`](docs/用户指南.md) — 面向使用者的操作手册，含八家模拟器的专属约束与常见问题 |
 | **接手维护**：能力边界、代码地图、硬约束、已知坑、下一步 | [`docs/交接-项目现状.md`](docs/交接-项目现状.md) — **唯一权威现状描述** |
 | **改 UI / 加交互** | [`docs/用户旅程与UI设计.md`](docs/用户旅程与UI设计.md) + [`docs/设计-UI旅程优化.md`](docs/设计-UI旅程优化.md) |
@@ -28,7 +29,7 @@ RetroArch · melonDS · PPSSPP · Citra / Azahar（3DS）· DraStic（NDS）· A
 
 ```
 README.md              本文件：门面 + 文档导航
-.github/workflows/     GitHub Actions：push/PR 跑单测 + 编译门禁（不签 release 包）
+.github/workflows/     ci.yml：push/PR 单测 + 编译门禁；release.yml：推 v* tag 签包并发 GitHub Release
 savesync/              Compose Multiplatform App（工程说明见 savesync/README.md）
 docs/                  用户指南、设计/交接/决策文档、M0~M27 里程碑真机报告
   screenshots/         真机截图（用户指南与设计文档内嵌引用）
@@ -67,6 +68,7 @@ python g.py :composeApp:assembleRelease   # 签名包，需 local.properties 配
 ## 凭证
 
 签名 keystore 与口令**在仓库之外**（`C:\Users\whmzs\.savesync\`），丢了就无法发布覆盖升级包。移交方式见 [`docs/交接-凭证清单.md`](docs/交接-凭证清单.md)。
+CI 发版只在受保护的 GitHub environment `release` 里经 Secrets 注入（不是备份，也不挂仓库级），规则见 [`docs/发布与签名.md`](docs/发布与签名.md) §7。
 
 ## 已知边界
 
