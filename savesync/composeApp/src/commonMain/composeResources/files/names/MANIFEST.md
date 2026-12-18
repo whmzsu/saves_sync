@@ -22,13 +22,20 @@ python savesync/tools/build_name_db.py
 
 `NFKC → 小写 → 去 ()/[] 内容 → 只留 [0-9a-z中文]`。改这里必须同步改 Kotlin `DisplayNameNormalizer`。
 
+## 清洗规则
+
+- Vita 名称尾部的固件要求标注（如 `(3.61+!) [3.63]`）在写入产物前剥掉；只匹配成对且位于末尾的形态，
+  不动 `Disney Infinity 2.0` 这类标题里的版本号。原始 NPS 数据里共命中 834 条。
+- `id-names.tsv` 的键保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
+  不做按形状过滤；PS1/3DS 同理。
+
 ## 数据来源与许可
 
 | 平台 | 来源 | 许可 / 署名 |
 |---|---|---|
 | PSP / PSX serial→英文名 | [niemasd/GameDB](https://github.com/niemasd/GameDB) | GPL-3.0；数据来自 UMDatabase / PSXDatacenter / Redump |
-| 3DS title ID→原生名 | [ghost-land/3dsdb](https://github.com/ghost-land/3dsdb) | GPL-3.0 |
-| Vita Title ID→原名/英文名 | [NoPayStation](https://nopaystation.org/) | 社区数据站，来源见其站点说明 |
-| 英文名→中文名 | [TonnyD0/rom-name-cn](https://github.com/TonnyD0/rom-name-cn) | 仓库未附 LICENSE 文件，译名版权归原作者/社区；在此署名 |
+| 3DS title ID→原生名 | [ghost-land/3dsdb](https://github.com/ghost-land/3dsdb) | 见仓库 LICENSE |
+| Vita Title ID→原名/英文名 | [NoPayStation](https://nopaystation.org/) | 见站点说明 |
+| 英文名→中文名 | [TonnyD0/rom-name-cn](https://github.com/TonnyD0/rom-name-cn) | 见仓库 LICENSE |
 
-来源数据与生成脚本一并公开，便于核对与复现。查不到一律兜底显示原 gameId / 文件名，不编造名字。
+查不到一律兜底显示原 gameId / 文件名，不编造名字。

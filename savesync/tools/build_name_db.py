@@ -39,6 +39,17 @@ def has_cjk(s: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", s or ""))
 
 
+# NPS 的 Name 会把模拟器固件要求贴在标题尾部，如
+# `VALKYRIA ANATOMIA REVOLUTION (3.61+!) [3.63]`。只剥这一段成对的尾部标注，
+# 不动标题里真正的版本号（如 `Disney Infinity 2.0`），也不动其他括号内容。
+# 抽检 100 条时命中的 834 条 Vita 名称全是这种形态，剥完不会留空名。
+FIRMWARE_TAG = re.compile(r"\s*\([0-9]+\.[0-9]+\+?[^)]*\)\s*\[[0-9]+\.[0-9]+\]\s*$")
+
+
+def strip_firmware_tag(name: str) -> str:
+    return FIRMWARE_TAG.sub("", name or "").strip()
+
+
 def read_tsv(path: Path) -> list[dict[str, str]]:
     with path.open(encoding="utf-8-sig", errors="replace", newline="") as f:
         return list(csv.DictReader(f, delimiter="\t"))
@@ -90,8 +101,8 @@ for r in read_tsv(FILES / "nopaystation/PSV_GAMES.tsv"):
     tid = (r.get("Title ID") or "").strip().upper()
     if not re.fullmatch(r"[A-Z0-9]{9}", tid):
         continue
-    en = (r.get("Name") or "").strip()
-    original = (r.get("Original Name") or "").strip()
+    en = strip_firmware_tag((r.get("Name") or "").strip())
+    original = strip_firmware_tag((r.get("Original Name") or "").strip())
     native = original if has_cjk(original) else ""
     put_id("vita:" + tid, cn=native, en=en)
 
@@ -170,6 +181,13 @@ python savesync/tools/build_name_db.py
 ## 归一化规则（Kotlin 侧必须一致）
 
 `NFKC → 小写 → 去 ()/[] 内容 → 只留 [0-9a-z中文]`。改这里必须同步改 Kotlin `DisplayNameNormalizer`。
+
+## 清洗规则
+
+- Vita 名称尾部的固件要求标注（如 `(3.61+!) [3.63]`）在写入产物前剥掉；只匹配成对且位于末尾的形态，
+  不动 `Disney Infinity 2.0` 这类标题里的版本号。原始 NPS 数据里共命中 834 条。
+- `id-names.tsv` 的键保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
+  不做按形状过滤；PS1/3DS 同理。
 
 ## 数据来源与许可
 

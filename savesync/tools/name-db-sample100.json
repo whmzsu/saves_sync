@@ -1,0 +1,502 @@
+[
+ {
+  "gameId": "psp:UCJS10100",
+  "nameEn": "Gran Turismo",
+  "nameCn": "GT赛车"
+ },
+ {
+  "gameId": "psp:DCE INXS V3.0",
+  "nameEn": "INXS / V3.0",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULKS46096",
+  "nameEn": "Shin Sangoku Musou (BigHit Series)",
+  "nameCn": "真三国无双"
+ },
+ {
+  "gameId": "psp:ULET01021",
+  "nameEn": "Beaterator / BEATERATOR",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:PRJ17095UMD",
+  "nameEn": "Final Fantasy: Spirits Within",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:PSPL90001",
+  "nameEn": "Kidou Senshi Gundam: Giren no Yabou: Axis no Kyoui (Special Pack)",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:KOEI00094",
+  "nameEn": "Simulation W Pack",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULJS00255",
+  "nameEn": "Last Escort: Club Katze",
+  "nameCn": "最后的伴侣 - 猫之俱乐部"
+ },
+ {
+  "gameId": "psp:SLPM62365",
+  "nameEn": "Neverland Card War: Cardinal Arc: Konton no Fuusatsu",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULUS10320TEDL 021050",
+  "nameEn": "Pro Evolution Soccer 2008 / Pro Evolution Soccer 2008",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULAS42146",
+  "nameEn": "Need for Speed: Undercover",
+  "nameCn": "极品飞车 - 无间风云"
+ },
+ {
+  "gameId": "psp:ULJM05677",
+  "nameEn": "Momotaro Dentetsu Tag Match: Yuujou Doryoku Shouri no Maki!",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULES00157",
+  "nameEn": "NBA Live 06",
+  "nameCn": "NBA实况 06"
+ },
+ {
+  "gameId": "psp:ULJM05936",
+  "nameEn": "Code_18",
+  "nameCn": "Code_ 18 - 无限轮回"
+ },
+ {
+  "gameId": "psp:NPJH50353",
+  "nameEn": "Tales of the World: Radiant Mythology 3 (PSP the Best)",
+  "nameCn": "世界传说 - 光明神话 3"
+ },
+ {
+  "gameId": "psp:NPUZ00279",
+  "nameEn": "Idiot Squad",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULUS10271",
+  "nameEn": "Tales of the World: Radiant Mythology",
+  "nameCn": "世界传说 - 光明神话"
+ },
+ {
+  "gameId": "psp:UCJS18006",
+  "nameEn": "Saru! Get You! P!",
+  "nameCn": "捉猴啦 P！"
+ },
+ {
+  "gameId": "psp:ULES00398",
+  "nameEn": "Der Pate",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULUS10189",
+  "nameEn": "Snoopy vs. the Red Baron",
+  "nameCn": "史努比vs红男爵"
+ },
+ {
+  "gameId": "psp:UCUS90678UPDL 030640",
+  "nameEn": "Madden NFL 2012 / Madden 12",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULJS00059",
+  "nameEn": "Pilot ni Narou! Flying All Stars",
+  "nameCn": "飞行大考验 - 名机总动员"
+ },
+ {
+  "gameId": "psp:NPJH50908",
+  "nameEn": "Angelique Retour",
+  "nameCn": "安琪莉可 - 归来"
+ },
+ {
+  "gameId": "psp:ULJS00516",
+  "nameEn": "PachiPara Slot+ Pachi-Slot Daiku no Gen-San: Ikuze! Honoo no Gen-Matsuri-Hen",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:ULES01144",
+  "nameEn": "Midnight Club: L.A. Remix",
+  "nameCn": "湾岸午夜俱乐部 4 - 洛杉矶 复刻版"
+ },
+ {
+  "gameId": "psp:F124019UMDST",
+  "nameEn": "X-MEN",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:NPJH50127",
+  "nameEn": "Tokimeki Memorial 4",
+  "nameCn": "心跳回忆 4"
+ },
+ {
+  "gameId": "psp:ROSE00042",
+  "nameEn": "Shinigami Kagyou & Shinigami Shogyou (Twin Pack)",
+  "nameCn": ""
+ },
+ {
+  "gameId": "psp:UCAS40069",
+  "nameEn": "Valkyrie Profile: Lenneth",
+  "nameCn": "北欧女神 - 蕾娜斯"
+ },
+ {
+  "gameId": "psp:NPJH50619",
+  "nameEn": "Sol Trigger",
+  "nameCn": "灵魂触发者"
+ },
+ {
+  "gameId": "vita:PCSH10008",
+  "nameEn": "VALKYRIA: AZURE REVOLUTION (3.61+!) [3.63]",
+  "nameCn": "蒼藍革命之女武神"
+ },
+ {
+  "gameId": "vita:PCSE00209",
+  "nameEn": "Earth Defense Force 2017 Portable",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSE00850",
+  "nameEn": "Risk of Rain",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSC80022",
+  "nameEn": "NHK On Demand",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSE01226",
+  "nameEn": "Russian Subway Dogs",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG01083",
+  "nameEn": "Iwaihime -Matsuri- (3.61+!) [3.65]",
+  "nameCn": "祝姫 -祀-"
+ },
+ {
+  "gameId": "vita:PCSG01289",
+  "nameEn": "Gunka wo Haita Neko",
+  "nameCn": "軍靴をはいた猫"
+ },
+ {
+  "gameId": "vita:PCSG00211",
+  "nameEn": "三國志12対戦版",
+  "nameCn": "三國志12対戦版"
+ },
+ {
+  "gameId": "vita:PCSE00305",
+  "nameEn": "Dragon Ball Z: Battle of Z",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSB01270",
+  "nameEn": "Code: Realize ~Wintertide Miracles~",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSB00884",
+  "nameEn": "Earth Defense Force 2: Invaders from Planet Space",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSF00309",
+  "nameEn": "Disney Epic Mickey 2: The Power of Two (languages?)",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG00258",
+  "nameEn": "MeiQ",
+  "nameCn": "迷球 MeiQ"
+ },
+ {
+  "gameId": "vita:PCSB00912",
+  "nameEn": "Tachyon Project",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSB00166",
+  "nameEn": "SpyHunter",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSE00821",
+  "nameEn": "Paranautical Activity",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG00271",
+  "nameEn": "Princess Arthur",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG00119",
+  "nameEn": "Suugaku Rikiou: Chuukyuu Naka-2-Level",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSE00854",
+  "nameEn": "Corridor Z",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG00920",
+  "nameEn": "Super Robot Taisen V (3.61+!) [3.63]",
+  "nameCn": "スーパーロボット大戦V"
+ },
+ {
+  "gameId": "vita:PCSG00862",
+  "nameEn": "DYNAMIC CHORD feat.KYOHSO V edition (3.61+!) [3.63]",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSE00642",
+  "nameEn": "Scram Kitty DX",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG00852",
+  "nameEn": "Magic Kyun! Renaissance",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSE00286",
+  "nameEn": "Worms Revolution Extreme",
+  "nameCn": ""
+ },
+ {
+  "gameId": "vita:PCSG00238",
+  "nameEn": "Winning Post 8",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:00040000000ce100",
+  "nameEn": "Galaga™",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:0004000000149b00",
+  "nameEn": "ポケモン超不思議のダンジョン",
+  "nameCn": "ポケモン超不思議のダンジョン"
+ },
+ {
+  "gameId": "3ds:000400000005db00",
+  "nameEn": "鹿狩王",
+  "nameCn": "鹿狩王"
+ },
+ {
+  "gameId": "3ds:0004000000139e00",
+  "nameEn": "ピクロスe5",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:00040000000a0d00",
+  "nameEn": "Mega Man™ 3",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:00040000001afe00",
+  "nameEn": "Dangerous Road",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:0004000000092600",
+  "nameEn": "Deer Hunting King",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:00040000001d2100",
+  "nameEn": "デジコロ ケシカスくん Vol.015 究極の心理戦！ババァ抜き開始！！",
+  "nameCn": "デジコロ ケシカスくん Vol.015 究極の心理戦！ババァ抜き開始！！"
+ },
+ {
+  "gameId": "3ds:0004000000044600",
+  "nameEn": "Deca Sports Extreme",
+  "nameCn": "十项全能极限"
+ },
+ {
+  "gameId": "3ds:00040000000a2e00",
+  "nameEn": "Family Tennis 3D",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:0004000000175100",
+  "nameEn": "Hello Kitty's Magic Apron",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:00040000001dca00",
+  "nameEn": "Bricks Pinball",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:0004000000041a00",
+  "nameEn": "Super Mario Land™ 2: 6 Golden Coins™",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:0004000000109000",
+  "nameEn": "Doodle Jump Adventures",
+  "nameCn": "涂鸦跳跃冒险"
+ },
+ {
+  "gameId": "3ds:00040000001a3000",
+  "nameEn": "Doll Fashion Atelier",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:000400000f702f00",
+  "nameEn": "Donkey Kong Country 3: Dixie Kong's Double Trouble™",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:000400000f711000",
+  "nameEn": "UP UP BOT",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:0004000000087d00",
+  "nameEn": "Madagascar 3: The Video Game",
+  "nameCn": "马达加斯加 3"
+ },
+ {
+  "gameId": "3ds:00040000000b8f00",
+  "nameEn": "Gunman Clive",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:000400000f701400",
+  "nameEn": "Super Mario Kart™",
+  "nameCn": ""
+ },
+ {
+  "gameId": "3ds:00040000000fa900",
+  "nameEn": "グレコからの挑戦状! 計算の城とオバケたち たし算",
+  "nameCn": "グレコからの挑戦状! 計算の城とオバケたち たし算"
+ },
+ {
+  "gameId": "3ds:000400000018ca00",
+  "nameEn": "名探偵ピカチュウ ～新コンビ誕生～",
+  "nameCn": "名探偵ピカチュウ ～新コンビ誕生～"
+ },
+ {
+  "gameId": "3ds:000400000006d100",
+  "nameEn": "Luxor",
+  "nameCn": "宝石探秘 4 - 遗产"
+ },
+ {
+  "gameId": "3ds:00040000000f4b00",
+  "nameEn": "脱出アドベンチャー 悪夢の死神列車",
+  "nameCn": "脱出アドベンチャー 悪夢の死神列車"
+ },
+ {
+  "gameId": "3ds:0004000000035c00",
+  "nameEn": "Balloon Pop® 2",
+  "nameCn": ""
+ },
+ {
+  "gameId": "ps1:SCUS-94445",
+  "nameEn": "PlayStation Underground 3.3 (Disc 2)",
+  "nameCn": ""
+ },
+ {
+  "gameId": "ps1:SLPM-86638",
+  "nameEn": "Cross Tantei Monogatari 1: Zenpen",
+  "nameCn": "交叉侦探故事 - 跨侦探物语"
+ },
+ {
+  "gameId": "ps1:SLUS-00888",
+  "nameEn": "Worms Armageddon",
+  "nameCn": "百战天虫 - 虫虫危机"
+ },
+ {
+  "gameId": "ps1:SLPS-03358",
+  "nameEn": "Kids Station: Ponkickies 21 [Controller Set]",
+  "nameCn": ""
+ },
+ {
+  "gameId": "ps1:SLPS-02661",
+  "nameEn": "Brigandine: Grand Edition (Disc 1)",
+  "nameCn": "幻想大陆战记 加强版"
+ },
+ {
+  "gameId": "ps1:SCES-00441",
+  "nameEn": "Carnage Heart",
+  "nameCn": "杀戮之心"
+ },
+ {
+  "gameId": "ps1:SLPS-00853",
+  "nameEn": "Defeat Lightning",
+  "nameCn": "闪电竞速"
+ },
+ {
+  "gameId": "ps1:SLUS-01442",
+  "nameEn": "Big Bass Fishing",
+  "nameCn": "钓大鱼"
+ },
+ {
+  "gameId": "ps1:SLPM-80479",
+  "nameEn": "Dragon Quest Characters: Torneko no Daibouken 2: Fushigi no Dungeon",
+  "nameCn": "特鲁尼克大冒险 2"
+ },
+ {
+  "gameId": "ps1:SLUS-00080",
+  "nameEn": "Slamscape",
+  "nameCn": "满贯战机"
+ },
+ {
+  "gameId": "ps1:SLES-02996",
+  "nameEn": "Driver 2: Back on the Streets (Disc 1) (Rev 1)",
+  "nameCn": "车神 2"
+ },
+ {
+  "gameId": "ps1:SLUS-01217",
+  "nameEn": "RayCrisis: Series Termination",
+  "nameCn": "雷射危机"
+ },
+ {
+  "gameId": "ps1:SLPS-00522",
+  "nameEn": "Ranma ½: Battle Renaissance",
+  "nameCn": "乱马1/ 2 - 战斗复兴"
+ },
+ {
+  "gameId": "ps1:SLPM-86075",
+  "nameEn": "Jersey Devil no Daibouken",
+  "nameCn": "泽西恶魔"
+ },
+ {
+  "gameId": "ps1:SLES-02801",
+  "nameEn": "Alone in the Dark: The New Nightmare (Disc 1)",
+  "nameCn": "鬼屋魔影 4 - 新的噩梦"
+ },
+ {
+  "gameId": "ps1:SLPS-91039",
+  "nameEn": "Kindaichi Shounen no Jikenbo: Hihou-tou Arata naru Sangeki",
+  "nameCn": "金田一少年事件簿 - 悲报岛，新的悲剧"
+ },
+ {
+  "gameId": "ps1:SLPS-00783",
+  "nameEn": "Standby Say You!",
+  "nameCn": "随时待命"
+ },
+ {
+  "gameId": "ps1:EGWORD_VER_2.00_(JAPAN)",
+  "nameEn": "EGWord Ver 2.00 (Japan)",
+  "nameCn": ""
+ },
+ {
+  "gameId": "ps1:SLPS-03240",
+  "nameEn": "Growlanser (Disc 1)",
+  "nameCn": "梦幻骑士"
+ },
+ {
+  "gameId": "ps1:SLUS-01158",
+  "nameEn": "Persona 2: Eternal Punishment",
+  "nameCn": "女神异闻录 2 - 罚"
+ }
+]
