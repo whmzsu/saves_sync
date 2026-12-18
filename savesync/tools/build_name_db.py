@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""生成离线游戏名查找库（App 启动时读进 Map，查不到兜底原 ID）。
+"""生成离线游戏名查找库（App 启动时读进 Map，查不到兜底原 ID / 文件名）。
 
 输入：archive/name-db-raw/ 下四类第三方原始数据（不进 git，见根 .gitignore）。
-输出：composeResources/files/names/ 下三份产物（进 git）：
-  - id-names.tsv        gameId → 中文名 / 英文名 / 日文名（ID 固定的平台）
-  - name-localized.tsv  归一化英文名 → 中文名 / 英文名 / 日文名（文件名派生的平台）
-  - MANIFEST.md         来源、许可证、生成命令、条目数
+输出：composeResources/files/names/ 下产物（进 git）：
+  - game-names.tsv   平台 / ID / 归一化文件名 -> 中文名 / 英文名 / 日文名（单文件）
+  - MANIFEST.md      来源、许可证、生成命令、条目数
+
+列定义（0.3.36 起合并 id-names.tsv + name-localized.tsv）：
+  platform  id  nameKey  nameZh  nameEn  nameJa
+  - ID 行：platform = psp/ps1/vita/3ds，id = 平台内 ID（运行时拼 `platform:id`），nameKey 空
+  - 文件名行：platform = 源 CSV 所属平台 ID，id 空（源无标题 ID，不编造），
+    nameKey = 归一化英文名
+  同一英文名在不同平台各占一行，互不覆盖。
 
 重要：归一化规则必须与 Kotlin 侧 GameNames.normalize 完全一致，否则 join 不上：
   NFKC -> 小写 -> 去 ()/[] 内容 -> 只留 [0-9a-z中文]。
@@ -26,9 +32,54 @@ ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "archive/name-db-raw"
 FILES = ROOT / "savesync/composeApp/src/commonMain/composeResources/files"
 OUT = FILES / "names"
+OUT_FILE = OUT / "game-names.tsv"
 
-# 只保留 App 实际支持的平台，避免把 21MB 里用不上的 40 多个平台打进包
-WANTED_GAMEDB = {"PSP", "PSX", "PS2", "Switch"}
+# rom-name-cn 的 43 个 CSV -> 产物 platform 列。
+CSV_PLATFORMS: dict[str, str] = {
+    "Arcade - CPS1": "cps1",
+    "Arcade - CPS2": "cps2",
+    "Arcade - CPS3": "cps3",
+    "Arcade - NEOGEO": "neogeo",
+    "Atari - Atari 2600": "atari2600",
+    "Atari - Atari 5200": "atari5200",
+    "Atari - Atari 7800": "atari7800",
+    "Bandai - WonderSwan Color": "wonderswancolor",
+    "Bandai - WonderSwan": "wonderswan",
+    "Microsoft - MSX": "msx",
+    "Microsoft - MSX2": "msx2",
+    "NEC - PC Engine - TurboGrafx-16": "pcengine",
+    "NEC - PC Engine CD & TurboGrafx CD": "pcenginecd",
+    "NEC - PC Engine SuperGrafx": "supergrafx",
+    "Nintendo - Family Computer Disk System": "fds",
+    "Nintendo - Game & Watch": "gameandwatch",
+    "Nintendo - Game Boy Advance": "gba",
+    "Nintendo - Game Boy Color": "gbc",
+    "Nintendo - Game Boy": "gb",
+    "Nintendo - GameCube": "gc",
+    "Nintendo - New Nintendo 3DS": "n3ds",
+    "Nintendo - Nintendo 3DS": "3ds",
+    "Nintendo - Nintendo 64": "n64",
+    "Nintendo - Nintendo DS": "nds",
+    "Nintendo - Nintendo Entertainment System": "nes",
+    "Nintendo - Pokemon Mini": "pokemini",
+    "Nintendo - Sufami Turbo": "sufamiturbo",
+    "Nintendo - Super Nintendo Entertainment System": "snes",
+    "Nintendo - Virtual Boy": "virtualboy",
+    "Nintendo - Wii U": "wiiu",
+    "Nintendo - Wii": "wii",
+    "Panasonic - 3DO Interactive Multiplayer": "3do",
+    "SNK - NeoGeo Pocket Color": "ngpc",
+    "SNK - NeoGeo Pocket": "ngp",
+    "Sega - 32X": "sega32x",
+    "Sega - Dreamcast": "dreamcast",
+    "Sega - Game Gear": "gamegear",
+    "Sega - Master System - Mark III": "mastersystem",
+    "Sega - Mega CD & Sega CD": "segacd",
+    "Sega - Mega Drive - Genesis": "megadrive",
+    "Sega - Saturn": "saturn",
+    "Sony - PlayStation Portable": "psp",
+    "Sony - PlayStation": "ps1",
+}
 
 
 def norm(s: str) -> str:
@@ -70,7 +121,6 @@ def clean_vita_zh(s: str) -> str:
 # NPS 的 Name 会把模拟器固件要求贴在标题尾部，如
 # `VALKYRIA ANATOMIA REVOLUTION (3.61+!) [3.63]`。只剥这一段成对的尾部标注，
 # 不动标题里真正的版本号（如 `Disney Infinity 2.0`），也不动其他括号内容。
-# 抽检 100 条时命中的 834 条 Vita 名称全是这种形态，剥完不会留空名。
 FIRMWARE_TAG = re.compile(r"\s*\([0-9]+\.[0-9]+\+?[^)]*\)\s*\[[0-9]+\.[0-9]+\]\s*$")
 
 
@@ -89,7 +139,7 @@ def strip_serial(serial: str) -> str:
 
 
 def read_name_csv(path: Path) -> dict[str, tuple[str, str]]:
-    """归一化英文名 → (原名, 中文名)。原名用于 name-localized.tsv 的英文列。"""
+    """归一化英文名 → (原名, 中文名)。原名用于 nameEn。"""
     out: dict[str, tuple[str, str]] = {}
     with path.open(encoding="utf-8-sig", errors="replace", newline="") as f:
         for r in csv.DictReader(f):
@@ -100,8 +150,8 @@ def read_name_csv(path: Path) -> dict[str, tuple[str, str]]:
     return out
 
 
-# ---------------------------------------------------------------- id-names.tsv
-# gameId -> [中文名, 英文名, 日文名]；先写英文，再用中文/日文填，保证各列都有
+# ---------------------------------------------------------------- ID 行
+# 完整 gameId -> [中文名, 英文名, 日文名]；先写英文，再用中文/日文填，保证各列都有
 id_names: dict[str, list[str]] = {}
 
 
@@ -135,10 +185,10 @@ for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
     region = (r.get("Region") or "").strip().upper()
     if region == "JP" and has_cjk(name):
         put_id(gid, ja=name)
-    elif region == "ASIA" and is_chinese_text(name) and "體驗版" not in name and "體驗版" not in name:
+    elif region == "ASIA" and is_chinese_text(name) and "體驗版" not in name and "体验版" not in name:
         put_id(gid, zh=name)
 
-# 2) PS1：GameDB 的 serial 直接对上 DuckStation 快照键（记忆卡键是标题，走 name-localized）。
+# 2) PS1：GameDB 的 serial 直接对上 DuckStation 快照键（记忆卡键是标题，走 platform+nameKey）。
 ps1_cn = read_name_csv(RAW / "rom-name-cn/Sony - PlayStation.csv")
 for serial, en in json.loads((RAW / "gamedb/PSX.titles.json").read_text(encoding="utf-8")).items():
     hit = ps1_cn.get(norm(en), ("", ""))
@@ -204,42 +254,46 @@ for t in catalog.get("titles", []):
             elif region in {"CN", "HK", "TW"} and has_cjk(name):
                 put_id("3ds:" + tid, zh=name)
 
-# ---------------------------------------------------------------- name-localized.tsv
-# 归一化英文名 -> [中文名, 英文名, 日文名]，给文件名派生 gameId 的平台在运行时查
-name_localized: dict[str, list[str]] = {}
+# ---------------------------------------------------------------- 文件名派生行
+# (platform, nameKey) -> [中文名, 英文名, 日文名]。平台来自 CSV 所属主机，
+# 同名游戏在不同平台各占一行，不再被首见覆盖。
+name_localized: dict[tuple[str, str], list[str]] = {}
 for csv_path in sorted((RAW / "rom-name-cn").glob("*.csv")):
+    platform = CSV_PLATFORMS.get(csv_path.stem)
+    if platform is None:
+        raise SystemExit(f"未映射的 rom-name-cn 文件: {csv_path.name}")
     for key, (en, cn) in read_name_csv(csv_path).items():
-        row = name_localized.setdefault(key, ["", "", ""])
+        row = name_localized.setdefault((platform, key), ["", "", ""])
         if not row[0]:
             row[0] = cn
         if not row[1]:
             row[1] = en
 
 # 日文补充：rom-name-cn 只有中英两列，日文列从 NPS 与 3dsdb 的
-# 「英文名 → 日文原名」按归一化英文名精确 join；同一键出现多个不同日文名
-# （地区版/重制版撞名）时整键跳过，宁缺勿错。
-name_ja_join: dict[str, set[str]] = {}
+# 「英文名 → 日文原名」按归一化英文名精确 join；同一平台同一键出现多个
+# 不同日文名（地区版/重制版撞名）时跳过该键，宁缺勿错。
+name_ja_join: dict[tuple[str, str], set[str]] = {}
 
 
-def add_ja_join(en: str, ja: str) -> None:
+def add_ja_join(platform: str, en: str, ja: str) -> None:
     key = norm(en)
     if key and has_cjk(ja):
-        name_ja_join.setdefault(key, set()).add(ja)
+        name_ja_join.setdefault((platform, key), set()).add(ja)
 
 
 for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
     if (r.get("Region") or "").strip().upper() == "JP":
         nm = strip_firmware_tag((r.get("Name") or "").strip())
-        add_ja_join(nm, nm)
+        add_ja_join("psp", nm, nm)
 
 for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
     if (r.get("Region") or "").strip().upper() == "JP":
-        add_ja_join(strip_firmware_tag((r.get("Name") or "").strip()),
+        add_ja_join("ps1", strip_firmware_tag((r.get("Name") or "").strip()),
                     strip_firmware_tag((r.get("Original Name") or "").strip()))
 
 for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
     if (r.get("Region") or "").strip().upper() == "JP":
-        add_ja_join(strip_firmware_tag((r.get("Name") or "").strip()),
+        add_ja_join("vita", strip_firmware_tag((r.get("Name") or "").strip()),
                     strip_firmware_tag((r.get("Original Name") or "").strip()))
 
 for t in catalog.get("titles", []):
@@ -257,17 +311,20 @@ for t in catalog.get("titles", []):
                 en_names.add(nm)
     for en_name in en_names:
         for ja_name in jp_names:
-            add_ja_join(en_name, ja_name)
+            add_ja_join("3ds", en_name, ja_name)
+            add_ja_join("n3ds", en_name, ja_name)
 
-for key, row in name_localized.items():
+for (platform, key), row in name_localized.items():
     if row[2]:
         continue
-    cands = name_ja_join.get(key, set())
+    cands = name_ja_join.get((platform, key), set())
     if len(cands) == 1:
         row[2] = next(iter(cands))
 
 # ---------------------------------------------------------------- 输出
 OUT.mkdir(parents=True, exist_ok=True)
+for stale in (OUT / "id-names.tsv", OUT / "name-localized.tsv"):
+    stale.unlink(missing_ok=True)
 
 
 def write_tsv(path: Path, header: list[str], rows: list[list[str]]) -> None:
@@ -279,15 +336,32 @@ def write_tsv(path: Path, header: list[str], rows: list[list[str]]) -> None:
             f.write("\t".join(cells) + "\n")
 
 
-id_rows = [[gid, *v] for gid, v in sorted(id_names.items())]
-name_rows = [[k, *v] for k, v in sorted(name_localized.items())]
-write_tsv(OUT / "id-names.tsv", ["gameId", "nameZh", "nameEn", "nameJa"], id_rows)
-write_tsv(OUT / "name-localized.tsv", ["nameKey", "nameZh", "nameEn", "nameJa"], name_rows)
+id_rows: list[list[str]] = []
+for gid, names in id_names.items():
+    platform, gid_part = gid.split(":", 1)
+    id_rows.append([platform, gid_part, "", *names])
 
-id_zh = sum(1 for r in id_rows if r[1])
-id_ja = sum(1 for r in id_rows if r[3])
-loc_zh = sum(1 for r in name_rows if r[1])
-loc_ja = sum(1 for r in name_rows if r[3])
+name_rows: list[list[str]] = [
+    [platform, "", key, *names] for (platform, key), names in name_localized.items()
+]
+
+all_rows = id_rows + name_rows
+all_rows.sort(key=lambda r: (r[0], 0 if r[1] else 1, r[1] or r[2]))
+
+write_tsv(
+    OUT_FILE,
+    ["platform", "id", "nameKey", "nameZh", "nameEn", "nameJa"],
+    all_rows,
+)
+
+id_zh = sum(1 for r in id_rows if r[3])
+id_ja = sum(1 for r in id_rows if r[5])
+loc_zh = sum(1 for r in name_rows if r[3])
+loc_ja = sum(1 for r in name_rows if r[5])
+all_zh = id_zh + loc_zh
+all_ja = id_ja + loc_ja
+loc_platforms = sorted({r[0] for r in name_rows})
+
 manifest = f"""# 离线游戏名库（生成产物，进 git）
 
 由 `savesync/tools/build_name_db.py` 从第三方原始数据生成。原始数据归档在 `archive/name-db-raw/`，
@@ -303,13 +377,18 @@ python savesync/tools/build_name_db.py
 
 ## 产物
 
-| 文件 | 行数 | 有中文名 | 有日文名 | 用途 |
-|---|---:|---:|---:|---|
-| `id-names.tsv` | {len(id_rows)} | {id_zh} | {id_ja} | ID 固定平台：`psp:` / `ps1:` / `vita:` / `3ds:` |
-| `name-localized.tsv` | {len(name_rows)} | {loc_zh} | {loc_ja} | 文件名派生平台：`nds:` / `melonds:` / `retroarch:` 按归一化文件名查 |
+单文件 `game-names.tsv`：`platform ⇥ id ⇥ nameKey ⇥ nameZh ⇥ nameEn ⇥ nameJa`，共 {len(all_rows)} 行
+（中文 {all_zh}、日文 {all_ja}）。
 
-四列 TSV 均为 `nameZh / nameEn / nameJa`，**不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
+| 行类型 | 行数 | 有中文名 | 有日文名 | 键 |
+|---|---:|---:|---:|---|
+| ID 固定（`psp`/`ps1`/`vita`/`3ds`） | {len(id_rows)} | {id_zh} | {id_ja} | `platform` + `id`，`nameKey` 留空 |
+| 文件名派生（{", ".join(f"`{p}`" for p in loc_platforms)}） | {len(name_rows)} | {loc_zh} | {loc_ja} | `platform` + `nameKey`，`id` 留空（源无标题 ID，不编造） |
+
+`nameZh / nameEn / nameJa` **不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
 没有来源就留空。运行时按「界面语言命中 → 英文 → 中文 → 日文 → 原 ID / 文件名」选第一个非空列。
+文件名派生的同一英文名在不同平台各占一行；运行时先按当前平台查 `(platform, nameKey)`，
+再查全局同名（只有各平台三个名字完全一致才采用，冲突不猜）。
 
 ## 语言归属判据
 
@@ -321,8 +400,8 @@ python savesync/tools/build_name_db.py
   `製品版` 等商店后缀后，仍含汉字且不含假名/韩文才进中文列（纯英文/纯「製品版」/日韩文留空）。
 - 3DS：3dsdb release 的 `region=JP` 且名字含假名/汉字时进日文列；中文优先取 rom-name-cn，
   其次取 CN/HK/TW 地区的原生名；英文名沿用首次出现的 base name（与旧产物一致）。
-- `name-localized.tsv` 的日文列：rom-name-cn 只有中英两列，日文按归一化英文名从 NoPayStation 与 3dsdb
-  的「英文名 → 日文原名」精确 join；同一键出现多个不同日文名时整键跳过，宁缺勿错。
+- 文件名派生日文列：rom-name-cn 只有中英两列，日文按**同平台**归一化英文名从 NoPayStation 与 3dsdb
+  的「英文名 → 日文原名」精确 join；同一 `(platform, nameKey)` 出现多个不同日文名时跳过，宁缺勿错。
 
 ## 归一化规则（Kotlin 侧必须一致）
 
@@ -334,7 +413,7 @@ python savesync/tools/build_name_db.py
   不动 `Disney Infinity 2.0` 这类标题里的版本号。原始 NPS 数据里共命中 834 条。
 - Vita 中文列还会剥掉 `製品版` / `(中英韓文版)` 商店后缀，并只保留纯中文名；避免把商店商品名或
   日文/韩文原名误填进中文列。
-- `id-names.tsv` 的键保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
+- ID 行的 ID 保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
   不做按形状过滤；PS1/3DS 同理。
 
 ## 数据来源与许可
@@ -350,9 +429,13 @@ python savesync/tools/build_name_db.py
 """
 (OUT / "MANIFEST.md").write_text(manifest, encoding="utf-8", newline="\n")
 
-print(f"id-names.tsv: {len(id_rows)} 行（中文 {id_zh}，日文 {id_ja}）")
-print(f"name-localized.tsv: {len(name_rows)} 行")
+print(f"game-names.tsv: {len(all_rows)} 行（ID {len(id_rows)} / 文件名 {len(name_rows)}；"
+      f"中文 {all_zh}，日文 {all_ja}）")
 print(f"MANIFEST.md 已写入 {OUT}")
 for prefix in ("psp:", "ps1:", "vita:", "3ds:"):
-    rows = [r for r in id_rows if r[0].startswith(prefix)]
-    print(f"  {prefix} {len(rows)} 条，中文 {sum(1 for r in rows if r[1])}，日文 {sum(1 for r in rows if r[3])}")
+    rows = [r for r in all_rows if r[0] == prefix[:-1] and r[1]]
+    print(f"  {prefix} {len(rows)} 条，中文 {sum(1 for r in rows if r[3])}，日文 {sum(1 for r in rows if r[5])}")
+for p in loc_platforms:
+    rows = [r for r in name_rows if r[0] == p]
+    if p in ("nds", "ps1", "psp", "3ds", "n3ds", "snes"):
+        print(f"  {p} 文件名 {len(rows)} 条，中文 {sum(1 for r in rows if r[3])}，日文 {sum(1 for r in rows if r[5])}")

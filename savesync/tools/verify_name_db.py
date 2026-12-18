@@ -3,11 +3,11 @@
 
 用法（仓库根）：python savesync/tools/verify_name_db.py [--n 1000]
 
-口径：
-  1. 从 id-names.tsv 按平台分层随机抽 N 条（固定 seed，可复现）；
+口径（0.3.36 起单文件 game-names.tsv）：
+  1. 从 ID 行按平台分层随机抽 N 条（固定 seed，可复现）；
   2. 用 archive/name-db-raw/ 的原始数据独立复现生成规则，逐条比对
-     gameId / nameEn / nameZh / nameJa 四个字段；
-  3. 附带全量键差集，以及 name-localized.tsv 的全量回溯。
+     platform / id / nameZh / nameEn / nameJa；
+  3. 附带 ID 行全量键差集，以及文件名派生行（platform + nameKey）的全量回溯。
 规则必须与 savesync/tools/build_name_db.py 保持同步；改那边必须同步改这里。
 """
 from __future__ import annotations
@@ -32,6 +32,51 @@ SOURCES = {
     "ps1": "gamedb/PSX.titles.json",
     "vita": "nopaystation/PSV_GAMES.tsv",
     "3ds": "3dsdb/title_catalog.json",
+}
+CSV_PLATFORMS: dict[str, str] = {
+    "Arcade - CPS1": "cps1",
+    "Arcade - CPS2": "cps2",
+    "Arcade - CPS3": "cps3",
+    "Arcade - NEOGEO": "neogeo",
+    "Atari - Atari 2600": "atari2600",
+    "Atari - Atari 5200": "atari5200",
+    "Atari - Atari 7800": "atari7800",
+    "Bandai - WonderSwan Color": "wonderswancolor",
+    "Bandai - WonderSwan": "wonderswan",
+    "Microsoft - MSX": "msx",
+    "Microsoft - MSX2": "msx2",
+    "NEC - PC Engine - TurboGrafx-16": "pcengine",
+    "NEC - PC Engine CD & TurboGrafx CD": "pcenginecd",
+    "NEC - PC Engine SuperGrafx": "supergrafx",
+    "Nintendo - Family Computer Disk System": "fds",
+    "Nintendo - Game & Watch": "gameandwatch",
+    "Nintendo - Game Boy Advance": "gba",
+    "Nintendo - Game Boy Color": "gbc",
+    "Nintendo - Game Boy": "gb",
+    "Nintendo - GameCube": "gc",
+    "Nintendo - New Nintendo 3DS": "n3ds",
+    "Nintendo - Nintendo 3DS": "3ds",
+    "Nintendo - Nintendo 64": "n64",
+    "Nintendo - Nintendo DS": "nds",
+    "Nintendo - Nintendo Entertainment System": "nes",
+    "Nintendo - Pokemon Mini": "pokemini",
+    "Nintendo - Sufami Turbo": "sufamiturbo",
+    "Nintendo - Super Nintendo Entertainment System": "snes",
+    "Nintendo - Virtual Boy": "virtualboy",
+    "Nintendo - Wii U": "wiiu",
+    "Nintendo - Wii": "wii",
+    "Panasonic - 3DO Interactive Multiplayer": "3do",
+    "SNK - NeoGeo Pocket Color": "ngpc",
+    "SNK - NeoGeo Pocket": "ngp",
+    "Sega - 32X": "sega32x",
+    "Sega - Dreamcast": "dreamcast",
+    "Sega - Game Gear": "gamegear",
+    "Sega - Master System - Mark III": "mastersystem",
+    "Sega - Mega CD & Sega CD": "segacd",
+    "Sega - Mega Drive - Genesis": "megadrive",
+    "Sega - Saturn": "saturn",
+    "Sony - PlayStation Portable": "psp",
+    "Sony - PlayStation": "ps1",
 }
 
 
@@ -99,7 +144,7 @@ def put(box: dict, gid: str, *, en: str = "", zh: str = "", ja: str = "") -> Non
         row[2] = ja
 
 
-# ---------------------------------------------------------------- 原始数据复现
+# ---------------------------------------------------------------- ID 行复现
 orig: dict[str, list[str]] = {}
 
 psp_cn = read_name_csv(RAW / "rom-name-cn/Sony - PlayStation Portable.csv")
@@ -118,7 +163,7 @@ for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
     region = (r.get("Region") or "").strip().upper()
     if region == "JP" and has_cjk(name):
         put(orig, gid, ja=name)
-    elif region == "ASIA" and is_chinese_text(name) and "體驗版" not in name and "體驗版" not in name:
+    elif region == "ASIA" and is_chinese_text(name) and "體驗版" not in name and "体验版" not in name:
         put(orig, gid, zh=name)
 
 ps1_cn = read_name_csv(RAW / "rom-name-cn/Sony - PlayStation.csv")
@@ -157,8 +202,9 @@ for r in read_tsv(RAW / SOURCES["vita"]):
         if zh:
             put(orig, "vita:" + tid, zh=zh)
 
+catalog = json.loads((RAW / SOURCES["3ds"]).read_text(encoding="utf-8"))
 cn3 = read_name_csv(RAW / "rom-name-cn/Nintendo - Nintendo 3DS.csv")
-for t in json.loads((RAW / SOURCES["3ds"]).read_text(encoding="utf-8")).get("titles", []):
+for t in catalog.get("titles", []):
     for rels in (t.get("releases") or {}).values():
         for rel in rels:
             base = rel.get("base") or {}
@@ -178,11 +224,70 @@ for t in json.loads((RAW / SOURCES["3ds"]).read_text(encoding="utf-8")).get("tit
             elif region in {"CN", "HK", "TW"} and has_cjk(name):
                 put(orig, gid, zh=name)
 
-# ---------------------------------------------------------------- 抽样与逐条比对
-rows = read_tsv(NAMES / "id-names.tsv")
+# ---------------------------------------------------------------- 文件名派生行复现
+orig_loc: dict[tuple[str, str], list[str]] = {}
+for csv_path in sorted((RAW / "rom-name-cn").glob("*.csv")):
+    platform = CSV_PLATFORMS[csv_path.stem]
+    for key, (en, cn) in read_name_csv(csv_path).items():
+        row = orig_loc.setdefault((platform, key), ["", "", ""])
+        if not row[0]:
+            row[0] = cn
+        if not row[1]:
+            row[1] = en
+
+ja_join: dict[tuple[str, str], set[str]] = {}
+
+
+def add_ja(platform: str, en: str, ja: str) -> None:
+    key = norm(en)
+    if key and has_cjk(ja):
+        ja_join.setdefault((platform, key), set()).add(ja)
+
+
+for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        nm = strip_firmware_tag((r.get("Name") or "").strip())
+        add_ja("psp", nm, nm)
+for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        add_ja("ps1", strip_firmware_tag((r.get("Name") or "").strip()),
+               strip_firmware_tag((r.get("Original Name") or "").strip()))
+for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
+    if (r.get("Region") or "").strip().upper() == "JP":
+        add_ja("vita", strip_firmware_tag((r.get("Name") or "").strip()),
+               strip_firmware_tag((r.get("Original Name") or "").strip()))
+for t in catalog.get("titles", []):
+    jp_names, en_names = set(), set()
+    for reg, rels in (t.get("releases") or {}).items():
+        for rel in rels:
+            base = rel.get("base") or {}
+            tid = (base.get("tid") or "").lower()
+            if not re.fullmatch(r"00040000[0-9a-f]{8}", tid):
+                continue
+            nm = (base.get("name") or "").strip()
+            if reg == "JP" and has_cjk(nm):
+                jp_names.add(nm)
+            elif reg in {"US", "EU"} and nm:
+                en_names.add(nm)
+    for en_name in en_names:
+        for ja_name in jp_names:
+            add_ja("3ds", en_name, ja_name)
+            add_ja("n3ds", en_name, ja_name)
+
+for (platform, key), row in orig_loc.items():
+    if row[2]:
+        continue
+    cands = ja_join.get((platform, key), set())
+    if len(cands) == 1:
+        row[2] = next(iter(cands))
+
+# ---------------------------------------------------------------- 读取产物
+all_rows = read_tsv(NAMES / "game-names.tsv")
+rows = [r for r in all_rows if r.get("id")]
+loc_rows = [r for r in all_rows if r.get("nameKey")]
 by = defaultdict(list)
 for r in rows:
-    by[r["gameId"].split(":", 1)[0]].append(r)
+    by[r["platform"]].append(r)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--n", type=int, default=1000)
@@ -199,7 +304,7 @@ rnd = random.Random(SEED)
 sample = []
 for p in PLATFORMS:
     for r in rnd.sample(by[p], quota[p]):
-        gid = r["gameId"]
+        gid = f"{r['platform']}:{r['id']}"
         expected = orig.get(gid)
         if expected is None:
             status = "键不在原始数据"
@@ -215,86 +320,38 @@ for p in PLATFORMS:
             else:
                 status = "一致"
         sample.append({
-            "platform": p, "gameId": gid,
+            "platform": p, "id": r["id"], "gameId": gid,
             "nameEn": r["nameEn"], "nameZh": r["nameZh"], "nameJa": r["nameJa"],
             "expectedEn": exp[1], "expectedZh": exp[0], "expectedJa": exp[2],
             "status": status, "source": SOURCES[p],
         })
 
 counts = Counter((s["platform"], s["status"]) for s in sample)
+tot = Counter(s["status"] for s in sample)
 
 # ---------------------------------------------------------------- 全量差集
-prod_keys = {r["gameId"] for r in rows}
+prod_keys = {f"{r['platform']}:{r['id']}" for r in rows}
 extra = sorted(prod_keys - orig.keys())
 missing = sorted(orig.keys() - prod_keys)
 
-generic: dict[str, list[str]] = {}
-for path in sorted((RAW / "rom-name-cn").glob("*.csv")):
-    for k, (en, cn) in read_name_csv(path).items():
-        generic.setdefault(k, [cn, en])
-
-
-def add_ja_join(mp: dict[str, set[str]], en: str, ja: str) -> None:
-    key = norm(en)
-    if key and has_cjk(ja):
-        mp.setdefault(key, set()).add(ja)
-
-
-name_ja_join: dict[str, set[str]] = {}
-for r in read_tsv(RAW / "nopaystation/PSP_GAMES.tsv"):
-    if (r.get("Region") or "").strip().upper() == "JP":
-        nm = strip_firmware_tag((r.get("Name") or "").strip())
-        add_ja_join(name_ja_join, nm, nm)
-for r in read_tsv(RAW / "nopaystation/PSX_GAMES.tsv"):
-    if (r.get("Region") or "").strip().upper() == "JP":
-        add_ja_join(name_ja_join, strip_firmware_tag((r.get("Name") or "").strip()),
-                    strip_firmware_tag((r.get("Original Name") or "").strip()))
-for r in read_tsv(RAW / "nopaystation/PSV_GAMES.tsv"):
-    if (r.get("Region") or "").strip().upper() == "JP":
-        add_ja_join(name_ja_join, strip_firmware_tag((r.get("Name") or "").strip()),
-                    strip_firmware_tag((r.get("Original Name") or "").strip()))
-for t in json.loads((RAW / SOURCES["3ds"]).read_text(encoding="utf-8")).get("titles", []):
-    jp_names, en_names = set(), set()
-    for reg, rels in (t.get("releases") or {}).items():
-        for rel in rels:
-            base = rel.get("base") or {}
-            tid = (base.get("tid") or "").lower()
-            if not re.fullmatch(r"00040000[0-9a-f]{8}", tid):
-                continue
-            nm = (base.get("name") or "").strip()
-            if reg == "JP" and has_cjk(nm):
-                jp_names.add(nm)
-            elif reg in {"US", "EU"} and nm:
-                en_names.add(nm)
-    for en_name in en_names:
-        for ja_name in jp_names:
-            add_ja_join(name_ja_join, en_name, ja_name)
-
-name_rows = read_tsv(NAMES / "name-localized.tsv")
-
-
-def loc_ja(key: str) -> str:
-    cands = name_ja_join.get(key, set())
-    return next(iter(cands)) if len(cands) == 1 else ""
-
-
-nc_bad = [
-    r for r in name_rows
-    if generic.get(r["nameKey"], ["", ""])[0] != r["nameZh"]
-    or generic.get(r["nameKey"], ["", ""])[1] != r["nameEn"]
-    or loc_ja(r["nameKey"]) != r["nameJa"]
+prod_loc = {(r["platform"], r["nameKey"]): r for r in loc_rows}
+loc_extra = sorted(prod_loc.keys() - orig_loc.keys())
+loc_missing = sorted(orig_loc.keys() - prod_loc.keys())
+loc_bad = [
+    r for r in loc_rows
+    if (r["platform"], r["nameKey"]) not in orig_loc
+    or [r["nameZh"], r["nameEn"], r["nameJa"]] != orig_loc[(r["platform"], r["nameKey"])]
 ]
 
 # ---------------------------------------------------------------- 输出
 sample_path = ROOT / f"savesync/tools/name-db-sample{N}.json"
 sample_path.write_text(json.dumps(sample, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
 
-statuses = ("一致", "英文名不符", "中文名不符", "日文名不符", "键不在原始数据")
 lines = [
     "# 游戏名产物库 ↔ 原始数据校验",
     "",
-    f"> 从 `id-names.tsv`（{len(rows)} 行）按平台分层随机抽 **{N}** 条，seed `{SEED}`；",
-    "> 用原始数据独立复现生成规则，逐条比对 `gameId` / `nameEn` / `nameZh` / `nameJa`。",
+    f"> 从 `game-names.tsv` 的 ID 行（{len(rows)} 行）按平台分层随机抽 **{N}** 条，seed `{SEED}`；",
+    "> 用原始数据独立复现生成规则，逐条比对 `platform` / `id` / `nameEn` / `nameZh` / `nameJa`。",
     "> 校验脚本 `savesync/tools/verify_name_db.py`，样本 `savesync/tools/name-db-sample%d.json`。" % N,
     "",
     "## 结果",
@@ -307,7 +364,6 @@ for p in PLATFORMS:
         f"| {p} | {quota[p]} | {counts[(p,'一致')]} | {counts[(p,'英文名不符')]} | "
         f"{counts[(p,'中文名不符')]} | {counts[(p,'日文名不符')]} | {counts[(p,'键不在原始数据')]} |"
     )
-tot = Counter(s["status"] for s in sample)
 lines.append(
     f"| **合计** | **{len(sample)}** | **{tot['一致']}** | **{tot['英文名不符']}** | "
     f"**{tot['中文名不符']}** | **{tot['日文名不符']}** | **{tot['键不在原始数据']}** |"
@@ -316,22 +372,23 @@ lines += [
     "",
     "## 全量差集（附加）",
     "",
-    f"- 原始可复现键 {len(orig)}，产物键 {len(prod_keys)}：产物多 {len(extra)} 条，原始有而产物缺 {len(missing)} 条。",
-    f"- `name-localized.tsv` {len(name_rows)} 行，与 43 个原始 CSV 的中英列 + NPS/3dsdb 日文归并规则不一致 {len(nc_bad)} 行。",
+    f"- ID 行：原始可复现键 {len(orig)}，产物键 {len(prod_keys)}，产物多 {len(extra)} 条，原始有而产物缺 {len(missing)} 条。",
+    f"- 文件名派生行：原始 `(platform, nameKey)` {len(orig_loc)} 个，产物 {len(prod_loc)} 个，"
+    f"产物多 {len(loc_extra)}、缺 {len(loc_missing)}，三列不一致 {len(loc_bad)} 行。",
 ]
 if extra:
-    lines.append(f"- 产物多出的键（前 10）：{', '.join(extra[:10])}")
+    lines.append(f"- 产物多出的 ID（前 10）：{', '.join(extra[:10])}")
 if missing:
-    lines.append(f"- 产物缺失的键（前 10）：{', '.join(missing[:10])}")
+    lines.append(f"- 产物缺失的 ID（前 10）：{', '.join(missing[:10])}")
 lines += ["", "## 不一致明细", ""]
 bad = [s for s in sample if s["status"] != "一致"]
 if bad:
-    lines.append("| 平台 | gameId | 产物 En/Zh/Ja | 原始 En/Zh/Ja | 判定 |")
+    lines.append("| 平台 | id | 产物 En/Zh/Ja | 原始 En/Zh/Ja | 判定 |")
     lines.append("|---|---|---|---|---|")
     for s in bad[:40]:
         got = f"{s['nameEn']} / {s['nameZh']} / {s['nameJa']}"
         exp = f"{s['expectedEn']} / {s['expectedZh']} / {s['expectedJa']}"
-        lines.append(f"| {s['platform']} | `{s['gameId']}` | {got} | {exp} | {s['status']} |")
+        lines.append(f"| {s['platform']} | `{s['id']}` | {got} | {exp} | {s['status']} |")
     if len(bad) > 40:
         lines.append(f"| … | （其余 {len(bad) - 40} 条见样本 JSON） | | | |")
 else:
@@ -345,9 +402,8 @@ lines += [
     "- **不代表原始数据本身正确**。GameDB 混入 PS2 serial、3DS 注入 TID 这类源头噪声，另见",
     "  `docs/抽检-游戏名映射库-100.md` 的互联网交叉核对；那 100 条里确认的 1 条错配",
     "  （`psp:SLPM62365`）仍保留在产物中——PSP 的键是 `SAVEDATA/<目录名>`，按形状过滤会误删自制游戏。",
-    "- 日文列只来自原始数据里明确带 `Region=JP` 的名字（PS1 与 `name-localized` 走归一化英文名精确 join，",
-    "  多个不同日文名并存时跳过），没有来源时留空，**不是机器翻译**；跨平台按英文名 join 的条目",
-    "  仍可能受同名游戏影响，属于已知口径限制。",
+    "- 日文列只来自原始数据里明确带 `Region=JP` 的名字（PS1 与文件名派生行走同平台归一化英文名精确 join，",
+    "  多个不同日文名并存时跳过），没有来源时留空，**不是机器翻译**。",
     "- 判定规则与 `build_name_db.py` 同源，改生成规则时必须同步改本脚本，否则这里会退化成自证。",
 ]
 
@@ -357,4 +413,5 @@ report.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 print(f"sample: {N} 条 -> {sample_path}")
 print(f"report: {report}")
 print("status:", dict(tot))
-print(f"extra keys: {len(extra)}, missing keys: {len(missing)}, name-localized mismatches: {len(nc_bad)}")
+print(f"ID extra={len(extra)} missing={len(missing)}; "
+      f"nameKey extra={len(loc_extra)} missing={len(loc_missing)} mismatches={len(loc_bad)}")

@@ -128,8 +128,9 @@ android {
         // ④ ColorOS 的 `GET_INSTALLED_APPS` 是**运行时权限**（prot=dangerous），
         //    v1.79 起声明并在真有的机型上请求；用户拒绝才退回 KnownPackages 逐个查。
         // versionCode 每次发版必须 +1
-        versionCode = 38
-        versionName = "0.3.35"
+        // 0.3.36 = 游戏名库合并单文件 + 平台列（见 docs/设计-游戏显示名接入.md §4.5）
+        versionCode = 39
+        versionName = "0.3.36"
     }
 
     signingConfigs {
@@ -173,7 +174,7 @@ android {
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
     sourceSets["main"].res.srcDirs("src/androidMain/res")
     // v1.83：离线游戏名 TSV 从 commonMain 的 composeResources 挂进 Android assets 根。
-    // 只挂 names/ 子目录；平台侧用 context.assets.open("id-names.tsv") 读，
+    // 只挂 names/ 子目录；0.3.36 起平台侧用 context.assets.open("game-names.tsv") 读单文件，
     // 不引 compose.resources 依赖（本机离线缓存没有那个 artifact，加了就编译不过）。
     sourceSets["main"].assets.srcDirs("src/commonMain/composeResources/files/names")
     // Compose 自身也会把 composeResources/files/ 复制到 assets（带

@@ -6,36 +6,38 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * 游戏名接入判据测试（v1.83 / 0.3.35）。
+ * 游戏名接入判据测试（v1.84 / 0.3.36）。
  *
- * 样本取自 `savesync/tools/name-db-sample1000.json`（seed 20261218 的可复现抽检），
+ * 样本取自 `savesync/tools/name-db-sample1000.json` 与真实产物 `game-names.tsv`
+ * （单文件：platform / id / nameKey / nameZh / nameEn / nameJa），
  * 都是已经被 Python 侧 build/verify 两个脚本交叉验证过的真实条目。
  */
 class GameNamesTest {
 
-    private val ids = listOf(
-        "gameId\tnameZh\tnameEn\tnameJa",
-        // 以下 5 条摘自真实产物 id-names.tsv，不是测试自造的期望值
-        "psp:ULJM05440\t幻想高尔夫 - 魔法飞球 携带版\tFantasy Golf Pangya Portable\t",
-        "psp:ULUS10041\t侠盗猎车 - 自由城的故事\tGrand Theft Auto: Liberty City Stories\t",
-        "vita:PCSH10008\t蒼藍革命之女武神\tVALKYRIA: AZURE REVOLUTION\t",
-        "vita:PCSC00001\t\tEverybody's Golf 6\tみんなのGOLF 6",
-        "ps1:SLUS-01158\t女神异闻录 2 - 罚\tPersona 2: Eternal Punishment\t",
+    private val tsv = listOf(
+        "platform\tid\tnameKey\tnameZh\tnameEn\tnameJa",
+        // 以下 ID 行摘自真实产物，不是测试自造的期望值
+        "psp\tULJM05440\t\t幻想高尔夫 - 魔法飞球 携带版\tFantasy Golf Pangya Portable\t",
+        "psp\tULUS10041\t\t侠盗猎车 - 自由城的故事\tGrand Theft Auto: Liberty City Stories\t",
+        "vita\tPCSH10008\t\t蒼藍革命之女武神\tVALKYRIA: AZURE REVOLUTION\t",
+        "vita\tPCSC00001\t\t\tEverybody's Golf 6\tみんなのGOLF 6",
+        "ps1\tSLUS-01158\t\t女神异闻录 2 - 罚\tPersona 2: Eternal Punishment\t",
         // 判据专用合成行：只有日文名，用来验最后一级兜底（真实条目几乎都有英文名）
-        "custom:JAONLY\t\t\t日本語のみ",
+        "psp\tJAONLY\t\t\t\t日本語のみ",
+        // 文件名派生行：同一 nameKey 在不同平台各占一行（旧产物会互相覆盖）
+        "nds\t\tpokemonwhiteversion\t口袋妖怪 - 白\tPokemon - White Version (USA, Europe) (NDSi Enhanced)\t",
+        "snes\t\tsupermarioworld\t超级马里奥世界\tSuper Mario World (Europe)\t",
+        "megadrive\t\tsupermarioworld\t超级马里奥世界\tSuper Mario World (Taiwan) (En) (Unl)\t",
+        "snes\t\t101dalmatas\t101忠狗\t101 Dalmatas (USA) (Pirate)\t",
+        "atari2600\t\tassault\t突击\tAssault (USA)\t",
+        "ps1\t\tassault\t星河战队\tAssault (Europe) (En,Fr,De,Es,It)\t",
+        "3ds\t\t3dmahjongg\t3D麻将\t3D MahJongg (Europe) (En,Fr,De,Nl)\t上海3D",
     ).joinToString("\n")
 
-    private val names = listOf(
-        "nameKey\tnameZh\tnameEn\tnameJa",
-        "supermarioworld\t超级马力欧世界\tSuper Mario World\t",
-        "pokemonwhite\t宝可梦 白\tPokemon White\t",
-        "disneyinfinity20\t迪士尼无限 2.0\tDisney Infinity 2.0\t",
-    ).joinToString("\n")
-
-    private val db = GameNames.parse(ids, names)
-    private val dbEn = GameNames.parse(ids, names, GameNames.Language.EN)
-    private val dbJa = GameNames.parse(ids, names, GameNames.Language.JA)
-    private val dbOther = GameNames.parse(ids, names, GameNames.Language.OTHER)
+    private val db = GameNames.parse(tsv)
+    private val dbEn = GameNames.parse(tsv, GameNames.Language.EN)
+    private val dbJa = GameNames.parse(tsv, GameNames.Language.JA)
+    private val dbOther = GameNames.parse(tsv, GameNames.Language.OTHER)
 
     @Test
     fun `中文界面优先中文名 副标题给原 ID`() {
@@ -66,7 +68,7 @@ class GameNamesTest {
         // 其他语言界面 → 英文 → 中文 → 日文（这条有英文名，不会落到日文）
         assertEquals("Fantasy Golf Pangya Portable", dbOther.of("psp:ULJM05440", "ULJM05440").title)
         assertEquals("Everybody's Golf 6", dbOther.of("vita:PCSC00001", "PCSC00001").title)
-        assertEquals("日本語のみ", dbOther.of("custom:JAONLY", "JAONLY").title)
+        assertEquals("日本語のみ", dbOther.of("psp:JAONLY", "JAONLY").title)
     }
 
     @Test
@@ -101,9 +103,43 @@ class GameNamesTest {
     }
 
     @Test
-    fun `文件名派生平台走归一化 name-localized`() {
-        assertEquals("宝可梦 白", db.of("nds:Pokemon White", "Pokemon White").title)
-        assertEquals("Pokemon White", dbEn.of("nds:Pokemon White", "Pokemon White").title)
+    fun `文件名派生平台按数据平台命中 不再被其它平台覆盖`() {
+        assertEquals("口袋妖怪 - 白", db.of("nds:Pokemon - White Version (USA, Europe) (NDSi Enhanced)",
+            "Pokemon - White Version (USA, Europe) (NDSi Enhanced)").title)
+        // melonDS 与 nds 共用 NDS 名字表
+        assertEquals("口袋妖怪 - 白", db.of("melonds:Pokemon - White Version (USA, Europe) (NDSi Enhanced)",
+            "Pokemon - White Version (USA, Europe) (NDSi Enhanced)").title)
+        // 带扩展名的文件名：第二步去掉扩展名后命中
+        assertEquals("口袋妖怪 - 白", db.of("nds:Pokemon - White Version (USA, Europe) (NDSi Enhanced).nds",
+            "Pokemon - White Version (USA, Europe) (NDSi Enhanced).nds").title)
+        // 同一 nameKey 在 ps1 / atari2600 的中文名不同：ps1 查自己的行
+        assertEquals("星河战队", db.of("ps1:assault", "assault").title)
+        // NDS 没有 assault 行，且全局多平台冲突 → 不猜，回落原名
+        assertEquals("assault", db.of("nds:assault", "assault").title)
+    }
+
+    @Test
+    fun `RetroArch 先按 core 前缀剥离并用 gameId 末段兜底`() {
+        val got = db.of("retroarch:snes9x/101 Dalmatas (USA) (Pirate)",
+            "snes9x · 101 Dalmatas (USA) (Pirate)")
+        assertEquals("101忠狗", got.title)
+        assertEquals("snes9x · 101 Dalmatas (USA) (Pirate)", got.original)
+        // 同名跨平台冲突（supermarioworld 两个平台的英文名不同）→ 不猜
+        val ambiguous = db.of("retroarch:bsnes/supermarioworld", "bsnes · supermarioworld")
+        assertEquals("bsnes · supermarioworld", ambiguous.title)
+        assertNull(ambiguous.original)
+    }
+
+    @Test
+    fun `文件名派生行日文列同样按语言选取`() {
+        assertEquals("上海3D", dbJa.of("3ds:3D MahJongg (Europe) (En,Fr,De,Nl)",
+            "3D MahJongg (Europe) (En,Fr,De,Nl)").title)
+    }
+
+    @Test
+    fun `custom 与 ps2 不查库 名字即身份`() {
+        assertEquals("101dalmatas", db.of("custom:101dalmatas", "101dalmatas").title)
+        assertEquals("memcards", db.of("ps2:memcards", "memcards").title)
     }
 
     @Test
@@ -126,10 +162,10 @@ class GameNamesTest {
 
     @Test
     fun `转义字段能反转义`() {
-        val tsv = "gameId\tnameZh\tnameEn\tnameJa\n" +
-            "custom:A\t名字\\t带tab\tName\\nWith\\tEscape\t\n"
-        val parsed = GameNames.parse(tsv, "nameKey\tnameZh\tnameEn\tnameJa\n")
-        val got = parsed.of("custom:A", "A")
+        val escaped = "platform\tid\tnameKey\tnameZh\tnameEn\tnameJa\n" +
+            "psp\tA\t\t名字\\t带tab\tName\\nWith\\tEscape\t\n"
+        val parsed = GameNames.parse(escaped)
+        val got = parsed.of("psp:A", "A")
         assertEquals("名字\t带tab", got.title)
     }
 
@@ -144,8 +180,7 @@ class GameNamesTest {
     @Test
     fun `标题与原名相同时不留副标题 避免两行一样`() {
         val same = GameNames.parse(
-            "gameId\tnameZh\tnameEn\tnameJa\npsp:X\tULJM05440\t\t\n",
-            "nameKey\tnameZh\tnameEn\tnameJa\n",
+            "platform\tid\tnameKey\tnameZh\tnameEn\tnameJa\npsp\tX\t\tULJM05440\t\t\n",
         ).of("psp:X", "ULJM05440")
         assertEquals("ULJM05440", same.title)
         assertNull(same.original)

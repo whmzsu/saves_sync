@@ -13,13 +13,18 @@ python savesync/tools/build_name_db.py
 
 ## 产物
 
-| 文件 | 行数 | 有中文名 | 有日文名 | 用途 |
-|---|---:|---:|---:|---|
-| `id-names.tsv` | 28660 | 15982 | 3619 | ID 固定平台：`psp:` / `ps1:` / `vita:` / `3ds:` |
-| `name-localized.tsv` | 27378 | 27378 | 490 | 文件名派生平台：`nds:` / `melonds:` / `retroarch:` 按归一化文件名查 |
+单文件 `game-names.tsv`：`platform ⇥ id ⇥ nameKey ⇥ nameZh ⇥ nameEn ⇥ nameJa`，共 60283 行
+（中文 47605、日文 3989）。
 
-四列 TSV 均为 `nameZh / nameEn / nameJa`，**不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
+| 行类型 | 行数 | 有中文名 | 有日文名 | 键 |
+|---|---:|---:|---:|---|
+| ID 固定（`psp`/`ps1`/`vita`/`3ds`） | 28660 | 15982 | 3619 | `platform` + `id`，`nameKey` 留空 |
+| 文件名派生（`3do`, `3ds`, `atari2600`, `atari5200`, `atari7800`, `gameandwatch`, `gamegear`, `gb`, `gba`, `gbc`, `gc`, `mastersystem`, `megadrive`, `msx`, `n64`, `nds`, `nes`, `ngp`, `ngpc`, `pcengine`, `pcenginecd`, `pokemini`, `ps1`, `psp`, `sega32x`, `segacd`, `snes`, `sufamiturbo`, `supergrafx`, `virtualboy`, `wii`, `wiiu`, `wonderswan`, `wonderswancolor`） | 31623 | 31623 | 370 | `platform` + `nameKey`，`id` 留空（源无标题 ID，不编造） |
+
+`nameZh / nameEn / nameJa` **不是三份翻译**：只有原始数据源明确给出对应语言的名字时才填，
 没有来源就留空。运行时按「界面语言命中 → 英文 → 中文 → 日文 → 原 ID / 文件名」选第一个非空列。
+文件名派生的同一英文名在不同平台各占一行；运行时先按当前平台查 `(platform, nameKey)`，
+再查全局同名（只有各平台三个名字完全一致才采用，冲突不猜）。
 
 ## 语言归属判据
 
@@ -31,8 +36,8 @@ python savesync/tools/build_name_db.py
   `製品版` 等商店后缀后，仍含汉字且不含假名/韩文才进中文列（纯英文/纯「製品版」/日韩文留空）。
 - 3DS：3dsdb release 的 `region=JP` 且名字含假名/汉字时进日文列；中文优先取 rom-name-cn，
   其次取 CN/HK/TW 地区的原生名；英文名沿用首次出现的 base name（与旧产物一致）。
-- `name-localized.tsv` 的日文列：rom-name-cn 只有中英两列，日文按归一化英文名从 NoPayStation 与 3dsdb
-  的「英文名 → 日文原名」精确 join；同一键出现多个不同日文名时整键跳过，宁缺勿错。
+- 文件名派生日文列：rom-name-cn 只有中英两列，日文按**同平台**归一化英文名从 NoPayStation 与 3dsdb
+  的「英文名 → 日文原名」精确 join；同一 `(platform, nameKey)` 出现多个不同日文名时跳过，宁缺勿错。
 
 ## 归一化规则（Kotlin 侧必须一致）
 
@@ -44,7 +49,7 @@ python savesync/tools/build_name_db.py
   不动 `Disney Infinity 2.0` 这类标题里的版本号。原始 NPS 数据里共命中 834 条。
 - Vita 中文列还会剥掉 `製品版` / `(中英韓文版)` 商店后缀，并只保留纯中文名；避免把商店商品名或
   日文/韩文原名误填进中文列。
-- `id-names.tsv` 的键保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
+- ID 行的 ID 保持原样：PSP 用 `SAVEDATA/<目录名>`，非标准 serial 也可能是自制游戏的真实目录名，
   不做按形状过滤；PS1/3DS 同理。
 
 ## 数据来源与许可
