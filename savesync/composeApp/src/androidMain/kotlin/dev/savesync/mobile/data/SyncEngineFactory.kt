@@ -58,8 +58,11 @@ class SyncEngineFactory(
     private val fs = AndroidFileOps()
     private val inventory = AndroidPackageInventory(context)
     private val reboot = SharedPrefsRebootDetector(db.appSettingQueries)
-    /** 离线游戏名库（v1.82）：每个工厂实例读一次，恢复页与待确认页共用同一份判据。 */
-    private val gameNames = AndroidGameNames.load(context)
+    /**
+     * 离线游戏名库（v1.82）：进程级缓存（[AndroidGameNames]），首次真正用到才读盘解析，
+     * 不再随每个工厂实例构造都重读 4.8MB；恢复页与待确认页共用同一判据。
+     */
+    private val gameNames by lazy { AndroidGameNames.load(context) }
 
     /** 加新模拟器只需 `adapters += XxxAdapter(...)`。 */
     private val adapters: List<EmulatorAdapter> = listOf(

@@ -129,8 +129,10 @@ android {
         //    v1.79 起声明并在真有的机型上请求；用户拒绝才退回 KnownPackages 逐个查。
         // versionCode 每次发版必须 +1
         // 0.3.36 = 游戏名库合并单文件 + 平台列（见 docs/设计-游戏显示名接入.md §4.5）
-        versionCode = 39
-        versionName = "0.3.36"
+        // 0.3.37 = 名称库加载性能：进程缓存 + 工厂延迟加载 + 恢复/待确认 service 移出主线程
+        //          （见 docs/设计-名称库加载性能.md；数据与检索规则不变）
+        versionCode = 40
+        versionName = "0.3.37"
     }
 
     signingConfigs {

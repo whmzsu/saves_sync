@@ -576,11 +576,12 @@ class MainActivity : ComponentActivity() {
         configStore: SqlDelightCloudConfigStore,
         credentials: AndroidCredentialStore,
         settingsStore: SqlDelightSettingsStore,
-    ): CloudPullService? {
-        val cfg = configStore.load() ?: return null
-        val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)?.takeIf { it.isNotEmpty() } ?: return null
-        return SyncEngineFactory(
-            this, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
+    ): CloudPullService? = withContext(Dispatchers.IO) {
+        val cfg = configStore.load() ?: return@withContext null
+        val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)?.takeIf { it.isNotEmpty() }
+            ?: return@withContext null
+        SyncEngineFactory(
+            this@MainActivity, database, http, DavConfig(cfg.baseUrl, cfg.username, password),
             // 恢复也是"覆盖本地"，份数与自动同步共用同一个设置（v1.40）
             backupKeep = settingsStore.backupKeep(),
         ).createPullService()
@@ -598,7 +599,7 @@ class MainActivity : ComponentActivity() {
         configStore: SqlDelightCloudConfigStore,
         credentials: AndroidCredentialStore,
         settingsStore: SqlDelightSettingsStore,
-    ): PendingService {
+    ): PendingService = withContext(Dispatchers.IO) {
         val cfg = configStore.load()
         val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)?.takeIf { it.isNotEmpty() }
         val dav = if (cfg != null && password != null) {
@@ -606,8 +607,8 @@ class MainActivity : ComponentActivity() {
         } else {
             null
         }
-        return SyncEngineFactory(
-            this, database, http, dav,
+        SyncEngineFactory(
+            this@MainActivity, database, http, dav,
             backupKeep = settingsStore.backupKeep(),
             cloudKeep = settingsStore.cloudKeep(),
         ).createPendingService()
