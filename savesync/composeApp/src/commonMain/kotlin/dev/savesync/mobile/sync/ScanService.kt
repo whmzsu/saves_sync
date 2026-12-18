@@ -539,16 +539,16 @@ class ScanService(
             emptyList()
         }
         val evidence = evidenceOf(binding.path, slots)
-        // 自定义目录是「整个目录一份存档」，一级条目数不再是有效判据——
-        // 一个真有 20 个游戏存档的目录看着很正常。这里改用**体量**：
-        // 整目录会被整个传上云，选到 /sdcard 这种根时一级条目也许不多，但文件数/体积会爆
+        // 自定义目录是「整个目录一份存档」：一级条目数/文件数都不再是拦截判据（0.3.41 取消文件数上限）。
+        // 一个真有几百上千个存档文件的目录看着很正常，不该拦着用户确认。
+        // 只保留总体积熔断（> MAX_CUSTOM_BYTES），防止把存储根/公共目录整个传上云。
         val customBulk = if (adapter.id == WholeDirAdapter.ID) bulkOf(fs, binding.path) else null
-        val broad = evidence.entryCount > BROAD_ENTRY_LIMIT ||
-            (customBulk != null && (customBulk.first > MAX_CUSTOM_FILES || customBulk.second > MAX_CUSTOM_BYTES))
+        val broad = if (customBulk != null) {
+            customBulk.second > MAX_CUSTOM_BYTES
+        } else {
+            evidence.entryCount > BROAD_ENTRY_LIMIT
+        }
         val broadNote = when {
-            customBulk != null && customBulk.first > MAX_CUSTOM_FILES ->
-                "这个目录下有 ${customBulk.first} 个文件（${mbText(customBulk.second)}），" +
-                    "整个目录会作为一份存档上传；请确认没有选到存储根或公共目录"
             customBulk != null && customBulk.second > MAX_CUSTOM_BYTES ->
                 "这个目录共 ${mbText(customBulk.second)}，整个目录会作为一份存档上传；请确认路径是否正确"
             broad -> "这个目录有 ${evidence.entryCount} 个一级条目，不像某个模拟器的存档目录；" +
@@ -587,14 +587,12 @@ class ScanService(
 internal const val BROAD_ENTRY_LIMIT = 200
 
 /**
- * 自定义目录（整目录一份存档）的体量熔断（v1.35）。
+ * 自定义目录（整目录一份存档）的体量熔断（v1.35；文件数上限在 0.3.41 按用户要求取消）。
  *
- * 一级条目数对"整个目录"没有判别力：一个真有 20 个游戏的存档目录看着很正常，
- * 而 `/sdcard` 的一级目录也可能只有 10 个却装着几十 GB。所以这里数递归文件数与总字节。
- * 阈值放宽到 5000 个文件 / 512 MB：真实存档目录（PSP 的 SAVEDATA、RetroArch 的 saves）
- * 通常几十到几百个文件、几 MB 到几十 MB，离这条线很远。
+ * 一级条目数与文件数对"整个目录"都没有判别力：一个真有几百上千个存档文件的目录很正常，
+ * 不能因为文件多就拦着不让确认。现在只保留**总字节**上限：
+ * 整目录会被整个传上云，选到存储根/公共目录时可能装进几十 GB。512 MB 对真实存档目录仍很远。
  */
-internal const val MAX_CUSTOM_FILES = 5_000
 internal const val MAX_CUSTOM_BYTES = 512L * 1024 * 1024
 
 /**

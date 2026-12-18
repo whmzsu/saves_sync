@@ -138,8 +138,9 @@ android {
         //          （见 docs/设计-设备名称与版本可辨识.md）
         // 0.3.40 = 改名立即生效：设备名保存成功后立即重发本机清单（不等下次同步/恢复）；
         //          CI 动作升到 checkout@v7 / setup-java@v6 / cache@v6 / upload-artifact@v7
-        versionCode = 43
-        versionName = "0.3.40"
+        // 0.3.41 = 取消自定义目录的文件数上限（不再因文件过多禁止确认使用，仅保留 512 MB 总字节熔断）
+        versionCode = 44
+        versionName = "0.3.41"
     }
 
     signingConfigs {

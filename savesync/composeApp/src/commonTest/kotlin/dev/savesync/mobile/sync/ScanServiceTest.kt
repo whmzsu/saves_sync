@@ -633,6 +633,41 @@ class ScanServiceTest {
         assertEquals("custom:超任", (r as CustomProbeResult.Probed).candidate.binding.emulatorId)
     }
 
+    /**
+     * 0.3.41 用户要求：**取消自定义目录的文件数上限**。
+     * 文件再多（超过旧的 5000 上限）也只说明这个目录里存档多，不能拦着确认使用。
+     */
+    @Test
+    fun `自定义目录：文件数超过旧上限 不再判宽也不拦确认`() = runBlocking<Unit> {
+        val dir = "/storage/emulated/0/多文件"
+        val fs = MemoryFs().apply { mkdir(dir) }
+        repeat(5_001) { fs.writeText("$dir/save-$it.bin", "x") }
+        val (svc, _, _) = customService(fs)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, dir, "多文件")
+
+        assertTrue(r is CustomProbeResult.Probed, "文件多不该被拒：$r")
+        val c = (r as CustomProbeResult.Probed).candidate
+        assertFalse(c.broad, "文件数不再是宽目录判据")
+        assertNull(c.warning, "不该再出现「这个目录下有 N 个文件」的警告")
+        assertTrue(c.usable)
+    }
+
+    /** 一级条目数对"整个目录"同样没有判别力：子目录很多也不该判宽。 */
+    @Test
+    fun `自定义目录：一级条目超过旧上限 也不再判宽`() = runBlocking<Unit> {
+        val dir = "/storage/emulated/0/多子目录"
+        val fs = MemoryFs().apply { repeat(BROAD_ENTRY_LIMIT + 1) { mkdir("$dir/game-$it") } }
+        val (svc, _, _) = customService(fs)
+
+        val r = svc.probeCustomRoot(WholeDirAdapter.ID, dir, "多子目录")
+
+        assertTrue(r is CustomProbeResult.Probed, "条目多不该被拒：$r")
+        val c = (r as CustomProbeResult.Probed).candidate
+        assertFalse(c.broad, "自定义整目录不看一级条目数")
+        assertNull(c.warning)
+    }
+
     // ── 路径不许重叠（v1.37）────────────────────────────────────────────────────
 
     /**
