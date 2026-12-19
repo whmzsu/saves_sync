@@ -52,11 +52,16 @@ import dev.savesync.mobile.spi.SaveVariantResolver
  * 用户以前把存档放在别处，后来打开了 "Save next to ROM file"，melonDS 会在 ROM 旁新建
  * 一个空 `.sav` 并从此只读它，旧档不会被读。
  *
- * 对同步的含义：**我们只敢同步 ROM 旁边这一份**。如果用户关掉了那个开关，ROM 旁的
- * `.sav` 就是死档——同步它等于同步一份模拟器根本不读的文件。判定这件事需要读
- * melonDS 的 SharedPreferences（`/data/data/me.magnum.melonds/`，免 root 读不到），
- * 所以本适配器**不声称覆盖所有配置**：它只认"ROM 旁有 .sav 且同名 ROM 也在"的目录，
- * 绑定说明里写清这个前提。界面因此只会说"这些是 ROM 旁的存档"，不会说"melonDS 的存档全在这"。
+ * 对同步的含义（v1.88 起覆盖两种配置）：
+ * - **ROM 旁模式**（开关打开，默认）：只认"ROM 旁有 .sav 且同名 ROM 也在"的档；
+ * - **独立存档目录模式**（开关关掉 + `sram_dir` 指向共享存储）：目录下没有任何 ROM，
+ *   全部 `.sav`/`.mlN` 都认。这条路的存在前提是用户把存档落点设到我们能访问的目录；
+ *   `Android/data/me.magnum.melonds/files/saves` 那种默认落点仍按策略拒绝。
+ *
+ * 两种模式靠"扫描到的 ROM 数"区分（有 ROM → 配对，无 ROM → 独立目录），**不读** melonDS
+ * 的 SharedPreferences（`/data/data/me.magnum.melonds/`，免 root 读不到），也不维护模式状态。
+ * 因此界面不声称"melonDS 的存档全在这"，只按当前目录形态说清同步了哪一份；用户改了
+ * melonDS 设置后需要重新确认绑定。
  *
  * ## 识别规则：靠"同名配对"，不靠目录名
  *
@@ -157,6 +162,24 @@ class MelonDsAdapter(
     override suspend fun candidatePaths(instance: EmulatorInstance): List<String> =
         hintDirs.map { fs.canonical(it) }.distinct()
 
+    /**
+     * 主页卡片上说明当前按哪种模式同步（v1.88）。判据与 [identify] 同源：扫一遍根，
+     * 有 ROM 就是 ROM 旁模式、一个 ROM 都没有就是独立存档目录模式。
+     *
+     * 走 `rootNotice` 独立通道而不是 `note`：note 会被探针的 message/warning 顶掉
+     * （`ScanService.caveat` 那次教训），而"请确认 sram_dir"这句恰恰要在能力未知时也可见。
+     */
+    override suspend fun rootNotice(binding: RootBinding): String? {
+        if (binding.rootKey != ROOT_KEY) return null
+        if (fs.kind(binding.path) != EntryKind.DIRECTORY) return null
+        val found = scan(binding.path, IDENTIFY_DEPTH, IDENTIFY_BUDGET)
+        if (found.romStems.isNotEmpty()) return null // ROM 旁模式沿用探测 note，不重复
+        if (found.saves.isEmpty() && found.states.isEmpty()) return null
+        return "按 melonDS 独立存档目录同步（这个目录下没有 ROM，收全部 .sav / .ml0-.ml8）；" +
+            "SaveSync 读不到 melonDS 的设置，请确认 \"Save next to ROM file\" 已关闭、" +
+            "且存档目录（sram_dir）指向这里。改了设置后需重新确认目录"
+    }
+
     /** `.ml0`-`.ml8` 是即时存档，其余（`.sav`）是电池存档。 */
     override fun saveKindOfSlot(slotPath: String): SaveKind {
         val name = slotPath.substringAfterLast('/')
@@ -171,20 +194,26 @@ class MelonDsAdapter(
         if (binding.capability != RootCapability.READ_WRITE) return emptyList()
 
         val found = scan(binding.path, IDENTIFY_DEPTH, IDENTIFY_BUDGET)
-        // 没有同名 ROM 的 .sav / .mlN 一律不认：孤儿档、别家模拟器的档都可能长这样
+        // 两种模式共用这一次 scan 的 romStems（唯一判据源，v1.88）：
+        // - 子树里有任何 ROM → ROM 旁模式，只认同名配对的 .sav/.mlN；
+        // - 子树里一个 ROM 都没有 → 独立存档目录模式（关掉 Save next to ROM file + sram_dir
+        //   指向共享存储），目录下全部 .sav/.mlN 都算，不再要求同名 ROM。
+        // 不再看 source：能进 identify 且不合法配对、又无 ROM 的根，只可能是用户手选的
+        // 独立存档目录——自动探测的 probe() 只认同名 ROM + .sav，不会把纯存档目录列为候选。
+        val standalone = found.romStems.isEmpty()
         val stems = found.romStems
         val version = packageVersion()
         val out = ArrayList<SaveSlot>()
 
         for (f in found.saves) {
             val stem = stemOf(f.entry.name)
-            if (stem !in stems) continue
+            if (!standalone && stem !in stems) continue
             out += slotOf(binding, f, stem, SaveKind.BATTERY, variant = null)
         }
         val stateVariant = SaveVariant.melonds(version ?: "unknown")
         for (f in found.states) {
             val stem = stemOf(f.entry.name)
-            if (stem !in stems) continue
+            if (!standalone && stem !in stems) continue
             out += slotOf(binding, f, stem, SaveKind.STATE, variant = stateVariant)
         }
         return out.sortedWith(compareBy({ it.game.gameId }, { it.relativePath }))
@@ -246,15 +275,24 @@ class MelonDsAdapter(
     }
 
     /**
-     * 恢复前的闸门（v1.62）：目标存档旁边没有同名 ROM 就不让它写。
+     * 恢复前的闸门（v1.62；v1.88 增独立存档目录分支）：按目标存档所在目录的形态放行或拦下。
      *
-     * 为什么单独做这一步：上传侧 `identify()` 认档要求同名 ROM，恢复侧此前却不设这道闸——
-     * 于是"删了 ROM 只剩 .sav"的孤儿档能被传上去，又能在只确认过目录、没这个游戏 ROM 的
-     * 机器上恢复成功。写回白名单只管扩展名，不管 ROM 在不在，用户看到"已恢复"却进游戏没档。
+     * 为什么单独做这一步：上传侧 `identify()` 认档要么靠同名 ROM、要么靠"整个目录无 ROM
+     * 的独立存档目录"，恢复侧必须同样验证目标目录确实符合其中一种，否则"写进去却没人读"。
+     * 写回白名单只管扩展名，不管目录形态，用户看到"已恢复"却进游戏没档就是这么来的。
      *
-     * 口径比识别侧**严一档**：识别侧把整棵子树的 ROM stem 收进 HashSet（树里任何地方有同名
-     * ROM 就算配对），这里只按目标存档**自己的父目录**探 5 个扩展名（`A/` 的 ROM 救不了
-     * `C/` 的档）。个人多设备的 ROM 树应当一致，严一档正好拦下层级错位与孤儿档。
+     * 三分支（判据是目标父目录里的 ROM 文件，与 [identify] 的 romStems 同源）：
+     * 1. 有同名 ROM → ROM 旁模式，放行；
+     * 2. 目录下**任何** ROM 都没有 → 独立存档目录（关掉开关 + sram_dir），放行；
+     * 3. 有 ROM 但没有同名 → 孤儿档/层级错位，拦下。
+     *
+     * 这里没有 binding.source 可用（SPI 签名冻结，只有 targetPath），所以**不能**靠
+     * source 区分两种模式——只能用"目录里有没有 ROM"这个纯目录事实。这也正好自洽：
+     * 独立存档目录的特点就是整个目录没有 ROM，用户手选它、我们据此放行；ROM 目录里
+     * 缺同名 ROM 的档才是要拦的（第 3 分支）。
+     *
+     * 口径比识别侧严一档：只看目标存档**自己的父目录**探 5 个扩展名（`A/` 的 ROM 救不了
+     * `C/` 的档）。个人多设备的目录树应当一致，严一档正好拦下层级错位。
      *
      * 只探存在，不读内容——0 字节 `.sav` 是 melonDS 加载 ROM 时就创建的合法空 SRAM。
      */
@@ -262,10 +300,15 @@ class MelonDsAdapter(
         val dir = targetPath.substringBeforeLast('/')
         val stem = targetPath.substringAfterLast('/').substringBeforeLast('.')
         if (stem.isEmpty()) return null
-        val hasRom = ROM_EXTENSIONS.any { ext -> fs.kind("$dir/$stem$ext") == EntryKind.FILE }
-        return if (hasRom) null else
-            "本机 $dir 下没有《$stem》的同名 ROM，恢复后 melonDS 也读不到；" +
-                "请确认 ROM 已拷到这台设备、且目录层级与上传时一致"
+        val hasSameNameRom = ROM_EXTENSIONS.any { ext -> fs.kind("$dir/$stem$ext") == EntryKind.FILE }
+        if (hasSameNameRom) return null
+        // 独立存档目录：这个目录下连一个 ROM 都没有 → 是关掉开关后由 sram_dir 指向的纯存档目录
+        val hasAnyRom = ROM_EXTENSIONS.any { ext ->
+            fs.list(dir).orEmpty().any { e -> !e.isDirectory && e.name.endsWith(ext, ignoreCase = true) }
+        }
+        if (!hasAnyRom) return null
+        return "本机 $dir 下有 ROM，但没有《$stem》的同名 ROM，恢复后 melonDS 也读不到；" +
+            "请确认 ROM 已拷到这台设备、且目录层级与上传时一致"
     }
 
     // -------------------------------------------------------------------- 探测

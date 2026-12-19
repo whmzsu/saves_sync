@@ -708,6 +708,42 @@ class ScanServiceTest {
         assertNull(r.candidate.warning, "不该出现「不像存档目录」的警告")
     }
 
+    /**
+     * v1.88：关掉 Save next to ROM file、把存档目录指到共享存储的用户，手选这个纯存档
+     * 目录（只有 .sav/.mlN、没有 ROM）时要能确认。与 ROM 目录同理，条目多不等于选错目录。
+     */
+    @Test
+    fun `手动指定目录 melonDS：纯存档目录 无 ROM 也能确认`() = runBlocking<Unit> {
+        val dir = "/storage/emulated/0/melonDS/saves"
+        val fs = MemoryFs().apply {
+            mkdir(dir)
+            repeat(300) { i ->
+                write("$dir/Game$i.sav", byteArrayOf(2))
+                write("$dir/Game$i.ml0", byteArrayOf(3))
+            }
+        }
+        val adapter = FakeScanAdapter(
+            id = MelonDsAdapter.ID,
+            roots = emptyList(),
+            slots = listOf(
+                fileSlot(MelonDsAdapter.ID, "melonds:Game0", "Game0.sav", "$dir/Game0.sav", 1, 1_000, platform = "nds"),
+            ),
+        )
+        val melonDsType = CustomRootType(
+            adapterId = MelonDsAdapter.ID,
+            label = "melonDS",
+            rootKey = "NDS",
+            pathHint = dir,
+        )
+        val (svc, _, _) = service(fs, adapter, customTypes = listOf(melonDsType))
+
+        val r = svc.probeCustomRoot(MelonDsAdapter.ID, dir) as CustomProbeResult.Probed
+
+        assertTrue(r.candidate.usable)
+        assertFalse(r.candidate.broad, "纯存档目录条目多也不判宽，能确认使用")
+        assertNull(r.candidate.warning)
+    }
+
     // ── 路径不许重叠（v1.37）────────────────────────────────────────────────────
 
     /**

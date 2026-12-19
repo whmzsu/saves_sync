@@ -142,9 +142,9 @@ class SyncEngineFactory(
             )
             MelonDsAdapter.ID -> CustomRootType(
                 adapterId = MelonDsAdapter.ID,
-                label = "melonDS 的 ROM 目录",
+                label = "melonDS（ROM 旁 / 独立存档目录）",
                 rootKey = MelonDsAdapter.ROOT_KEY,
-                pathHint = "/storage/emulated/0/Roms/NDS",
+                pathHint = "/storage/emulated/0/Roms/NDS 或独立存档目录",
             )
             // 3DS（v1.78）：用户填 user folder 或 id 目录都行，
             // 适配器会归一（见 ThreeDsAdapter.normalizeRootPath），rootKey 与 locate 一致
