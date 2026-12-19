@@ -123,4 +123,7 @@ md5 `09600381…`）、`MarioKart.ml0`（89 B，槽位 `MarioKart.ml0`）、`sub
   空目录也按独立存档目录说明。
 - 扫描页空态：`EmulatorAdapter.noRootsHint` 给 melonDS 专属句（目录是用户在 melonDS
   设置里自己选的），不再套用"目录由它自己建出来"。
+- 排版验证（Android 14 AVD，1080×2340）：弹窗版内容变长后检查结果最后一行
+  「无法确认 melonDS 能否写入…」被 `AlertDialog` 裁掉且不可滚——`ScanScreen.CustomRootDialog`
+  的 text 区包 `verticalScroll` 后上滑可见；全屏「修改存档目录」页原本就有滚动，正常。
 

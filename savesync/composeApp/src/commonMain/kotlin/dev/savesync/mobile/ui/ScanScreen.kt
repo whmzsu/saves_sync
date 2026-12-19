@@ -1,6 +1,8 @@
 package dev.savesync.mobile.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -279,17 +281,21 @@ private fun CustomRootDialog(
             )
         },
         text = {
-            CustomRootFormBody(
-                state = state,
-                onType = onType,
-                onPath = onPath,
-                onPick = onPick,
-                onName = onName,
-                onOpenApps = onOpenApps,
-                onCloseApps = onCloseApps,
-                onAppQuery = onAppQuery,
-                onPickApp = onPickApp,
-            )
+            // 内容会长过弹窗（melonDS 的两种配置说明 + 识别口径 + 探针提示，v1.89）：
+            // 不滚的话 AlertDialog 直接把最后一行裁掉（真机/模拟器实测「无法确认…」被切半）
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                CustomRootFormBody(
+                    state = state,
+                    onType = onType,
+                    onPath = onPath,
+                    onPick = onPick,
+                    onName = onName,
+                    onOpenApps = onOpenApps,
+                    onCloseApps = onCloseApps,
+                    onAppQuery = onAppQuery,
+                    onPickApp = onPickApp,
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = onConfirm, enabled = state.canConfirm && !state.saving) {
