@@ -23,6 +23,7 @@ class RestoreControllerTest {
         emulator: String = "PPSSPP",
         local: LocalPresence = LocalPresence.MISSING,
         problem: String? = null,
+        nameOriginal: String? = null,
         // 版本键必须按游戏区分——真实 versionKey 含时间戳+设备+校验，全局唯一；
         // 若几个 item 共用同一个键，Set 会把它们折叠成一个，全选测试会假失败。
         versions: List<RemoteSlot> = listOf(RemoteSlot("v1-$gameId-abcd1234", "abcd1234", 1_000L, "other", 100L)),
@@ -31,6 +32,7 @@ class RestoreControllerTest {
         emulatorId = if (problem == null) "ppsspp" else null,
         emulatorName = emulator,
         displayName = name,
+        nameOriginal = nameOriginal,
         remote = versions.firstOrNull(),
         versions = versions,
         rootPath = "/root",
@@ -532,5 +534,105 @@ class RestoreControllerTest {
         assertTrue(c.state.value.message!!.contains("删除失败"))
         assertTrue(c.state.value.message!!.contains("MOVE 失败"))
         assertEquals(null, c.state.value.deletingKey)
+    }
+
+    // ===== v0.56 / 0.3.47：恢复页搜索与分组折叠 =====
+
+    @Test
+    fun `搜索按显示名 原名 模拟器名不区分大小写子串匹配`() = runTest {
+        val p = plan(
+            item("psp:A", name = "PokemonBlack", emulator = "Drastic"),
+            item("psp:B", name = "黄金太阳", emulator = "PPSSPP", nameOriginal = "GoldenSun_CN"),
+            item("psp:C", name = "超级马里奥", emulator = "Vita3K"),
+        )
+        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        c.setQuery("pokemon")
+        assertEquals(listOf("psp:A"), c.state.value.visibleItems.map { it.ref.gameId })
+        c.setQuery("golden")
+        assertEquals(listOf("psp:B"), c.state.value.visibleItems.map { it.ref.gameId })
+        c.setQuery(" vita3k ")
+        assertEquals(listOf("psp:C"), c.state.value.visibleItems.map { it.ref.gameId })
+        c.setQuery("   ")
+        assertEquals(3, c.state.value.visibleItems.size, "纯空白等于不过滤")
+        c.setQuery("不存在的游戏")
+        assertTrue(c.state.value.visibleItems.isEmpty())
+    }
+
+    @Test
+    fun `搜索时组内全选只勾当前匹配项`() = runTest {
+        val p = plan(
+            item("psp:A", name = "PokemonBlack", emulator = "Drastic"),
+            item("psp:B", name = "黄金太阳", emulator = "Drastic"),
+        )
+        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        c.start()
+
+        c.setQuery("pokemon")
+        c.toggleGroup("Drastic", SaveKind.BATTERY, true)
+
+        assertEquals(
+            setOf(item("psp:A").defaultVersionKey!!),
+            c.state.value.selected,
+            "被筛掉、用户看不见的黄金太阳不能被一起勾上",
+        )
+    }
+
+    @Test
+    fun `搜索时全选本机没有只选匹配项 已选项被筛掉仍保留并计数`() = runTest {
+        val p = plan(
+            item("psp:A", name = "PokemonBlack", emulator = "Drastic", local = LocalPresence.MISSING),
+            item("psp:B", name = "黄金太阳", emulator = "PPSSPP", local = LocalPresence.MISSING),
+        )
+        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        c.start()
+        assertEquals(2, c.state.value.visibleSuggestedCount)
+
+        c.setQuery("pokemon")
+        assertEquals(1, c.state.value.visibleSuggestedCount)
+        c.selectSuggested()
+        assertEquals(setOf(item("psp:A").defaultVersionKey!!), c.state.value.selected)
+
+        // 已选 A，再搜 B：A 被筛掉但仍在选，且计入"不在当前结果中"
+        c.setQuery("黄金")
+        assertEquals(1, c.state.value.selectedCount)
+        assertEquals(1, c.state.value.hiddenSelectedCount)
+        assertTrue(c.state.value.canRestore, "被筛掉的已选项照样能恢复")
+
+        c.setQuery("pokemon")
+        assertEquals(0, c.state.value.hiddenSelectedCount)
+        c.setQuery("")
+        assertEquals(2, c.state.value.visibleSuggestedCount)
+    }
+
+    @Test
+    fun `折叠只改视图状态 重扫保留 新组默认展开`() = runTest {
+        val p1 = plan(item("psp:A", emulator = "PPSSPP"), item("psp:B", emulator = "Drastic"))
+        val p2 = plan(
+            item("psp:A", emulator = "PPSSPP"),
+            item("psp:B", emulator = "Drastic"),
+            item("psp:C", emulator = "Vita3K"),
+        )
+        var calls = 0
+        val c = RestoreController(
+            { calls++; Result.success(if (calls == 1) p1 else p2) },
+            { _, _ -> PullOutcome() },
+        )
+        c.start()
+        assertTrue(c.state.value.collapsedGroups.isEmpty(), "进页默认全部展开")
+
+        val groupId = "PPSSPP|${SaveKind.BATTERY.code}"
+        c.toggle(item("psp:A", emulator = "PPSSPP").key)
+        c.toggleGroupCollapsed(groupId)
+        assertEquals(setOf(groupId), c.state.value.collapsedGroups)
+        assertEquals(1, c.state.value.selectedCount, "折叠是纯视图状态，不碰已选")
+
+        c.start()
+        assertEquals(setOf(groupId), c.state.value.collapsedGroups, "重扫后仍折叠；新出现的 Vita3K 组不在集合里=默认展开")
+        assertEquals(0, c.state.value.selectedCount, "重扫仍清空选择（原语义不变）")
+
+        c.toggleGroupCollapsed(groupId)
+        assertTrue(c.state.value.collapsedGroups.isEmpty())
     }
 }

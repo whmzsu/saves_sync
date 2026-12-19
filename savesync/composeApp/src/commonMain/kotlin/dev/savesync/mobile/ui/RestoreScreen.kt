@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,7 +39,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.domain.DeviceName
 import dev.savesync.mobile.domain.SaveKind
@@ -155,15 +160,20 @@ fun RestoreScreen(
                 // 页级选择状态行（v0.54 / 0.3.32）：进页不再替用户预勾，
                 // "本机没有的"收成一个显式按钮；已勾任意项时给一个全不选出口。
                 if (state.plan != null && !state.loading && state.error == null && !state.finished) {
+                    // v0.56：搜索时「本机没有的」计数与一键全选都只算当前匹配到的项；
+                    // 已选总数仍是全局的——被筛掉的已选项不会悄悄取消，用括号明说有几个看不见
+                    val visibleSuggested = state.visibleSuggestedCount
+                    val hidden = state.hiddenSelectedCount
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             when {
-                                state.selectedCount == 0 && state.suggestedCount > 0 ->
-                                    "未选任何存档 · 本机没有的 ${state.suggestedCount} 个"
+                                state.selectedCount == 0 && visibleSuggested > 0 ->
+                                    "未选任何存档 · 本机没有的 $visibleSuggested 个"
                                 state.selectedCount == 0 -> "未选任何存档"
+                                hidden > 0 -> "已选 ${state.selectedCount} 个（其中 $hidden 个不在当前结果中）"
                                 else -> "已选 ${state.selectedCount} 个"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -179,10 +189,10 @@ fun RestoreScreen(
                                 onClick = { controller.clearSelection() },
                                 enabled = !state.pulling,
                             ) { Text("全不选") }
-                            state.suggestedCount > 0 -> TextButton(
+                            visibleSuggested > 0 -> TextButton(
                                 onClick = { controller.selectSuggested() },
                                 enabled = !state.pulling,
-                            ) { Text("全选本机没有的（${state.suggestedCount} 个）") }
+                            ) { Text("全选本机没有的（$visibleSuggested 个）") }
                         }
                     }
                 }
@@ -238,8 +248,21 @@ fun RestoreScreen(
                             )
                         }
                     } else {
+                        val q = state.query.trim()
+                        val visibleItems = state.visibleItems
                         Column(modifier = Modifier.fillMaxSize()) {
                             LocalIdBanner(deviceId, deviceName)
+                            // v0.56：搜索框只在清单非空时出现（加载/读取失败/云端为空不显示）；
+                            // 它只筛"看得见什么"，已选集合不受影响
+                            RestoreSearchField(query = state.query, onQuery = controller::setQuery)
+                            if (q.isNotEmpty() && visibleItems.isNotEmpty()) {
+                                Text(
+                                    "匹配 ${visibleItems.size} / 共 ${items.size} 个存档",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                                )
+                            }
                             // 精确时刻只往下递给"多版本"的版本行（见 [versionLine]）；
                             // 走局部传递而不是给 RestoreList/GroupCard/ItemRow 各加一个参数，
                             // 少改四处签名、也不会漏传某一层
@@ -252,7 +275,33 @@ fun RestoreScreen(
                                     } else null
                                     ),
                             ) {
-                                RestoreList(items, controller, state.selected, formatClock, deviceId)
+                                if (q.isNotEmpty() && visibleItems.isEmpty()) {
+                                    // v0.56：0 匹配给明确文案与清空出口，不说成"云端没有"
+                                    Centered {
+                                        Text(
+                                            "没有匹配「$q」的存档",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            "换个关键词，或清空搜索看全部 ${items.size} 个云端存档。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        TextButton(onClick = { controller.setQuery("") }) { Text("清空搜索") }
+                                    }
+                                } else {
+                                    RestoreList(
+                                        items = visibleItems,
+                                        controller = controller,
+                                        selected = state.selected,
+                                        searching = q.isNotEmpty(),
+                                        collapsed = state.collapsedGroups,
+                                        formatClock = formatClock,
+                                        deviceId = deviceId,
+                                    )
+                                }
                             }
                         }
                     }
@@ -313,11 +362,42 @@ private data class RestoreGroup(
     val id: String get() = "$emulatorName|${saveKind.code}"
 }
 
+/**
+ * 恢复页搜索框（v0.56 / 0.3.47）：按显示名 / 原 ID / 模拟器名找存档。
+ *
+ * 搜索词存在 [RestoreController] 状态里（可单测），这里只负责输入与清空；
+ * 过滤逻辑不碰选择集，筛掉的已选项仍在选。
+ */
+@Composable
+private fun RestoreSearchField(query: String, onQuery: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        singleLine = true,
+        placeholder = { Text("搜索存档名或模拟器名", style = MaterialTheme.typography.bodyMedium) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                TextButton(onClick = {
+                    onQuery("")
+                    focus.clearFocus()
+                }) { Text("清空") }
+            }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        textStyle = MaterialTheme.typography.bodyMedium,
+    )
+}
+
 @Composable
 private fun RestoreList(
     items: List<PullItem>,
     controller: RestoreController,
     selected: Set<String>,
+    searching: Boolean,
+    collapsed: Set<String>,
     formatClock: (Long) -> String,
     deviceId: String,
 ) {
@@ -339,6 +419,9 @@ private fun RestoreList(
                 group = entry.key,
                 items = entry.value,
                 showKind = kindsPerEmulator[entry.key.emulatorName]!! > 1,
+                searching = searching,
+                collapsed = entry.key.id in collapsed,
+                onToggleCollapsed = { controller.toggleGroupCollapsed(entry.key.id) },
                 controller = controller,
                 selected = selected,
                 formatClock = formatClock,
@@ -353,6 +436,9 @@ private fun GroupCard(
     group: RestoreGroup,
     items: List<PullItem>,
     showKind: Boolean,
+    searching: Boolean,
+    collapsed: Boolean,
+    onToggleCollapsed: () -> Unit,
     controller: RestoreController,
     selected: Set<String>,
     formatClock: (Long) -> String,
@@ -362,6 +448,9 @@ private fun GroupCard(
     val allSelected = selectable.isNotEmpty() && selectable.all { item ->
         item.versions.any { it.versionKey in selected }
     }
+    // v0.56：搜索时忽略折叠（命中却藏在折起来的卡片里等于没搜到）；清空搜索后恢复原折叠状态
+    val isCollapsed = collapsed && !searching
+    val selectedInGroup = items.count { item -> item.versions.any { it.versionKey in selected } }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
@@ -370,9 +459,21 @@ private fun GroupCard(
     ) {
         Column(modifier = Modifier.padding(vertical = 8.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth()
+                    // 组头整行可点折叠；搜索时不可折叠（也不画箭头）。「全选」按钮自己消费点击，
+                    // 不会把点按钮误当成折叠组头
+                    .then(if (searching) Modifier else Modifier.clickable(onClick = onToggleCollapsed))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (!searching) {
+                    Text(
+                        if (isCollapsed) "▸" else "▾",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     val title = if (showKind) {
                         "${group.emulatorName} · ${kindLabel(group.saveKind)}"
@@ -380,52 +481,58 @@ private fun GroupCard(
                         group.emulatorName
                     }
                     Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    // 折叠时把"里面已经勾了 k 个"写在组头：不展开也能看见已选没丢
+                    val selectedSuffix = if (isCollapsed && selectedInGroup > 0) " · 已选 $selectedInGroup 个" else ""
                     Text(
                         "${items.size} 个${kindLabel(group.saveKind)} · " +
-                            "最近 ${items.mapNotNull { it.remote }.map { formatClock(it.modifiedAt) }.maxOrNull() ?: "—"}",
+                            "最近 ${items.mapNotNull { it.remote }.map { formatClock(it.modifiedAt) }.maxOrNull() ?: "—"}" +
+                            selectedSuffix,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 // v0.54：只有 1 个可选项的组也显示「全选/全不选」——原来 >1 才显示，
                 // 单条组想勾/取消只能逐条点精确命中，组头反而没有动作（razr 验收时就是卡在这）。
+                // v0.56：折叠状态下仍然可用，整组勾选不必先展开
                 if (selectable.isNotEmpty()) {
                     TextButton(onClick = { controller.toggleGroup(group.emulatorName, group.saveKind, !allSelected) }) {
                         Text(if (allSelected) "全不选" else "全选")
                     }
                 }
             }
-            // 即时存档的"能不能用不保证"必须写在卡片上，不能只藏在展开的版本列表里：
-            // 用户勾的是整行，看到的就是这张卡
-            if (group.saveKind == SaveKind.STATE) {
-                Text(
-                    "内存快照。只有同架构、同系统的版本才读得出；与本机不同的折叠在条目里的「其它平台」。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-            }
-            // DraStic 的即时存档里默认**内嵌了电池存档**（设置 → Advanced →
-            // "Store in-game Saves in Savestates" 默认开）。真机实测：加载一个 .dss 会把
-            // 电池存档一起写回 .dsv，哪怕用户只想回滚即时存档。
-            // 这件事必须写在卡上——用户勾的是整行，结果游戏内存档也退回去了
-            if (group.saveKind == SaveKind.STATE && group.emulatorId == DrasticAdapter.ID) {
-                Text(
-                    "DraStic 默认把电池存档一起存进即时存档：恢复它时，游戏内的存档也会回到那一刻。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-            }
-            items.forEach { item ->
-                ItemRow(
-                    item = item,
-                    checked = item.versions.any { it.versionKey in selected },
-                    selectedVersion = controller.chosenVersionOf(item),
-                    controller = controller,
-                    formatClock = formatClock,
-                    deviceId = deviceId,
-                )
+            if (!isCollapsed) {
+                // 即时存档的"能不能用不保证"必须写在卡片上，不能只藏在展开的版本列表里：
+                // 用户勾的是整行，看到的就是这张卡
+                if (group.saveKind == SaveKind.STATE) {
+                    Text(
+                        "内存快照。只有同架构、同系统的版本才读得出；与本机不同的折叠在条目里的「其它平台」。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
+                }
+                // DraStic 的即时存档里默认**内嵌了电池存档**（设置 → Advanced →
+                // "Store in-game Saves in Savestates" 默认开）。真机实测：加载一个 .dss 会把
+                // 电池存档一起写回 .dsv，哪怕用户只想回滚即时存档。
+                // 这件事必须写在卡上——用户勾的是整行，结果游戏内存档也退回去了
+                if (group.saveKind == SaveKind.STATE && group.emulatorId == DrasticAdapter.ID) {
+                    Text(
+                        "DraStic 默认把电池存档一起存进即时存档：恢复它时，游戏内的存档也会回到那一刻。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
+                }
+                items.forEach { item ->
+                    ItemRow(
+                        item = item,
+                        checked = item.versions.any { it.versionKey in selected },
+                        selectedVersion = controller.chosenVersionOf(item),
+                        controller = controller,
+                        formatClock = formatClock,
+                        deviceId = deviceId,
+                    )
+                }
             }
         }
     }

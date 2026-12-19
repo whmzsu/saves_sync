@@ -34,12 +34,51 @@ data class RestoreUiState(
     val message: String? = null,
     /** 正在删除的版本键（v1.74）；非空时该行的删除按钮禁用、整页不许恢复。 */
     val deletingKey: String? = null,
+    /**
+     * 恢复页搜索词（v0.56 / 0.3.47）：空串 / 纯空白 = 不过滤。
+     *
+     * 只决定"看得见什么"，**不碰选择集**：被筛掉的已勾选项仍在 [selected] 里、照样恢复；
+     * UI 用 [hiddenSelectedCount] 把这件事实说出来，不制造"筛掉=取消"的假象。
+     */
+    val query: String = "",
+    /**
+     * 折叠的分组 id（v0.56）：`RestoreGroup.id`（`模拟器名|存档种类`）。空集 = 全部展开。
+     *
+     * 纯视图状态：不改变任何选择；重扫 / 删除刷新时保留（组还在就还折着），
+     * 离开恢复页再进会随控制器重建回到全部展开。
+     */
+    val collapsedGroups: Set<String> = emptySet(),
 ) {
     val selectedCount: Int get() = selected.size
     /** 「本机没有的」条数（v0.54）：页级「全选本机没有的（S）」上的数字。 */
     val suggestedCount: Int get() = plan?.suggestedSelection?.size ?: 0
     val canRestore: Boolean get() = plan != null && !pulling && !loading && deletingKey == null && selected.isNotEmpty()
     val finished: Boolean get() = outcome != null
+
+    /** 搜索生效时的匹配条目；无搜索词时就是清单全部（顺序不变）。 */
+    val visibleItems: List<PullItem>
+        get() {
+            val q = query.trim()
+            val all = plan?.items.orEmpty()
+            return if (q.isEmpty()) all else all.filter { RestoreController.matchesQuery(it, q) }
+        }
+
+    /** 当前可见范围内的「本机没有的」条数：搜索时只算匹配项，无搜索词时等于 [suggestedCount]。 */
+    val visibleSuggestedCount: Int
+        get() {
+            val all = plan ?: return 0
+            if (query.isBlank()) return suggestedCount
+            val suggested = all.suggestedSelection
+            return visibleItems.mapNotNull { it.defaultVersionKey }.count { it in suggested }
+        }
+
+    /** 已勾选但被搜索词筛掉的条数：底部状态行据此说清"筛掉不等于取消"。 */
+    val hiddenSelectedCount: Int
+        get() {
+            if (query.isBlank()) return 0
+            val visibleKeys = visibleItems.flatMap { it.versions }.map { v -> v.versionKey }.toSet()
+            return selected.count { it !in visibleKeys }
+        }
 }
 
 class RestoreController(
@@ -54,13 +93,22 @@ class RestoreController(
     val state: StateFlow<RestoreUiState> = _state.asStateFlow()
 
     suspend fun start() {
-        _state.value = RestoreUiState(loading = true)
+        // v0.56：重扫 / 删除刷新不改视图状态——搜索词与折叠分组原样保留（组还在就还折着），
+        // 不把用户刚收起的长清单又全部弹开。首次进页两者本来就是空的。
+        val prev = _state.value
+        _state.value = RestoreUiState(loading = true, query = prev.query, collapsedGroups = prev.collapsedGroups)
         planner().fold(
             onSuccess = { plan ->
                 _state.value = if (plan.guardMessage != null) {
                     // 整体被拦（云端槽位数异常）时不显示成一堆"不可恢复的项"：
                     // 列表是空的，用户会以为云端真没东西。走 error 位，原样展示原因。
-                    RestoreUiState(loading = false, plan = plan, error = plan.guardMessage)
+                    RestoreUiState(
+                        loading = false,
+                        plan = plan,
+                        error = plan.guardMessage,
+                        query = prev.query,
+                        collapsedGroups = prev.collapsedGroups,
+                    )
                 } else {
                     RestoreUiState(
                         loading = false,
@@ -71,13 +119,38 @@ class RestoreController(
                             plan.items.all { it.problem != null } -> "云端有存档，但没有一个能落到本机（先扫描确认目录）"
                             else -> null
                         },
+                        query = prev.query,
+                        collapsedGroups = prev.collapsedGroups,
                     )
                 }
             },
             onFailure = {
-                _state.value = RestoreUiState(loading = false, error = it.message ?: "读取云端清单失败")
+                _state.value = RestoreUiState(
+                    loading = false,
+                    error = it.message ?: "读取云端清单失败",
+                    query = prev.query,
+                    collapsedGroups = prev.collapsedGroups,
+                )
             },
         )
+    }
+
+    /** 设置搜索词（v0.56）：只过滤显示与"可见范围"选择动作，不动已选集合。 */
+    fun setQuery(query: String) {
+        val current = _state.value
+        if (current.query == query) return
+        _state.value = current.copy(query = query)
+    }
+
+    /** 点组头折叠 / 展开（v0.56）。纯视图状态，不碰选择集。 */
+    fun toggleGroupCollapsed(groupId: String) {
+        val current = _state.value
+        val next = if (groupId in current.collapsedGroups) {
+            current.collapsedGroups - groupId
+        } else {
+            current.collapsedGroups + groupId
+        }
+        _state.value = current.copy(collapsedGroups = next)
     }
 
     /**
@@ -126,7 +199,10 @@ class RestoreController(
     fun toggleGroup(emulatorName: String, saveKind: SaveKind, select: Boolean) {
         val current = _state.value
         val plan = current.plan ?: return
+        val q = current.query.trim()
+        // v0.56：搜索时「全选」只覆盖当前匹配得到的可见项——不能把被筛掉、用户看不见的项一起勾上
         val inGroup = plan.items.filter { it.emulatorName == emulatorName && it.saveKind == saveKind }
+            .let { list -> if (q.isEmpty()) list else list.filter { matchesQuery(it, q) } }
         val keys = inGroup
             .filter { it.selectable }
             .mapNotNull { it.defaultVersionKey }
@@ -148,7 +224,12 @@ class RestoreController(
     fun selectSuggested() {
         val current = _state.value
         val plan = current.plan ?: return
-        val keys = plan.suggestedSelection
+        val suggested = plan.suggestedSelection
+        // v0.56：搜索时只选当前匹配到的「本机没有」项，与按钮上显示的可见数字一致
+        val keys = if (current.query.isBlank()) suggested else {
+            val visibleKeys = current.visibleItems.flatMap { it.versions }.map { v -> v.versionKey }.toSet()
+            suggested.filterTo(mutableSetOf()) { it in visibleKeys }
+        }
         if (keys.isEmpty()) return
         _state.value = current.copy(selected = keys, message = null)
     }
@@ -249,6 +330,20 @@ class RestoreController(
     }
 
     companion object {
+        /**
+         * 搜索匹配（v0.56）：不区分大小写的子串，命中任一字段即可——显示名、原 ID / 原文件名
+         * （被离线库换过名时才有）、模拟器名。空串 / 纯空白视为不筛选（返回 true）。
+         *
+         * 只读展示字段，不碰 key / gameId / 槽位路径：搜索是找东西的入口，不是身份判据。
+         */
+        fun matchesQuery(item: PullItem, query: String): Boolean {
+            val q = query.trim()
+            if (q.isEmpty()) return true
+            return item.displayName.contains(q, ignoreCase = true) ||
+                item.nameOriginal?.contains(q, ignoreCase = true) == true ||
+                item.emulatorName.contains(q, ignoreCase = true)
+        }
+
         fun statusText(item: PullItem): String = when {
             item.problem != null -> item.problem
             // v1.68：云端挂着两份不同内容。这是"两台设备各改一次"留下的并列版本，
