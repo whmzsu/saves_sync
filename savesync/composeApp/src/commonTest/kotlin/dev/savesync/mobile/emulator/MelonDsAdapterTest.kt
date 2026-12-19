@@ -131,11 +131,69 @@ class MelonDsAdapterTest {
     }
 
     @Test
-    fun `没有同名 ROM 的孤儿 sav 不参与同步`() = runBlocking<Unit> {
-        // 删了 ROM 只留 .sav：melonDS 不会去读它，我们同步它只会造出"恢复成功但没人读"的假象
-        val fs = MemoryFs().write("$roms/Leftover.sav", ByteArray(8))
+    fun `ROM 目录里没有同名 ROM 的孤儿 sav 不参与同步`() = runBlocking<Unit> {
+        // 目录里还有别的 ROM（ROM 旁模式）→ 只认同名配对，孤儿 sav 不认
+        val fs = MemoryFs()
+            .write("$roms/Pokemon.nds", ByteArray(16))
+            .write("$roms/Leftover.sav", ByteArray(8))
 
-        assertTrue(adapter(fs).identify(binding()).isEmpty())
+        assertEquals(
+            emptyList(),
+            adapter(fs).identify(binding()).map { it.game.gameId },
+        )
+    }
+
+    @Test
+    fun `独立存档目录里全部 sav 与 ml 都认且 gameId 按文件名`() = runBlocking<Unit> {
+        // 关掉 Save next to ROM file + sram_dir 指向这里：目录里没有任何 ROM
+        val fs = MemoryFs()
+            .write("$home/melonDS/saves/Pokemon.sav", ByteArray(8))
+            .write("$home/melonDS/saves/Pokemon.ml0", ByteArray(32))
+            .write("$home/melonDS/saves/Zelda.sav", ByteArray(8))
+        val standalone = binding("$home/melonDS/saves")
+
+        val slots = adapter(fs).identify(standalone)
+
+        assertEquals(
+            setOf("melonds:Pokemon", "melonds:Zelda"),
+            slots.map { it.game.gameId }.toSet(),
+        )
+        assertEquals(3, slots.size)
+        assertTrue(slots.single { it.relativePath == "Pokemon.ml0" }.saveKind == SaveKind.STATE)
+        assertTrue(slots.single { it.relativePath == "Pokemon.sav" }.saveKind == SaveKind.BATTERY)
+    }
+
+    @Test
+    fun `独立存档目录的子目录存档也认`() = runBlocking<Unit> {
+        // 用户按游戏分子目录放 .sav，仍然没有任何 ROM
+        val fs = MemoryFs()
+            .write("$home/melonDS/saves/Pokemon/Pokemon.sav", ByteArray(8))
+            .write("$home/melonDS/saves/Pokemon/Pokemon.ml3", ByteArray(32))
+
+        val slots = adapter(fs).identify(binding("$home/melonDS/saves"))
+
+        assertEquals(2, slots.size)
+        assertEquals(setOf("melonds:Pokemon"), slots.map { it.game.gameId }.toSet())
+        assertTrue(slots.any { it.relativePath == "Pokemon/Pokemon.ml3" })
+    }
+
+    @Test
+    fun `根级说明在独立存档目录模式下点出 sram_dir 前提`() = runBlocking<Unit> {
+        val fs = MemoryFs().write("$home/melonDS/saves/Pokemon.sav", ByteArray(8))
+
+        val notice = adapter(fs).rootNotice(binding("$home/melonDS/saves"))
+
+        assertNotNull(notice)
+        assertTrue(notice.contains("独立存档目录"), notice)
+        assertTrue(notice.contains("sram_dir"), notice)
+        assertTrue(notice.contains("读不到"), "要说清 SaveSync 读不到设置、请用户自己确认：$notice")
+    }
+
+    @Test
+    fun `ROM 旁模式不显示独立目录说明`() = runBlocking<Unit> {
+        val fs = romAndSave(MemoryFs(), "Pokemon")
+
+        assertNull(adapter(fs).rootNotice(binding()))
     }
 
     @Test
@@ -250,15 +308,24 @@ class MelonDsAdapterTest {
     }
 
     @Test
-    fun `目标旁没有同名 ROM 时拦下并说出原因`() = runBlocking<Unit> {
-        // 只确认过目录、但没有这个游戏 ROM 的机器：写进去也是 melonDS 读不到的孤儿档
-        val fs = MemoryFs().mkdir(roms)
+    fun `ROM 目录里没有同名 ROM 时拦下并说出原因`() = runBlocking<Unit> {
+        // 目录里有别的 ROM（ROM 旁模式），但缺《Pokemon》这个 → 层级错位/孤儿档，拦下
+        val fs = MemoryFs().write("$roms/Zelda.nds", ByteArray(16))
 
         val blocker = adapter(fs).restoreBlocker("$roms/Pokemon.sav")
 
         assertNotNull(blocker)
         assertTrue(blocker.contains("Pokemon"), blocker)
         assertTrue(blocker.contains("ROM"), blocker)
+    }
+
+    @Test
+    fun `独立存档目录里没有 ROM 时放行恢复`() = runBlocking<Unit> {
+        // 关掉开关 + sram_dir 的目录，形态就是"一个 ROM 都没有" → 写进去 melonDS 按文件名读得到
+        val fs = MemoryFs().write("$home/melonDS/saves/Zelda.sav", ByteArray(8))
+
+        assertNull(adapter(fs).restoreBlocker("$home/melonDS/saves/Pokemon.sav"))
+        assertNull(adapter(fs).restoreBlocker("$home/melonDS/saves/Pokemon.ml0"))
     }
 
     @Test
@@ -271,11 +338,12 @@ class MelonDsAdapterTest {
 
     @Test
     fun `异层级的同名 ROM 不串台`() = runBlocking<Unit> {
-        // A/ 里有 Pokemon.nds，但目标存档在 C/——B/ 的 ROM 救不了 C/ 的档
-        // 这与识别侧全局 HashSet 的宽松口径刻意不同（严一档）
+        // A/ 里有 Pokemon.nds，但目标存档在 C/——A/ 的 ROM 救不了 C/ 的档
+        // C/ 里放一个别的 ROM 以维持 ROM 旁模式（纯空目录会被当成独立存档目录放行）
         val fs = MemoryFs()
             .write("$roms/A/Pokemon.nds", ByteArray(16))
             .write("$roms/A/Pokemon.sav", ByteArray(8))
+            .write("$roms/C/Other.nds", ByteArray(16))
 
         assertNull(adapter(fs).restoreBlocker("$roms/A/Pokemon.sav"), "同目录配对放行")
         assertNotNull(adapter(fs).restoreBlocker("$roms/C/Pokemon.sav"), "异目录同名 ROM 不能放行")
@@ -283,10 +351,12 @@ class MelonDsAdapterTest {
 
     @Test
     fun `子目录存档按自己的父目录探测`() = runBlocking<Unit> {
-        val fs = MemoryFs().write("$roms/Pokemon/Pokemon.nds", ByteArray(16))
+        val fs = MemoryFs()
+            .write("$roms/Pokemon/Pokemon.nds", ByteArray(16))
+            .write("$roms/Other.nds", ByteArray(16)) // 根层有 ROM，维持 ROM 旁模式
 
         assertNull(adapter(fs).restoreBlocker("$roms/Pokemon/Pokemon.ml3"))
-        assertNotNull(adapter(fs).restoreBlocker("$roms/Pokemon.sav"), "根层没有 ROM，不能被子目录的救活")
+        assertNotNull(adapter(fs).restoreBlocker("$roms/Pokemon.sav"), "根层没有《Pokemon》同名 ROM，不能被子目录的救活")
     }
 
     @Test

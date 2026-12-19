@@ -145,8 +145,8 @@ android {
         //          600+ 个游戏时条目过千属正常形态，不能再因此禁用「确认使用」
         // 0.3.44 = 保留原始文件 mtime：上传写槽位旁路时间表（.meta/<versionKey>），
         //          恢复/本地回滚后把文件时间设回原值（PPSSPP 存档日期读 PARAM.SFO mtime）
-        versionCode = 47
-        versionName = "0.3.44"
+        versionCode = 48
+        versionName = "0.3.45"
     }
 
     signingConfigs {
