@@ -46,3 +46,6 @@ archive/armsx2/tree.json
 archive/vita/*.apk
 archive/vita/*.PUP
 archive/vita/*.vpk
+
+# WorkBuddy（Miora 画布）随会话自动生成的画布文件，纯本地二进制，不入仓
+*.miora
