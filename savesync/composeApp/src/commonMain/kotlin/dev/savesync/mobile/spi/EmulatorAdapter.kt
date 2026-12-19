@@ -24,7 +24,7 @@ data class EmulatorInstance(
  *
  * 冻结的是**这些既有方法的签名**（§16.2 第 2 条），不是"不许有新能力"（v1.72 把这条话术改真）：
  * - 新能力优先走旁路端口（[RemoteEnumerator]、`SaveVariantResolver`）——引擎 `as?` 探测、缺能力就降级；
- * - 确实要按槽位/根定制时，加**带默认实现的可选方法**（现有 10 个），老适配器不用改，不构成 v2；
+ * - 确实要按槽位/根定制时，加**带默认实现的可选方法**（现有 11 个），老适配器不用改，不构成 v2；
  * - 只是数据形状变化时加**数据字段**（如 [EmulatorInstance.roots]）。
  *
  * 别再写成"四个方法、不许加方法"——那与代码实际不符，正是判据外溢到引擎的起点。
@@ -63,6 +63,17 @@ interface EmulatorAdapter {
      * 默认空表 = 不报。自定义目录本来就由用户指定，没有"预期位置"可讲。
      */
     suspend fun candidatePaths(instance: EmulatorInstance): List<String> = emptyList()
+
+    /**
+     * 可选（v1.89）：扫描页"一个目录都没找到"时，这个模拟器要不要换一句说明（原文给用户看）。
+     *
+     * 为什么不是通用那句"启动玩一下，目录由它自己建出来"：melonDS 的 ROM 目录和存档目录
+     * 都是用户在它自己的设置里挑的，没有固定位置，"由它自己建"对它是假话；而且两种配置
+     * （ROM 旁 / 独立存档目录）该指定哪个目录也不一样，这句里说不清。
+     *
+     * 默认 null = 沿用通用文案。只在没有任何候选时求值。
+     */
+    suspend fun noRootsHint(instance: EmulatorInstance): String? = null
 
     /**
      * 可选（v1.78）：把手输路径归一成**真正的存档根**，见 [RootPath]。

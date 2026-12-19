@@ -122,6 +122,14 @@ data class CustomRootType(
     val rootKey: String,
     /** 输入框预填的示例路径。 */
     val pathHint: String,
+    /**
+     * 可选（v1.89）：这个类型的"该填哪个目录"说明，弹窗里显示在输入框上方。
+     *
+     * melonDS 是第一个需要的：一个类型下有两种目录形态（ROM 旁 / 独立存档目录），
+     * 用户在选目录前就得知道按自己的 melonDS 设置该填哪一个；只靠类型名里的
+     * 「ROM 旁 / 独立存档目录」和占位符说不清。通用 UI 只负责渲染，不认 adapterId。
+     */
+    val explain: String? = null,
 )
 
 /**

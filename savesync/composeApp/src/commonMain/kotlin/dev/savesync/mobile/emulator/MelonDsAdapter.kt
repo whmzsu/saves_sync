@@ -162,20 +162,33 @@ class MelonDsAdapter(
     override suspend fun candidatePaths(instance: EmulatorInstance): List<String> =
         hintDirs.map { fs.canonical(it) }.distinct()
 
+    override suspend fun noRootsHint(instance: EmulatorInstance): String? =
+        "melonDS 的 ROM 目录和存档目录都是你在它自己的设置里选的，没有固定位置：" +
+            "开着「Save next to ROM file」（默认）就指定 ROM 所在目录；" +
+            "关掉开关、并在设置里选了共享存储里的存档目录，就指定那个存档目录。"
+
     /**
-     * 主页卡片上说明当前按哪种模式同步（v1.88）。判据与 [identify] 同源：扫一遍根，
-     * 有 ROM 就是 ROM 旁模式、一个 ROM 都没有就是独立存档目录模式。
+     * 主页卡片上说明当前按哪种模式同步（v1.88；v1.89 补全对称口径）。
+     * 判据与 [identify] 同源：扫一遍根，有 ROM 就是 ROM 旁模式、一个 ROM 都没有就是独立存档目录模式。
      *
      * 走 `rootNotice` 独立通道而不是 `note`：note 会被探针的 message/warning 顶掉
-     * （`ScanService.caveat` 那次教训），而"请确认 sram_dir"这句恰恰要在能力未知时也可见。
+     * （`ScanService.caveat` 那次教训），而"请确认 Save next to ROM file 开关 / sram_dir"这句
+     * 恰恰要在能力未知时也可见。两种模式都要有这句：
+     * - 手动指定的根没有探针 note（自动探测命中时才带"按默认设置推断"那句），
+     *   若 ROM 旁模式返回 null，卡片上就一个字都不说，与独立模式不对称；
+     * - 空目录（无 ROM 也无存档）也按独立存档目录模式说明——用户刚手动绑一个空目录时，
+     *   最需要知道它会被当成哪种目录。
      */
     override suspend fun rootNotice(binding: RootBinding): String? {
         if (binding.rootKey != ROOT_KEY) return null
         if (fs.kind(binding.path) != EntryKind.DIRECTORY) return null
         val found = scan(binding.path, IDENTIFY_DEPTH, IDENTIFY_BUDGET)
-        if (found.romStems.isNotEmpty()) return null // ROM 旁模式沿用探测 note，不重复
-        if (found.saves.isEmpty() && found.states.isEmpty()) return null
-        return "按 melonDS 独立存档目录同步（这个目录下没有 ROM，收全部 .sav / .ml0-.ml8）；" +
+        if (found.romStems.isNotEmpty()) {
+            return "按 melonDS 的 ROM 旁模式同步（这个目录下有 ROM，只认同名的 .sav / .ml0-.ml8）；" +
+                "请确认 melonDS 的 \"Save next to ROM file\" 是打开的（关掉后不支持同步）；" +
+                "改了设置后需重新确认目录"
+        }
+        return "按 melonDS 的独立存档目录同步（这个目录下没有 ROM，收全部 .sav / .ml0-.ml8）；" +
             "SaveSync 读不到 melonDS 的设置，请确认 \"Save next to ROM file\" 已关闭、" +
             "且存档目录（sram_dir）指向这里。改了设置后需重新确认目录"
     }

@@ -55,6 +55,14 @@ data class RootCandidate(
      * 而"请确认 Save next to ROM file 是打开的"这类前提恰恰要在**能力未知**时告诉用户。
      */
     val caveat: String? = null,
+    /**
+     * 可选（v1.89）：这次**手动指定/检查目录**会按哪种口径识别（原文给用户看）；null = 不区分。
+     *
+     * 只在 `probeCustomRoot` 里求值（取自 `adapter.rootNotice`，与确认后主页卡片同一句话）：
+     * 检查结果只说"认出 N 个存档"不够——melonDS 的两种模式认出来的东西不同，
+     * 用户得当场看见自己选的目录被当成了哪一种，认 0 个时也才解释得清。
+     */
+    val modeNotice: String? = null,
 ) {
     val usable: Boolean get() = binding.capability == RootCapability.READ_WRITE
 
@@ -90,6 +98,11 @@ data class EmulatorScan(
      * 用户才能分辨"还没存过档"与"存到别处去了"。**只是位置，绝不据此建目录。**
      */
     val candidatePaths: List<String> = emptyList(),
+    /**
+     * 可选（v1.89）：一个候选都没有时，适配器要不要换一句"怎么找目录"的说明
+     * （`adapter.noRootsHint`）。null = 沿用通用文案（"启动玩一下，目录由它自己建出来"）。
+     */
+    val noRootsHint: String? = null,
     /** `discover` / `locate` 抛异常时的原因；此时 [roots] 通常为空。 */
     val error: String? = null,
 ) {
@@ -225,6 +238,15 @@ class ScanService(
                         }
                     } else {
                         emptyList()
+                    },
+                    noRootsHint = if (candidates.isEmpty()) {
+                        try {
+                            adapter.noRootsHint(instance)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else {
+                        null
                     },
                 )
             }
@@ -373,10 +395,19 @@ class ScanService(
         PathOverlap.find(candidate, active)?.let {
             return CustomProbeResult.Refused(PathOverlap.describe(it))
         }
-        return CustomProbeResult.Probed(
-            probe(adapter, candidate, active.map { keyOf(it) }.toSet(), active),
-            type,
-        )
+        val probed = probe(adapter, candidate, active.map { keyOf(it) }.toSet(), active)
+        // 检查结果里写明按哪种口径识别（v1.89）：与确认后主页卡片的 rootNotice 同一句话，
+        // 只对探针通过的目录求值（失败时没什么可识别的）。
+        val modeNotice = if (probed.binding.capability == RootCapability.READ_WRITE) {
+            try {
+                adapter.rootNotice(probed.binding)
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+        return CustomProbeResult.Probed(probed.copy(modeNotice = modeNotice), type)
     }
 
     /**

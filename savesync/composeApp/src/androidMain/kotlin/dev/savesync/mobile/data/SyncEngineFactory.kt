@@ -144,7 +144,13 @@ class SyncEngineFactory(
                 adapterId = MelonDsAdapter.ID,
                 label = "melonDS（ROM 旁 / 独立存档目录）",
                 rootKey = MelonDsAdapter.ROOT_KEY,
-                pathHint = "/storage/emulated/0/Roms/NDS 或独立存档目录",
+                pathHint = "/storage/emulated/0/Roms/NDS 或 /storage/emulated/0/MelonDS_Saves",
+                // v1.89：两种配置各自填哪个目录，选目录前就得说清（只写类型名和占位符不够）
+                explain = "melonDS 有两种存档位置，按它在设置里的样子选目录：\n" +
+                    "· 开着「Save next to ROM file」（默认）→ 填 ROM 所在目录：只认同名的 .sav / .ml0-.ml8；\n" +
+                    "· 关掉这个开关、且存档目录（sram_dir）指到共享存储里的某个目录 → " +
+                    "填那个存档目录：里面没有 ROM，收全部 .sav / .ml0-.ml8。\n" +
+                    "不用先选模式：SaveSync 按目录里有没有 ROM 自动判断，检查结果里会写明按哪种识别。",
             )
             // 3DS（v1.78）：用户填 user folder 或 id 目录都行，
             // 适配器会归一（见 ThreeDsAdapter.normalizeRootPath），rootKey 与 locate 一致

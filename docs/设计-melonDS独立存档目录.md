@@ -110,3 +110,17 @@ md5 `09600381…`）、`MarioKart.ml0`（89 B，槽位 `MarioKart.ml0`）、`sub
   没有的」；按 `Compatibility.kt` 既定语义，异平台档仍可手动勾选（未勾选恢复）。
 - **未验**：melonDS 实际加载恢复出的文件（合成数据不是合法存档）；只验证 SaveSync
   扫描/上传/恢复/跨设备一致性和 mtime 还原。
+
+## 9. 0.3.46 应用内文案补全（v1.89）
+
+0.3.45 的界面只写清了独立模式那一半；0.3.46 补齐、判据与行为不变：
+
+- 手动指定/检查目录弹窗：`CustomRootType.explain` 写明两种设置各填哪个目录（开着
+  「Save next to ROM file」填 ROM 目录；关掉并设了 `sram_dir` 填那个存档目录；不用先选模式）。
+- 检查结果：`RootCandidate.modeNotice`（`probeCustomRoot` 取 `adapter.rootNotice`，
+  与确认后主页卡片同一句）写明按哪种模式识别；认 0 个时不再说"选错了模拟器类型"。
+- 主页：ROM 旁模式 `rootNotice` 对称返回说明（此前返回 null，手动指定的 ROM 目录无字）；
+  空目录也按独立存档目录说明。
+- 扫描页空态：`EmulatorAdapter.noRootsHint` 给 melonDS 专属句（目录是用户在 melonDS
+  设置里自己选的），不再套用"目录由它自己建出来"。
+

@@ -126,6 +126,18 @@ internal fun CustomRootFormBody(
             )
         }
 
+        // 类型自带的"该填哪个目录"说明（v1.89，melonDS 的两种配置）。通用渲染，不认具体 adapterId；
+        // 锁定类型（改目录 / 从扫描页卡进来）也显示——那正是用户最需要对照自己模拟器设置的时刻。
+        if (!wholeDir) {
+            state.type?.explain?.let { explain ->
+                Text(
+                    explain,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         OutlinedTextField(
             value = state.path,
             onValueChange = onPath,
@@ -172,10 +184,22 @@ internal fun CustomRootFormBody(
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.primary,
                 )
+                // 按哪种口径识别的（v1.89）：melonDS 两种模式认的范围不同——不写出来，
+                // 用户看到"认出 M 个"或"0 个"都无从核对；与确认后主页卡片的说法是同一句
+                checked.modeNotice?.let {
+                    Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (checked.evidence.saveCount == 0) {
                     Text(
-                        "一个存档都没认出来。路径没错的话，可能是这个模拟器还没玩过游戏，" +
-                            "或者你选错了模拟器类型。",
+                        if (checked.modeNotice != null) {
+                            // 有识别口径说明时不再说"选错了模拟器类型"（类型已锁定，本就不能选），
+                            // 改成对照上面的两种位置说明
+                            "一个存档都没认出来。按上面这种方式，这个目录里现在没有它能认的存档：" +
+                                "路径没错的话，可能是还没玩出存档；也可能该填的是另一种目录（对照上面的说明）。"
+                        } else {
+                            "一个存档都没认出来。路径没错的话，可能是这个模拟器还没玩过游戏，" +
+                                "或者你选错了模拟器类型。"
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.error,
                     )
