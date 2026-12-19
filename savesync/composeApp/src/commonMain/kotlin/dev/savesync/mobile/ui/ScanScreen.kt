@@ -247,7 +247,7 @@ fun ScanScreen(
  * 三处刻意的写法：
  * - 不再问"这是哪个模拟器"：整目录就是一份存档，规则不存在选错的问题
  * - 「检查这个目录」与「确认使用」分开：没跑过探针不许落库，避免把用户的手误当成事实
- * - 认出 0 个存档时按钮改说「仍然添加」：这是把难看的事实摆在按钮上，而不是藏进小字
+ * - 认出 0 个存档时按钮改说「仍然使用」（与「修改存档目录」页同一说法）：这是把难看的事实摆在按钮上，而不是藏进小字
  */
 @Composable
 private fun CustomRootDialog(
@@ -302,7 +302,7 @@ private fun CustomRootDialog(
                 Text(
                     when {
                         state.saving -> "保存中…"
-                        state.emptyLooking -> "仍然添加"
+                        state.emptyLooking -> "仍然使用"
                         else -> "确认使用"
                     },
                 )
