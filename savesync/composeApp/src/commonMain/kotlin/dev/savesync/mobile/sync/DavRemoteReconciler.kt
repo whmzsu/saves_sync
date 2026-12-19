@@ -81,13 +81,18 @@ class DavRemoteReconciler(
      * 只在写入了新版本时清理：没上传就没有新增，清理纯属浪费往返。
      */
     private val cloudKeep: Int = VersionRetention.DEFAULT_KEEP,
-) : RemoteReconciler {
+) : ProgressAwareReconciler {
 
     private val backupRoot: String = backupDir ?: tempDir
 
     private val workspace = TempWorkspace.Session(fs, tempDir, TEMP_PREFIX) { clock.nowMillis() }
 
-    override suspend fun reconcile(binding: RootBinding): ReconcileResult {
+    override suspend fun reconcile(binding: RootBinding): ReconcileResult = reconcile(binding) { }
+
+    override suspend fun reconcile(
+        binding: RootBinding,
+        onTransfer: suspend (TransferEvent) -> Unit,
+    ): ReconcileResult {
         if (binding.capability != RootCapability.READ_WRITE) return ReconcileResult()
         val adapter = adapters.byEmulatorId(binding.emulatorId) ?: return ReconcileResult()
 
@@ -123,7 +128,7 @@ class DavRemoteReconciler(
             // 让恢复时能分辨，而不是干脆不传。
             if (slot.kind == SlotKind.DIRECTORY && slot.relativePath.isEmpty()) continue
             handled += key(slot.game.gameId, slot.relativePath)
-            result = runCatching { reconcileOne(adapter, binding, slot, now) }
+            result = runCatching { reconcileOne(adapter, binding, slot, now, onTransfer) }
                 .fold(
                     onSuccess = { result.merge(it) },
                     onFailure = { result.copy(failed = result.failed + 1, errorMessage = it.message ?: "reconcile 失败") },
@@ -169,6 +174,7 @@ class DavRemoteReconciler(
         binding: RootBinding,
         slot: SaveSlot,
         now: Long,
+        onTransfer: suspend (TransferEvent) -> Unit,
         quarantineBudget: Int = MAX_QUARANTINE_PER_SLOT,
     ): ReconcileResult {
         val localCk = SlotHasher.checksumOf(fs, slot)
@@ -196,6 +202,8 @@ class DavRemoteReconciler(
                 if (remoteLatest == null && cloudDeletedThisVersion(gameId, slotPath, localCk)) {
                     ReconcileResult(converged = 1)
                 } else {
+                    // v0.3.48：真正发起上传之前上报（失败也已计入本轮序号）
+                    onTransfer(TransferEvent(SyncPhase.UPLOAD, slotNameOf(slot)))
                     val full = backend.upload(slot, slot.localRef).getOrThrow()
                     recordBase(gameId, slotPath, full, slot.kind, now)
                     ReconcileResult(uploaded = 1, pruned = pruneVersions(gameId, slotPath))
@@ -205,6 +213,7 @@ class DavRemoteReconciler(
             SyncDecision.DOWNLOAD -> {
                 if (remoteLatest == null) return ReconcileResult(failed = 1, errorMessage = "判定 DOWNLOAD 但远端版本为空")
                 try {
+                    onTransfer(TransferEvent(SyncPhase.DOWNLOAD, slotNameOf(slot)))
                     downloadInto(adapter, binding, slot, remoteLatest, now)
                     ReconcileResult(downloaded = 1)
                 } catch (corrupt: CorruptRemoteVersionException) {
@@ -220,13 +229,13 @@ class DavRemoteReconciler(
                     }
                     // 归档没成功就不能继续：否则下一轮还会选中同一版，等于什么都没做
                     if (backend.archive(remoteLatest).isFailure) throw corrupt
-                    val retry = reconcileOne(adapter, binding, slot, now, quarantineBudget - 1)
+                    val retry = reconcileOne(adapter, binding, slot, now, onTransfer, quarantineBudget - 1)
                     retry.copy(quarantined = retry.quarantined + 1)
                 }
             }
 
             SyncDecision.KEEP_BOTH -> {
-                keepBoth(slot, remoteLatest, localCk, now)
+                keepBoth(slot, remoteLatest, localCk, now, onTransfer)
                 ReconcileResult(keptBoth = 1, pruned = pruneVersions(gameId, slotPath))
             }
 
@@ -391,10 +400,19 @@ class DavRemoteReconciler(
         }
     }
 
-    private suspend fun keepBoth(slot: SaveSlot, remote: RemoteSlot?, localCk: String, now: Long) {        val gameId = slot.game.gameId
+    private suspend fun keepBoth(
+        slot: SaveSlot,
+        remote: RemoteSlot?,
+        localCk: String,
+        now: Long,
+        onTransfer: suspend (TransferEvent) -> Unit,
+    ) {
+        val gameId = slot.game.gameId
         val slotPath = slot.relativePath
         val group = "cg:$gameId|$slotPath|$now"
 
+        // KEEP_BOTH 的第二份同样是上传——计入「第 k 个传输」，不然序号会凭跳格
+        onTransfer(TransferEvent(SyncPhase.UPLOAD, slotNameOf(slot)))
         val full = backend.upload(slot, slot.localRef).getOrThrow()
         val uploadedKey = findUploadedVersionKey(gameId, slotPath, full) ?: "up-${SlotHasher.short(full)}-$now"
         versions.insert(
@@ -517,6 +535,10 @@ class DavRemoteReconciler(
             SaveBackup.of(fs, path, binding.path, slot.relativePath, now, backupKeep) != null
         }
     }
+
+    /** 进度句里的槽位名（v0.3.48）：用适配器给玩家看的显示名，空则退回相对路径。 */
+    private fun slotNameOf(slot: SaveSlot): String =
+        slot.game.displayName.ifBlank { slot.relativePath }
 
     private fun key(gameId: String, slotPath: String) = "$gameId\n$slotPath"
 

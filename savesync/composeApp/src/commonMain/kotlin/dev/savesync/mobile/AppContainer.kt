@@ -22,7 +22,9 @@ import dev.savesync.mobile.ui.RestoreController
 import dev.savesync.mobile.ui.ScanController
 import dev.savesync.mobile.ui.SyncOutcome
 import dev.savesync.mobile.sync.PullOutcome
+import dev.savesync.mobile.sync.PullProgress
 import dev.savesync.mobile.sync.RevalidateReport
+import dev.savesync.mobile.sync.SyncProgress
 
 /**
  * 应用层依赖容器（轻量手动 DI，不引 Koin）。
@@ -101,8 +103,13 @@ class AppContainer(
     val removeEmulator: suspend (String) -> Unit = {},
     /** 设置页「本机」里的版本号；空串 = 未注入，界面显示 "—" 而不是编一个。 */
     val appVersion: String = "",
-    /** 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。 */
-    val runSync: suspend (SyncScope) -> SyncOutcome = { SyncOutcome(ran = false, note = "尚未连接云盘") },
+    /**
+     * 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。
+     *
+     * 第二参是实时进度回调（v0.3.48，数量口径见 `SyncProgress`）：默认空实现 = 不看进度。
+     */
+    val runSync: suspend (SyncScope, suspend (SyncProgress) -> Unit) -> SyncOutcome =
+        { _, _ -> SyncOutcome(ran = false, note = "尚未连接云盘") },
     /**
      * T2 周期检查（v1.23）。
      *
@@ -115,7 +122,7 @@ class AppContainer(
     val newRestoreController: () -> RestoreController = {
         RestoreController(
             planner = { Result.failure(IllegalStateException("尚未连接云盘")) },
-            puller = { _, _ -> PullOutcome() },
+            puller = { _, _, _ -> PullOutcome() },
             deleter = null,
         )
     },
@@ -140,10 +147,13 @@ class AppContainer(
     val checkFirstMeet: suspend (String?) -> dev.savesync.mobile.sync.FirstMeetReport = {
         dev.savesync.mobile.sync.FirstMeetReport()
     },
-    /** 首次相遇选「用云端的」：只拉这几个槽位的最新版，返回拉取结果（失败要能说出来）。 */
-    val pullFirstMeet: suspend (List<dev.savesync.mobile.sync.FirstMeetItem>) -> PullOutcome = {
-        PullOutcome()
-    },
+    /**
+     * 首次相遇选「用云端的」：只拉这几个槽位的最新版，返回拉取结果（失败要能说出来）。
+     *
+     * 第二参是实时恢复进度（v0.3.48），与恢复页同一条 `CloudPullService.pull` 回调。
+     */
+    val pullFirstMeet: suspend (List<dev.savesync.mobile.sync.FirstMeetItem>, suspend (PullProgress) -> Unit) -> PullOutcome =
+        { _, _ -> PullOutcome() },
     /** 平台本地时间格式化（HH:mm / MM/dd HH:mm），commonMain 不做时区运算。 */
     val formatClock: (Long) -> String = { "" },
     /**

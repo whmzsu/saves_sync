@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +49,7 @@ import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.emulator.DrasticAdapter
 import dev.savesync.mobile.sync.LocalPresence
 import dev.savesync.mobile.sync.PullItem
+import dev.savesync.mobile.sync.PullProgress
 import kotlinx.coroutines.launch
 
 /**
@@ -72,6 +74,15 @@ private val LocalCloudDelete = compositionLocalOf<((String, String) -> Unit)?> {
  * 与上面两个一样走局部传递，免得给四层组件都加参数。
  */
 private val LocalDeviceNames = compositionLocalOf<Map<String, String>> { emptyMap() }
+
+/**
+ * 恢复进行中（v0.3.48）：勾选与版本单选只读。
+ *
+ * 恢复一旦开始，`CloudPullService.pull` 的 `chosen` 就已锁定；这时若还让人勾/改版本，
+ * 用户会以为改了本次恢复清单，实际下一份仍按旧清单走——直接锁住选择，只留纯视图操作
+ * （搜索、折叠、展开版本列表）可用。
+ */
+private val LocalRestoring = compositionLocalOf { false }
 
 /**
  * 从云端恢复（换机下拉，UI §4.9）。
@@ -103,6 +114,10 @@ fun RestoreScreen(
     var confirmDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(Unit) { controller.start() }
+
+    // v0.3.48：恢复中拦截系统返回——进度只活在这一页的协程里，退页会取消协程、把半截操作丢下。
+    // 与按钮同样不可取消：本版不设取消按钮（取消要先设计"停在哪个安全边界"）。
+    PlatformBackHandler(enabled = state.pulling) { /* 恢复中不可取消 */ }
 
     confirmDelete?.let { (itemKey, versionKey) ->
         AlertDialog(
@@ -136,7 +151,7 @@ fun RestoreScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onBack) { Text("返回") }
+                TextButton(onClick = onBack, enabled = !state.pulling) { Text("返回") }
                 Spacer(Modifier.weight(1f))
                 Text("从云端恢复", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.weight(1f))
@@ -159,7 +174,10 @@ fun RestoreScreen(
                 }
                 // 页级选择状态行（v0.54 / 0.3.32）：进页不再替用户预勾，
                 // "本机没有的"收成一个显式按钮；已勾任意项时给一个全不选出口。
-                if (state.plan != null && !state.loading && state.error == null && !state.finished) {
+                // v0.3.48：恢复中这一行换成实时进度块（数量口径，不做字节）
+                if (state.pulling) {
+                    PullProgressBlock(state.pullProgress)
+                } else if (state.plan != null && !state.loading && state.error == null && !state.finished) {
                     // v0.56：搜索时「本机没有的」计数与一键全选都只算当前匹配到的项；
                     // 已选总数仍是全局的——被筛掉的已选项不会悄悄取消，用括号明说有几个看不见
                     val visibleSuggested = state.visibleSuggestedCount
@@ -269,8 +287,9 @@ fun RestoreScreen(
                             CompositionLocalProvider(
                                 LocalExactClock provides formatClockExact,
                                 LocalDeviceNames provides state.plan?.deviceNames.orEmpty(),
+                                LocalRestoring provides state.pulling,
                                 LocalCloudDelete provides (
-                                    if (controller.canDeleteCloud && state.deletingKey == null) {
+                                    if (controller.canDeleteCloud && state.deletingKey == null && !state.pulling) {
                                         { itemKey, versionKey -> confirmDelete = itemKey to versionKey }
                                     } else null
                                     ),
@@ -307,6 +326,41 @@ fun RestoreScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 恢复中的进度块（v0.3.48）。
+ *
+ * 主句 `正在恢复 k/N：名字` + 份内阶段副行 + 确定进度条 = 已完成份数 / 总份数。
+ * 还没有第一份的回报时只写「正在恢复…」，不画确定条（不编造 0% 以外的数）。
+ */
+@Composable
+private fun PullProgressBlock(progress: PullProgress?) {
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        if (progress == null) {
+            Text(
+                "正在恢复…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                ProgressText.pull(progress),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                ProgressText.pullPhase(progress.phase),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { ProgressText.pullFraction(progress) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -495,7 +549,11 @@ private fun GroupCard(
                 // 单条组想勾/取消只能逐条点精确命中，组头反而没有动作（razr 验收时就是卡在这）。
                 // v0.56：折叠状态下仍然可用，整组勾选不必先展开
                 if (selectable.isNotEmpty()) {
-                    TextButton(onClick = { controller.toggleGroup(group.emulatorName, group.saveKind, !allSelected) }) {
+                    // v0.3.48：恢复中改选择没有意义（本次清单已锁定），组头全选也一并禁用
+                    TextButton(
+                        onClick = { controller.toggleGroup(group.emulatorName, group.saveKind, !allSelected) },
+                        enabled = !LocalRestoring.current,
+                    ) {
                         Text(if (allSelected) "全不选" else "全选")
                     }
                 }
@@ -556,10 +614,12 @@ private fun ItemRow(
     // v1.45：不同架构/系统的版本折叠起来，默认不占据视线（但必须能展开看到）
     var showOthers by remember { mutableStateOf(false) }
     val onToggle = { controller.toggle(item.key) }
-    val clickable = if (item.selectable) Modifier.clickable(onClick = onToggle) else Modifier
+    // v0.3.48：恢复中锁定选择（本次要恢复的清单在开始时已锁定），只留展开/搜索这类纯视图操作
+    val locked = LocalRestoring.current
+    val clickable = if (item.selectable && !locked) Modifier.clickable(onClick = onToggle) else Modifier
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
         Row(modifier = Modifier.fillMaxWidth().then(clickable), verticalAlignment = Alignment.Top) {
-            Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = item.selectable)
+            Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = item.selectable && !locked)
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.displayName, style = MaterialTheme.typography.bodyMedium)
                 // v1.82：名字被离线库换掉时留一行原 ID —— 用户还要拿它去模拟器里找存档目录。
@@ -691,15 +751,17 @@ private fun VersionPickRow(
     deviceId: String,
 ) {
     val onDelete = LocalCloudDelete.current
+    // v0.3.48：恢复中版本单选锁定（同 LocalRestoring）；「删除这版」由 LocalCloudDelete=null 一并藏掉
+    val locked = LocalRestoring.current
     Row(
-        modifier = Modifier.fillMaxWidth().clickable {
-            controller.selectVersion(item.key, v.versionKey)
-        }.padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().then(
+            if (locked) Modifier else Modifier.clickable { controller.selectVersion(item.key, v.versionKey) }
+        ).padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = chosen, onCheckedChange = {
             controller.selectVersion(item.key, v.versionKey)
-        })
+        }, enabled = !locked)
         Text(
             versionLine(v, item, formatClock, deviceId),
             style = MaterialTheme.typography.labelSmall,

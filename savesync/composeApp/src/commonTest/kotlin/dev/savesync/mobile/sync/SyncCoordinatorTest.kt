@@ -125,6 +125,8 @@ class SyncCoordinatorTest {
         val lastLocalCheck: Long? = null,
         val reconcileDelayMs: Long = 0,
         val reconcileResult: ReconcileResult = ReconcileResult(uploaded = 1),
+        /** 各 root 在对账里要发起的传输事件（v0.3.48 进度测试用；空 = 不传）。 */
+        val transfers: Map<String, List<TransferEvent>> = emptyMap(),
         /** 上次测量云端份数的时刻（v1.56）；0 = 从没量过。 */
         val measuredAt: Long = 0L,
         /** 回收站清扫端口（v1.57）；null = 这套夹具不管它。 */
@@ -181,10 +183,16 @@ class SyncCoordinatorTest {
                 }
         }
         var reconcileCalls = 0
-        val reconciler = object : RemoteReconciler {
-            override suspend fun reconcile(binding: RootBinding): ReconcileResult {
+        val reconciler = object : ProgressAwareReconciler {
+            override suspend fun reconcile(binding: RootBinding): ReconcileResult = reconcile(binding) { }
+
+            override suspend fun reconcile(
+                binding: RootBinding,
+                onTransfer: suspend (TransferEvent) -> Unit,
+            ): ReconcileResult {
                 reconcileCalls++
                 if (reconcileDelayMs > 0) delay(reconcileDelayMs)
+                transfers[binding.emulatorId].orEmpty().forEach { onTransfer(it) }
                 return reconcileResult
             }
         }
@@ -306,9 +314,41 @@ class SyncCoordinatorTest {
         assertTrue(f.state.rows["retroarch"]!!.lastSuccessAt != null)
     }
 
+    /**
+     * v0.3.48：进度句按「检查本机 k/R → 核对 k/R → 上传/下载累计序号」上报。
+     * 传输序号跨根累计（上传+下载合并），不声称总数——这是进度口径的全部事实。
+     */
     @Test
-    fun `无变化但超过30分钟 兜底对账`() = runBlocking {
+    fun `进度按根序号与传输累计序号上报`() = runBlocking {
         val f = Fixture(
+            changed = true,
+            transfers = mapOf(
+                "ppsspp" to listOf(
+                    TransferEvent(SyncPhase.UPLOAD, "PokemonBlack"),
+                    TransferEvent(SyncPhase.DOWNLOAD, "NestedGame"),
+                ),
+                "retroarch" to listOf(TransferEvent(SyncPhase.UPLOAD, "GoldenSun")),
+            ),
+        )
+        val events = mutableListOf<SyncProgress>()
+        f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All) { events += it }
+
+        assertEquals(
+            listOf(
+                SyncProgress(SyncPhase.SCAN, rootIndex = 1, rootTotal = 2, emulatorName = "PPSSPP"),
+                SyncProgress(SyncPhase.RECONCILE, rootIndex = 1, rootTotal = 2, emulatorName = "PPSSPP"),
+                SyncProgress(SyncPhase.UPLOAD, transferOrdinal = 1, slotName = "PokemonBlack"),
+                SyncProgress(SyncPhase.DOWNLOAD, transferOrdinal = 2, slotName = "NestedGame"),
+                SyncProgress(SyncPhase.SCAN, rootIndex = 2, rootTotal = 2, emulatorName = "RetroArch"),
+                SyncProgress(SyncPhase.RECONCILE, rootIndex = 2, rootTotal = 2, emulatorName = "RetroArch"),
+                SyncProgress(SyncPhase.UPLOAD, transferOrdinal = 3, slotName = "GoldenSun"),
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `无变化但超过30分钟 兜底对账`() = runBlocking {        val f = Fixture(
             changed = false,
             lastRemoteCheck = 1_700_000_000_000L - 31 * 60_000L,
             now = 1_700_000_000_000L,

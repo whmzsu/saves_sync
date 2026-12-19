@@ -18,7 +18,9 @@ import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.sync.FirstMeetItem
 import dev.savesync.mobile.sync.FirstMeetReport
+import dev.savesync.mobile.sync.PullProgress
 import dev.savesync.mobile.sync.RestoreRefusal
+import dev.savesync.mobile.sync.SyncProgress
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
 import dev.savesync.mobile.ui.EditRootScreen
@@ -58,6 +60,8 @@ fun App(container: AppContainer, startAt: String? = null) {
     var home by remember { mutableStateOf(HomeData(loading = true)) }
     var syncing by remember { mutableStateOf(false) }
     var syncingLabel by remember { mutableStateOf<String?>(null) }
+    /** 同步实时进度（v0.3.48）：只在手动同步期间非空；结束后清空，由结果页接管。 */
+    var syncProgress by remember { mutableStateOf<SyncProgress?>(null) }
     var outcome by remember { mutableStateOf<SyncOutcome?>(null) }
     /**
      * 请求打开「手动指定目录」弹窗（v1.24）。
@@ -209,6 +213,8 @@ fun App(container: AppContainer, startAt: String? = null) {
     var firstMeet by remember { mutableStateOf<FirstMeetAsk?>(null) }
     /** 正在按用户的选择拉取/上传：盖一层不可取消的进度框，顺便防重入。 */
     var firstMeetBusy by remember { mutableStateOf<String?>(null) }
+    /** 首次相遇「用云端的」拉取进度（v0.3.48）：只在 busy 期间非空，与恢复页同一口径。 */
+    var firstMeetProgress by remember { mutableStateOf<PullProgress?>(null) }
 
     /**
      * 真正跑同步。
@@ -219,8 +225,13 @@ fun App(container: AppContainer, startAt: String? = null) {
      */
     suspend fun performSync(target: SyncScope, label: String, extraDownloaded: Int = 0) {
         syncing = true
-        syncingLabel = label
-        val result = runCatching { container.runSync(target) }.getOrElse {
+        // v0.3.48：同步中按钮固定「同步中…」，具体进度句由 syncProgress 接管（节奏带那一行）。
+        // label 仍保留在签名里供调用方标注触发原因，但不再直接显示成静态标签。
+        syncingLabel = null
+        syncProgress = null
+        val result = runCatching {
+            container.runSync(target) { p -> syncProgress = p }
+        }.getOrElse {
             SyncOutcome(ran = true, failed = 1, errorMessage = it.message ?: "同步失败")
         }
         outcome = if (extraDownloaded > 0) {
@@ -230,6 +241,7 @@ fun App(container: AppContainer, startAt: String? = null) {
         }
         syncing = false
         syncingLabel = null
+        syncProgress = null
         refresh()
         screen = Screen.Result
     }
@@ -245,12 +257,14 @@ fun App(container: AppContainer, startAt: String? = null) {
         if (syncing) return
         scope.launch {
             syncing = true
+            syncProgress = null
             syncingLabel = "检查云端…"
             val meet = runCatching {
                 container.checkFirstMeet((target as? SyncScope.Emulator)?.emulatorId)
             }.getOrNull() ?: FirstMeetReport()
             syncing = false
             syncingLabel = null
+            syncProgress = null
             if (meet.items.isEmpty()) {
                 performSync(target, label)
                 return@launch
@@ -273,6 +287,7 @@ fun App(container: AppContainer, startAt: String? = null) {
                     deviceId = container.deviceId,
                     syncing = syncing,
                     syncingLabel = syncingLabel,
+                    syncProgress = syncProgress,
                     onConnectCloud = {
                         cloudBackTo = Screen.Home
                         screen = Screen.CloudConfig
@@ -635,7 +650,7 @@ fun App(container: AppContainer, startAt: String? = null) {
             val ask = firstMeet
             val busyText = firstMeetBusy
             if (busyText != null) {
-                FirstMeetWorking(busyText)
+                FirstMeetWorking(busyText, firstMeetProgress)
             } else if (ask != null) {
                 FirstMeetDialog(
                     items = ask.items,
@@ -644,8 +659,12 @@ fun App(container: AppContainer, startAt: String? = null) {
                         firstMeet = null
                         scope.launch {
                             firstMeetBusy = "从云端取回 ${ask.items.size} 个存档"
-                            val pulled = runCatching { container.pullFirstMeet(ask.items) }.getOrNull()
+                            firstMeetProgress = null
+                            val pulled = runCatching {
+                                container.pullFirstMeet(ask.items) { p -> firstMeetProgress = p }
+                            }.getOrNull()
                             firstMeetBusy = null
+                            firstMeetProgress = null
                             // 拉取失败（含抛异常）就把原因摆到结果页，绝不"失败也继续同步"——
                             // 那会把用户选的"用云端的"变成"用本地的"，正好反着
                             if (pulled == null || pulled.failed > 0 || pulled.errors.isNotEmpty()) {

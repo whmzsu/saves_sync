@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.savesync.mobile.sync.FirstMeetItem
+import dev.savesync.mobile.sync.PullProgress
 
 /**
  * 弹窗列表的分组视图（v0.54 / 0.3.32）：按模拟器名排序，组内保持服务层排好的顺序。
@@ -109,9 +110,14 @@ fun FirstMeetDialog(
     )
 }
 
-/** 处理期间盖一层不可取消的进度框：拉取可能几十秒，中途再点一次会重入。 */
+/**
+ * 处理期间盖一层不可取消的进度框：拉取可能几十秒，中途再点一次会重入。
+ *
+ * [progress]（v0.3.48）非空时正文换成数量进度「正在恢复 k/N：名字」（口径与恢复页同一套：
+ * 只报确定的份数，不做字节/百分比）；尚未拿到第一份回报时保持原句。
+ */
 @Composable
-fun FirstMeetWorking(text: String) {
+fun FirstMeetWorking(text: String, progress: PullProgress? = null) {
     AlertDialog(
         onDismissRequest = {},
         title = { Text(text) },
@@ -120,7 +126,7 @@ fun FirstMeetWorking(text: String) {
                 CircularProgressIndicator()
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "正在按你的选择处理，请稍候。",
+                    if (progress != null) ProgressText.pull(progress) else "正在按你的选择处理，请稍候。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

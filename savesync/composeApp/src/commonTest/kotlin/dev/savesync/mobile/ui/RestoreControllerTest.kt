@@ -7,12 +7,15 @@ import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.sync.LocalPresence
 import dev.savesync.mobile.sync.PullItem
 import dev.savesync.mobile.sync.PullOutcome
+import dev.savesync.mobile.sync.PullPhase
 import dev.savesync.mobile.sync.PullPlan
+import dev.savesync.mobile.sync.PullProgress
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RestoreControllerTest {
@@ -50,7 +53,7 @@ class RestoreControllerTest {
             item("psp:B", local = LocalPresence.DIFFERENT),
             item("psp:C", local = LocalPresence.SAME),
         )
-        val c = RestoreController(planner = { Result.success(p) }, puller = { _, _ -> PullOutcome() })
+        val c = RestoreController(planner = { Result.success(p) }, puller = { _, _, _ -> PullOutcome() })
 
         c.start()
 
@@ -68,7 +71,7 @@ class RestoreControllerTest {
     @Test
     fun `页级全不选清空已选`() = runTest {
         val p = plan(item("psp:A", local = LocalPresence.DIFFERENT))
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
         c.toggle(item("psp:A").key)
         assertEquals(1, c.state.value.selectedCount)
@@ -86,7 +89,7 @@ class RestoreControllerTest {
             item("psp:A", emulator = "Vita3K", local = LocalPresence.MISSING),
             item("psp:B", emulator = "Vita3K", local = LocalPresence.SAME),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
 
         c.toggleGroup("Vita3K", SaveKind.BATTERY, true)
@@ -103,7 +106,7 @@ class RestoreControllerTest {
         var calls = 0
         val c = RestoreController(
             { calls++; Result.success(if (calls == 1) p else plan(item("psp:B", local = LocalPresence.MISSING))) },
-            { _, _ -> PullOutcome(downloaded = 1) },
+            { _, _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
         c.toggle(item("psp:A").key)
@@ -165,7 +168,7 @@ class RestoreControllerTest {
             item("psp:A", local = LocalPresence.MISSING),
             item("psp:B", local = LocalPresence.SAME),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
         c.toggle(item("psp:A").key)
 
@@ -177,7 +180,7 @@ class RestoreControllerTest {
     @Test
     fun `勾选与取消往返`() = runTest {
         val p = plan(item("psp:A", local = LocalPresence.DIFFERENT))
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
         assertEquals(0, c.state.value.selectedCount)
 
@@ -194,7 +197,7 @@ class RestoreControllerTest {
             item("psp:B", local = LocalPresence.DIFFERENT),
             item("psp:C", local = LocalPresence.SAME),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
 
         c.toggleGroup("PPSSPP", SaveKind.BATTERY, true)
@@ -213,7 +216,7 @@ class RestoreControllerTest {
             item("psp:B", name = "即时档", local = LocalPresence.DIFFERENT)
                 .copy(saveKind = SaveKind.STATE),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
         assertEquals(0, c.state.value.selectedCount, "本地都有差异时默认一个都不勾")
 
@@ -233,7 +236,7 @@ class RestoreControllerTest {
     fun `一个都没勾时不发请求并提示`() = runTest {
         var calls = 0
         val p = plan(item("psp:A", local = LocalPresence.SAME))
-        val c = RestoreController({ Result.success(p) }, { _, _ -> calls++; PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> calls++; PullOutcome() })
         c.start()
 
         val ok = c.restore()
@@ -252,7 +255,7 @@ class RestoreControllerTest {
         val c = RestoreController(
             // 第二次是恢复后的重扫：东西已经回来了，列表应为空
             { calls++; Result.success(if (calls == 1) p else PullPlan(emptyList(), 1_000L)) },
-            { _, sel -> received = sel; PullOutcome(downloaded = 1, manifestPublished = true) },
+            { _, sel, _ -> received = sel; PullOutcome(downloaded = 1, manifestPublished = true) },
         )
         c.start()
         c.toggle(item("psp:A").key)
@@ -280,7 +283,7 @@ class RestoreControllerTest {
         var planCalls = 0
         val c = RestoreController(
             { planCalls++; Result.success(if (planCalls == 1) p else PullPlan(emptyList(), 1_000L)) },
-            { _, _ -> PullOutcome(downloaded = 1) },
+            { _, _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
         c.toggle(item("psp:A").key)
@@ -296,7 +299,7 @@ class RestoreControllerTest {
     fun `没有跳过项时汇总不提跳过`() = runTest {
         val c = RestoreController(
             { Result.success(plan(item("psp:A"))) },
-            { _, _ -> PullOutcome(downloaded = 1) },
+            { _, _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
         c.toggle(item("psp:A").key)
@@ -313,7 +316,7 @@ class RestoreControllerTest {
         var planCalls = 0
         val c = RestoreController(
             planner = { planCalls++; Result.success(if (planCalls == 1) plan(missing) else plan(same)) },
-            puller = { _, _ -> PullOutcome(downloaded = 1) },
+            puller = { _, _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
         assertEquals(LocalPresence.MISSING, c.state.value.plan!!.items.single().local)
@@ -335,7 +338,7 @@ class RestoreControllerTest {
                 planCalls++
                 if (planCalls == 1) Result.success(plan(item("psp:A"))) else Result.failure(IllegalStateException("断网"))
             },
-            puller = { _, _ -> PullOutcome(downloaded = 1) },
+            puller = { _, _, _ -> PullOutcome(downloaded = 1) },
         )
         c.start()
         c.toggle(item("psp:A").key)
@@ -350,7 +353,7 @@ class RestoreControllerTest {
         val p = plan(item("psp:A"), item("psp:B"))
         val c = RestoreController(
             { Result.success(p) },
-            { _, _ -> PullOutcome(downloaded = 1, failed = 1, errors = listOf("B：写回失败")) },
+            { _, _, _ -> PullOutcome(downloaded = 1, failed = 1, errors = listOf("B：写回失败")) },
         )
         c.start()
         c.selectSuggested()
@@ -366,7 +369,7 @@ class RestoreControllerTest {
     @Test
     fun `puller 抛异常时回到可重试状态`() = runTest {
         val p = plan(item("psp:A"))
-        val c = RestoreController({ Result.success(p) }, { _, _ -> throw IllegalStateException("网络断了") })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> throw IllegalStateException("网络断了") })
         c.start()
         c.toggle(item("psp:A").key)
 
@@ -380,7 +383,7 @@ class RestoreControllerTest {
 
     @Test
     fun `云端为空时给明确提示`() = runTest {
-        val c = RestoreController({ Result.success(PullPlan(emptyList(), 1_000L)) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(PullPlan(emptyList(), 1_000L)) }, { _, _, _ -> PullOutcome() })
 
         c.start()
 
@@ -390,7 +393,7 @@ class RestoreControllerTest {
 
     @Test
     fun `plan 失败时进 error 且不显示列表`() = runTest {
-        val c = RestoreController({ Result.failure(IllegalStateException("连接超时")) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.failure(IllegalStateException("连接超时")) }, { _, _, _ -> PullOutcome() })
 
         c.start()
 
@@ -404,7 +407,7 @@ class RestoreControllerTest {
         // 守卫拦下时 items 是空的，若当成"正常空列表"会显示"云端还没有可恢复的存档"——
         // 那是在骗用户：云端明明有一堆，是被我们挡了
         val guarded = PullPlan(emptyList(), 1_000L, guardMessage = "云端列出了 800 个存档，已暂停恢复")
-        val c = RestoreController({ Result.success(guarded) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(guarded) }, { _, _, _ -> PullOutcome() })
 
         c.start()
 
@@ -427,7 +430,7 @@ class RestoreControllerTest {
     @Test
     fun `多版本时整行点击选默认最新版 再点取消`() = runTest {
         val multi = multiVersionItem()
-        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _, _ -> PullOutcome() })
         c.start()
         assertTrue(c.state.value.selected.isEmpty(), "进页不预勾")
 
@@ -442,7 +445,7 @@ class RestoreControllerTest {
     @Test
     fun `选旧版会互斥掉同槽位的新版`() = runTest {
         val multi = multiVersionItem()
-        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _, _ -> PullOutcome() })
         c.start()
         c.toggle(multi.key)
 
@@ -456,7 +459,7 @@ class RestoreControllerTest {
     @Test
     fun `选不属于该槽位的版本键被忽略`() = runTest {
         val multi = multiVersionItem()
-        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _, _ -> PullOutcome() })
         c.start()
         c.toggle(multi.key)
 
@@ -468,7 +471,7 @@ class RestoreControllerTest {
     @Test
     fun `选旧版后再点整行会取消而不是切回新版`() = runTest {
         val multi = multiVersionItem()
-        val c = RestoreController({ Result.success(plan(multi)) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(plan(multi)) }, { _, _, _ -> PullOutcome() })
         c.start()
         c.toggle(multi.key)
 
@@ -490,7 +493,7 @@ class RestoreControllerTest {
         val deleted = mutableListOf<String>()
         val c = RestoreController(
             planner = { plans++; Result.success(plan(i)) },
-            puller = { _, _ -> PullOutcome() },
+            puller = { _, _, _ -> PullOutcome() },
             deleter = { _, key -> deleted += key; Result.success(Unit) },
         )
         c.start()
@@ -507,13 +510,13 @@ class RestoreControllerTest {
     fun `没有删除能力或被拦的条目都拒删`() = runTest {
         val okItem = item("psp:A")
         val blocked = item("psp:B", problem = "还没有确认存档目录")
-        val noAbility = RestoreController({ Result.success(plan(okItem)) }, { _, _ -> PullOutcome() })
+        val noAbility = RestoreController({ Result.success(plan(okItem)) }, { _, _, _ -> PullOutcome() })
         noAbility.start()
         assertFalse(noAbility.deleteVersion(okItem.key, okItem.versions.first().versionKey))
 
         var called = 0
         val withAbility = RestoreController(
-            { Result.success(plan(blocked)) }, { _, _ -> PullOutcome() },
+            { Result.success(plan(blocked)) }, { _, _, _ -> PullOutcome() },
             deleter = { _, _ -> called++; Result.success(Unit) },
         )
         withAbility.start()
@@ -525,7 +528,7 @@ class RestoreControllerTest {
     fun `删除失败保留原清单并给出原因`() = runTest {
         val i = item("psp:A")
         val c = RestoreController(
-            { Result.success(plan(i)) }, { _, _ -> PullOutcome() },
+            { Result.success(plan(i)) }, { _, _, _ -> PullOutcome() },
             deleter = { _, _ -> Result.failure(IllegalStateException("服务端 MOVE 失败")) },
         )
         c.start()
@@ -545,7 +548,7 @@ class RestoreControllerTest {
             item("psp:B", name = "黄金太阳", emulator = "PPSSPP", nameOriginal = "GoldenSun_CN"),
             item("psp:C", name = "超级马里奥", emulator = "Vita3K"),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
 
         c.setQuery("pokemon")
@@ -566,7 +569,7 @@ class RestoreControllerTest {
             item("psp:A", name = "PokemonBlack", emulator = "Drastic"),
             item("psp:B", name = "黄金太阳", emulator = "Drastic"),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
 
         c.setQuery("pokemon")
@@ -585,7 +588,7 @@ class RestoreControllerTest {
             item("psp:A", name = "PokemonBlack", emulator = "Drastic", local = LocalPresence.MISSING),
             item("psp:B", name = "黄金太阳", emulator = "PPSSPP", local = LocalPresence.MISSING),
         )
-        val c = RestoreController({ Result.success(p) }, { _, _ -> PullOutcome() })
+        val c = RestoreController({ Result.success(p) }, { _, _, _ -> PullOutcome() })
         c.start()
         assertEquals(2, c.state.value.visibleSuggestedCount)
 
@@ -617,7 +620,7 @@ class RestoreControllerTest {
         var calls = 0
         val c = RestoreController(
             { calls++; Result.success(if (calls == 1) p1 else p2) },
-            { _, _ -> PullOutcome() },
+            { _, _, _ -> PullOutcome() },
         )
         c.start()
         assertTrue(c.state.value.collapsedGroups.isEmpty(), "进页默认全部展开")
@@ -634,5 +637,64 @@ class RestoreControllerTest {
 
         c.toggleGroupCollapsed(groupId)
         assertTrue(c.state.value.collapsedGroups.isEmpty())
+    }
+
+    /** v0.3.48：恢复进度写进状态（pulling 期间）；操作一结束立刻清空。 */
+    @Test
+    fun `恢复进度在 pulling 期间可见 结束后清空`() = runTest {
+        val p = plan(item("psp:A", name = "PokemonBlack"), item("psp:B", name = "黄金太阳"))
+        lateinit var c: RestoreController
+        val seen = mutableListOf<PullProgress?>()
+        c = RestoreController(
+            planner = { Result.success(p) },
+            puller = { _, _, onProgress ->
+                onProgress(PullProgress(1, 2, "PokemonBlack", PullPhase.DOWNLOADING))
+                seen += c.state.value.pullProgress
+                onProgress(PullProgress(1, 2, "PokemonBlack", PullPhase.VERIFYING))
+                seen += c.state.value.pullProgress
+                onProgress(PullProgress(2, 2, "黄金太阳", PullPhase.WRITING))
+                seen += c.state.value.pullProgress
+                PullOutcome(downloaded = 2)
+            },
+        )
+        c.start()
+        c.selectSuggested()
+        assertTrue(c.restore())
+
+        assertEquals(
+            listOf<PullProgress?>(
+                PullProgress(1, 2, "PokemonBlack", PullPhase.DOWNLOADING),
+                PullProgress(1, 2, "PokemonBlack", PullPhase.VERIFYING),
+                PullProgress(2, 2, "黄金太阳", PullPhase.WRITING),
+            ),
+            seen,
+        )
+        assertNull(c.state.value.pullProgress, "结束后进度必须清空，由结果文案接管")
+        assertFalse(c.state.value.pulling)
+        assertNotNull(c.state.value.outcome)
+    }
+
+    /** v0.3.48：恢复中途抛错时进度清空、原因照旧落到 message；操作结束后迟到回调不能再写回进度。 */
+    @Test
+    fun `恢复失败清空进度 迟到回调不写回`() = runTest {
+        val p = plan(item("psp:A", name = "游戏"))
+        var late: (suspend (PullProgress) -> Unit)? = null
+        val c = RestoreController(
+            planner = { Result.success(p) },
+            puller = { _, _, onProgress ->
+                onProgress(PullProgress(1, 1, "游戏", PullPhase.DOWNLOADING))
+                late = onProgress
+                throw IllegalStateException("网络断了")
+            },
+        )
+        c.start()
+        c.toggle(item("psp:A").key)
+
+        assertFalse(c.restore())
+        assertNull(c.state.value.pullProgress)
+        assertTrue(c.state.value.message!!.contains("网络断了"))
+
+        late!!.invoke(PullProgress(1, 1, "游戏", PullPhase.WRITING))
+        assertNull(c.state.value.pullProgress, "操作结束后迟到的进度不能写回来")
     }
 }

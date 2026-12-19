@@ -84,6 +84,8 @@ class SyncCoordinator(
         val source: TriggerSource,
         val scope: SyncScope,
         val deferred: CompletableDeferred<RunResult>,
+        /** 本次请求的进度回调（v0.3.48）；随请求排进队列，由 drainer 执行时用。 */
+        val onProgress: suspend (SyncProgress) -> Unit = {},
     )
 
     private val mutex = Mutex()
@@ -92,8 +94,20 @@ class SyncCoordinator(
     /** 正在执行的项——判断 T4b 是否已被进行中的全量覆盖时要看它。 */
     private var active: Queued? = null
 
-    suspend fun run(source: TriggerSource, scope: SyncScope): RunResult {
-        val request = Queued(source, scope, CompletableDeferred())
+    /**
+     * @param onProgress 实时进度（v0.3.48，只报确定为真的数）：
+     *   - 每个根巡检前报 `SCAN`（第 k/R 个根 + 名字，R 是 `resolve(scope)` 过滤禁用后的根数）；
+     *   - 每次进入对账前报 `RECONCILE`（同一套 k/R）；
+     *   - 对账器（[ProgressAwareReconciler]）每发起一次上传/下载时报 `UPLOAD` / `DOWNLOAD`，
+     *     这里的 `transferOrdinal` 是**本轮累计第几次传输**（上传下载合并、失败也计入），不声称总数。
+     *   默认空实现：周期自动检查与单测不需要进度，行为不变。
+     */
+    suspend fun run(
+        source: TriggerSource,
+        scope: SyncScope,
+        onProgress: suspend (SyncProgress) -> Unit = {},
+    ): RunResult {
+        val request = Queued(source, scope, CompletableDeferred(), onProgress)
         val becomeDrainer = mutex.withLock {
             enqueue(request)
             if (!busy && !request.deferred.isCompleted) {
@@ -169,7 +183,7 @@ class SyncCoordinator(
 
             if (next.deferred.isCompleted) continue // 入队时已被并入全量
             val result = try {
-                execute(next.source, next.scope)
+                execute(next.source, next.scope, next.onProgress)
             } catch (t: Throwable) {
                 val at = clock.nowMillis()
                 stateStore.markFailure(SYNC_ALL, at, "COORDINATOR_ERROR", t.message ?: "", at)
@@ -183,7 +197,11 @@ class SyncCoordinator(
         }
     }
 
-    private suspend fun execute(source: TriggerSource, scope: SyncScope): RunResult {
+    private suspend fun execute(
+        source: TriggerSource,
+        scope: SyncScope,
+        onProgress: suspend (SyncProgress) -> Unit,
+    ): RunResult {
         val config = configProvider()
         val now = clock.nowMillis()
         val state = stateStore.get(SYNC_ALL)
@@ -202,6 +220,8 @@ class SyncCoordinator(
         if (decision.clockSkew) stateStore.markClockSkew(now, "CLOCK_SKEW")
 
         val roots = resolver.resolve(scope).filter { it.emulatorId !in config.disabledEmulatorIds }
+        val rootTotal = roots.size
+        var transfers = 0
         var scanned = 0
         var changed = 0
         var uncheckedRoots = 0
@@ -213,7 +233,8 @@ class SyncCoordinator(
         /** 每个模拟器自己的待确认删除数（一个模拟器可能有多个根，按 emulatorId 求和）。 */
         val pendingByEmulator = HashMap<String, Int>()
 
-        for (original in roots) {
+        for ((i, original) in roots.withIndex()) {
+            val rootNo = i + 1
             // 手动请求在队列里 → 自动源在 root 边界让位（不打断单次写盘）
             val manualPending = mutex.withLock { queue.any { it.source.isManual && !it.deferred.isCompleted } }
             if (!source.isManual && manualPending && scanned > 0) {
@@ -230,6 +251,15 @@ class SyncCoordinator(
                 rootHealth?.let { runCatching { it.tryRecover(original) }.getOrNull() } ?: original
             }
 
+            // v0.3.48：巡检这个根之前先报阶段句（名字与主页卡片同源）
+            onProgress(
+                SyncProgress(
+                    phase = SyncPhase.SCAN,
+                    rootIndex = rootNo,
+                    rootTotal = rootTotal,
+                    emulatorName = EmulatorNames.of(binding),
+                )
+            )
             val scan = localScanner.scan(binding)
             scanned++
             if (scan.changed) changed++
@@ -267,7 +297,30 @@ class SyncCoordinator(
                 continue
             }
 
-            val r = reconciler.reconcile(binding)
+            // 进入对账先报一句（无传输时用户也看得到卡在哪个根）
+            onProgress(
+                SyncProgress(
+                    phase = SyncPhase.RECONCILE,
+                    rootIndex = rootNo,
+                    rootTotal = rootTotal,
+                    emulatorName = EmulatorNames.of(binding),
+                )
+            )
+            val transferSink: suspend (TransferEvent) -> Unit = { ev ->
+                transfers++
+                onProgress(
+                    SyncProgress(
+                        phase = ev.phase,
+                        transferOrdinal = transfers,
+                        slotName = ev.slotName,
+                    )
+                )
+            }
+            val r = if (reconciler is ProgressAwareReconciler) {
+                reconciler.reconcile(binding, transferSink)
+            } else {
+                reconciler.reconcile(binding)
+            }
             // 待确认删除要**按模拟器分开记**：直接把 aggregate 总值写给每一行（v1.64 之前）
             // 会让三个模拟器都显示别人的数——主页三张卡各挂一个不属于自己的待办。
             pendingByEmulator[binding.emulatorId] =

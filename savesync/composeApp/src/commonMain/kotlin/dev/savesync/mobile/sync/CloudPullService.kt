@@ -494,7 +494,16 @@ class CloudPullService(
         versions.deleteByKey(versionKey)
     }
 
-    suspend fun pull(plan: PullPlan, selection: Set<String>): PullOutcome {
+    /**
+     * @param onProgress 实时进度（v0.3.48）：每份开始 + 份内阶段各报一次。
+     *   口径是**数量**：`total` = [chosen] 的份数（真正进入下载队列的份，含随后可能失败的），
+     *   失败不改变分母、循环继续；不做字节/百分比（目录型槽位拿不到可信总字节）。
+     */
+    suspend fun pull(
+        plan: PullPlan,
+        selection: Set<String>,
+        onProgress: suspend (PullProgress) -> Unit = {},
+    ): PullOutcome {
         val chosen = plan.items.mapNotNull { item ->
             if (!item.selectable) return@mapNotNull null
             val version = item.versions.firstOrNull { it.versionKey in selection } ?: return@mapNotNull null
@@ -504,13 +513,23 @@ class CloudPullService(
 
         var downloaded = 0
         val errors = ArrayList<String>()
-        for ((item, version) in chosen) {
+        val total = chosen.size
+        for ((i, pair) in chosen.withIndex()) {
+            val (item, version) = pair
+            val index = i + 1
+            // 进入队列就报第一句：适配器已不可用/取版本失败的那份也占一个序号——
+            // 否则序号会凭跳格，与开头的「恢复 N 个」对不上
+            onProgress(PullProgress(index, total, item.displayName, PullPhase.DOWNLOADING))
             val adapter = item.emulatorId?.let { adapters.byEmulatorId(it) }
             if (adapter == null) {
                 errors += "${item.displayName}：适配器已不可用"
                 continue
             }
-            runCatching { pullOne(adapter, item, version) }
+            runCatching {
+                pullOne(adapter, item, version) { phase ->
+                    onProgress(PullProgress(index, total, item.displayName, phase))
+                }
+            }
                 .onSuccess { downloaded++ }
                 .onFailure { errors += "${item.displayName}：${it.message ?: "恢复失败"}" }
         }
@@ -519,7 +538,12 @@ class CloudPullService(
         return PullOutcome(downloaded, errors.size, errors.take(5), published)
     }
 
-    private suspend fun pullOne(adapter: EmulatorAdapter, item: PullItem, selectedVersion: RemoteSlot) {
+    private suspend fun pullOne(
+        adapter: EmulatorAdapter,
+        item: PullItem,
+        selectedVersion: RemoteSlot,
+        onPhase: suspend (PullPhase) -> Unit = {},
+    ) {
         val ref = item.ref
         // 必须重新 list：download 依赖后端内部的"槽位上下文"，且清单里的版本可能已被淘汰。
         // 按 versionKey 精确找回用户选的那一版——不能图省事取 firstOrNull()，那会悄悄下成最新版。
@@ -530,10 +554,14 @@ class CloudPullService(
         val tmp = workspace.prepare(ref.slotKind)
         try {
             backend.download(remote, ResourceRef.FsPath(tmp)).getOrThrow()
+            // v0.3.48：下载完成才进校验。文件型的字节校验虽在 download 内流式做完，
+            // 这里仍照实报「校验中」——界面口径是下载中 → 校验中 → 写回中，不按类型玩隐藏
+            onPhase(PullPhase.VERIFYING)
             // 目录型版本没有逐字节校验（文件型由 backend.download 做），必须在**覆盖本地之前**补上：
             // 恢复一次坏版本会把本地好档换成垃圾，之后只能靠 .bak 回退。
             // 返回的是这一版自带的内容清单，写回后还要拿它逐文件核对（见 verifyWrittenBack）
             val expected = verifyDownloadedTemp(ref.slotKind, tmp, remote)
+            onPhase(PullPhase.WRITING)
 
             // 目标父目录可能还不存在（新设备上第一次恢复 `saves/snes9x/`）。
             // 不能靠适配器建：`mkdirs` 在安卓上只建最后一级，父缺了会静默失败。

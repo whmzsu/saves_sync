@@ -120,6 +120,25 @@ class DavRemoteReconcilerTest {
         assertTrue(base.versionKey.isNotEmpty())
     }
 
+    /**
+     * v0.3.48：对账器在真正发起传输前上报事件（上传 → UPLOAD，下载 → DOWNLOAD），带槽位显示名。
+     * 这是同步进度句「正在上传第 k 个：xxx」的唯一数据源。
+     */
+    @Test
+    fun `上传与下载都上报传输事件`() = runBlocking {
+        val f = F("hello")
+        val uploadEvents = mutableListOf<TransferEvent>()
+        f.reconciler().reconcile(b) { uploadEvents += it }
+        assertEquals(listOf(TransferEvent(SyncPhase.UPLOAD, "psp:A")), uploadEvents)
+
+        val g = F("local-old")
+        g.versions.insert(version("v0", "psp:A", "SAVEDATA/A/DATA.BIN", g.ck("local-old"), 1_699_999_995_000L))
+        g.backend.seed("psp:A", "SAVEDATA/A/DATA.BIN", "cloud-new".encodeToByteArray(), 1_700_000_100_000L)
+        val downloadEvents = mutableListOf<TransferEvent>()
+        g.reconciler().reconcile(b) { downloadEvents += it }
+        assertEquals(listOf(TransferEvent(SyncPhase.DOWNLOAD, "psp:A")), downloadEvents)
+    }
+
     @Test
     fun `上传后 base 前进 第二轮不重复上传`() = runBlocking {
         val f = F("hello")

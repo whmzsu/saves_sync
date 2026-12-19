@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.savesync.mobile.emulator.WholeDirAdapter
+import dev.savesync.mobile.sync.SyncProgress
 
 /**
  * 主页（UI §4.2）：**启动即主页，不走向导**。
@@ -59,6 +60,8 @@ fun HomeScreen(
     deviceId: String = "",
     syncing: Boolean = false,
     syncingLabel: String? = null,
+    /** 同步实时进度（v0.3.48）：仅在 [syncing] 期间由回调写入；null 时退回阶段标签/「同步中…」。 */
+    syncProgress: SyncProgress? = null,
     onConnectCloud: () -> Unit = {},
     onScan: () -> Unit = {},
     onAddCustom: () -> Unit = {},
@@ -138,14 +141,13 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f).height(56.dp),
                     ) {
                         Text(
-                            when {
-                                syncing -> syncingLabel ?: "同步中…"
-                                // 按钮上**不带数字**（v1.66）：原来印的是 `pendingDelete` 的总数
-                                // （`同步存档（2）`），点下去并不会处理那 2 个——同步只上下传，
-                                // 不替用户决定删不删。数字挂在这儿，用户就会一直等它归零（K80 真事）。
-                                // 待确认的条数在卡片上写着，那里才有上下文。
-                                else -> "同步存档"
-                            }
+                            // v0.3.48：同步中按钮固定「同步中…」；具体进度句在节奏带那一行。
+                            // 还没进同步（首次相遇预检）时沿用阶段标签「检查云端…」。
+                            // 按钮上**不带数字**（v1.66）：原来印的是 `pendingDelete` 的总数
+                            // （`同步存档（2）`），点下去并不会处理那 2 个——同步只上下传，
+                            // 不替用户决定删不删。数字挂在这儿，用户就会一直等它归零（K80 真事）。
+                            // 待确认的条数在卡片上写着，那里才有上下文。
+                            ProgressText.homeButtonLabel(syncing, syncProgress, syncingLabel),
                         )
                     }
                 }
@@ -161,7 +163,7 @@ fun HomeScreen(
         ) {
             CloudLine(state, onConnectCloud)
             Spacer(Modifier.height(8.dp))
-            RhythmBar(state, now, syncing, onToggleAuto)
+            RhythmBar(state, now, syncing, syncProgress, syncingLabel, onToggleAuto)
             // 坏掉的根必须先于列表出现：否则用户只看到"N 个存档"变成 0，以为档没了
             BrokenBanner(state.brokenRoots, onScan)
             // 并列版本（v1.76）：不主动去恢复页就永远发现不了的事，主页得提一句
@@ -401,7 +403,14 @@ private fun CloudLine(state: HomeData, onConnect: () -> Unit) {    Row(
 
 /** 节奏带（UI §4.2）：文案由 [RhythmText] 决定，右侧是总闸。 */
 @Composable
-private fun RhythmBar(state: HomeData, now: Long, syncing: Boolean, onToggleAuto: (Boolean) -> Unit) {
+private fun RhythmBar(
+    state: HomeData,
+    now: Long,
+    syncing: Boolean,
+    syncProgress: SyncProgress?,
+    syncingLabel: String?,
+    onToggleAuto: (Boolean) -> Unit,
+) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
@@ -413,8 +422,9 @@ private fun RhythmBar(state: HomeData, now: Long, syncing: Boolean, onToggleAuto
         ) {
             Text(
                 // 原来这里是"同步中… 剩 N"，N 取的是待确认删除数——同步进度里混进一个
-                // 跟同步无关的数，读起来像"还剩 2 个没传完"（v1.66 去掉）
-                text = if (syncing) "同步中…" else state.rhythm(now),
+                // 跟同步无关的数，读起来像"还剩 2 个没传完"（v1.66 去掉）。
+                // v0.3.48：同步中显示实时进度句（数量口径，见 ProgressText）；未同步时照旧是节奏文案
+                text = ProgressText.homeSyncLine(syncing, syncProgress, syncingLabel, state.rhythm(now)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

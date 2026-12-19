@@ -246,6 +246,41 @@ class CloudPullServiceTest {
         assertEquals("LOCAL", k.fs.readBytes(backups.single())!!.decodeToString(), "备份里应当是覆盖前的内容")
     }
 
+    /**
+     * v0.3.48：恢复进度按份数上报（index/total 与 chosen 一致），份内按「下载→校验→写回」走。
+     * 不报字节、不报百分比——数量口径是界面唯一的地基。
+     */
+    @Test
+    fun `恢复进度按份数与阶段上报`() = runTest {
+        val k = kit(
+            refs = listOf(
+                RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE),
+                RemoteSlotRef("psp:ULJM05441", "SAVEDATA/ULJM05441", SlotKind.FILE),
+            ),
+        )
+        seedFile(k, gameId = "psp:ULJM05440", path = "SAVEDATA/ULJM05440", text = "A")
+        seedFile(k, gameId = "psp:ULJM05441", path = "SAVEDATA/ULJM05441", text = "B")
+        val plan = k.service.plan().getOrThrow()
+        val names = plan.items.map { it.displayName }
+        val keys = plan.items.mapNotNull { it.defaultVersionKey }.toSet()
+
+        val seen = mutableListOf<PullProgress>()
+        val outcome = k.service.pull(plan, keys) { seen += it }
+
+        assertTrue(outcome.clean, outcome.errors.toString())
+        assertEquals(
+            listOf(
+                PullProgress(1, 2, names[0], PullPhase.DOWNLOADING),
+                PullProgress(1, 2, names[0], PullPhase.VERIFYING),
+                PullProgress(1, 2, names[0], PullPhase.WRITING),
+                PullProgress(2, 2, names[1], PullPhase.DOWNLOADING),
+                PullProgress(2, 2, names[1], PullPhase.VERIFYING),
+                PullProgress(2, 2, names[1], PullPhase.WRITING),
+            ),
+            seen,
+        )
+    }
+
     @Test
     fun `plan 没确认目录时给原因而不是抛错`() = runTest {
         val k = kit(bind = false, refs = listOf(RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE)))

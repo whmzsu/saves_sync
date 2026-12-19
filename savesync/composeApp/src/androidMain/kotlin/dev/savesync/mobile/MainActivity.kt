@@ -63,6 +63,7 @@ import dev.savesync.mobile.sync.ScanService
 import dev.savesync.mobile.sync.FirstMeetReport
 import dev.savesync.mobile.sync.PendingService
 import dev.savesync.mobile.sync.SyncCoordinator
+import dev.savesync.mobile.sync.SyncProgress
 import dev.savesync.mobile.ui.HomeRepository
 import dev.savesync.mobile.ui.RestoreController
 import dev.savesync.mobile.ui.ScanController
@@ -360,9 +361,10 @@ class MainActivity : ComponentActivity() {
                 }
             },
             appVersion = appVersionName(),
-            runSync = { scope -> runSyncWith(
+            runSync = { scope, onProgress -> runSyncWith(
                 TriggerSource.T4A_MANUAL_ALL.takeIf { scope == SyncScope.All } ?: TriggerSource.T4B_MANUAL_SINGLE,
                 scope, database, http, configStore, credentials, settingsStore, scanService,
+                onProgress = onProgress,
             ) },
             // T2 周期检查：与手动同一个引擎，只是源不同（不跳结果页、不打转圈）
             runPeriodicCheck = {
@@ -390,7 +392,7 @@ class MainActivity : ComponentActivity() {
             },
             // 「用云端的」：只拉这一批槽位的最新版。走恢复页同一条链路（原子替换 + .bak 备份 +
             // 写回后校验），不另写一套下载——两套下载迟早会有一套忘了备份
-            pullFirstMeet = { items ->
+            pullFirstMeet = { items, onProgress ->
                 withContext(Dispatchers.IO) {
                     val service = buildPullService(database, http, configStore, credentials, settingsStore)
                     if (service == null) {
@@ -413,7 +415,10 @@ class MainActivity : ComponentActivity() {
                                 errors = listOf("云端清单里没找到这些槽位，请到「从云端恢复」页手动挑"),
                             )
                         } else {
-                            service.pull(plan, keys)
+                            // v0.3.48：进度回调从 IO 切回主线程再交给界面（同 loadBackupUsage 的做法）
+                            service.pull(plan, keys) { p ->
+                                withContext(Dispatchers.Main) { onProgress(p) }
+                            }
                         }
                     }
                 }
@@ -428,9 +433,9 @@ class MainActivity : ComponentActivity() {
                             service.plan()
                         }
                     },
-                    puller = { plan, selection ->
+                    puller = { plan, selection, onProgress ->
                         val service = buildPullService(database, http, configStore, credentials, settingsStore)
-                        service?.pull(plan, selection)
+                        service?.pull(plan, selection, onProgress)
                             ?: PullOutcome(failed = 1, errors = listOf("请先连接云盘"))
                     },
                     deleter = { ref, versionKey ->
@@ -545,6 +550,8 @@ class MainActivity : ComponentActivity() {
         credentials: AndroidCredentialStore,
         settingsStore: SqlDelightSettingsStore,
         scanService: ScanService,
+        /** 实时进度（v0.3.48）；null = 不看（周期自动检查保持静默）。 */
+        onProgress: (suspend (SyncProgress) -> Unit)? = null,
     ): SyncOutcome {
         val cfg = configStore.load()
         val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)
@@ -565,7 +572,11 @@ class MainActivity : ComponentActivity() {
         val coordinator = factory.create({ config }, rootHealth = scanService)
             ?: return SyncOutcome(ran = false, note = "请先连接云盘")
 
-        return toOutcome(coordinator.run(source, scope))
+        // 进度从引擎线程切回主线程再交给界面；周期检查不传回调 → 什么都不做
+        val relay: suspend (SyncProgress) -> Unit = { p ->
+            onProgress?.let { withContext(Dispatchers.Main) { it(p) } }
+        }
+        return toOutcome(coordinator.run(source, scope, relay))
     }
 
     /**

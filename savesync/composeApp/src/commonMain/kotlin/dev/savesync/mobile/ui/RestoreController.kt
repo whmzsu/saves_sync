@@ -7,6 +7,7 @@ import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.sync.PullItem
 import dev.savesync.mobile.sync.PullOutcome
 import dev.savesync.mobile.sync.PullPlan
+import dev.savesync.mobile.sync.PullProgress
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +49,12 @@ data class RestoreUiState(
      * 离开恢复页再进会随控制器重建回到全部展开。
      */
     val collapsedGroups: Set<String> = emptySet(),
+    /**
+     * 恢复进度（v0.3.48）：只在 [pulling] 期间非空，操作结束（成功/失败）立即清空。
+     *
+     * 数量口径：`index/total` 来自 `CloudPullService.pull` 的实时回调；不做字节/百分比。
+     */
+    val pullProgress: PullProgress? = null,
 ) {
     val selectedCount: Int get() = selected.size
     /** 「本机没有的」条数（v0.54）：页级「全选本机没有的（S）」上的数字。 */
@@ -83,7 +90,10 @@ data class RestoreUiState(
 
 class RestoreController(
     private val planner: suspend () -> Result<PullPlan>,
-    private val puller: suspend (PullPlan, Set<String>) -> PullOutcome,
+    /**
+     * @param onProgress 实时恢复进度（v0.3.48）：由 `CloudPullService.pull` 按份数与阶段上报。
+     */
+    private val puller: suspend (PullPlan, Set<String>, suspend (PullProgress) -> Unit) -> PullOutcome,
     /** 删除云端版本（v1.74）；null = 不支持（老装配/自测），UI 会隐藏删除入口。 */
     private val deleter: (suspend (RemoteSlotRef, String) -> Result<Unit>)? = null,
 ) {
@@ -288,16 +298,25 @@ class RestoreController(
             _state.value = current.copy(message = "请至少勾选一个存档")
             return false
         }
-        _state.value = current.copy(pulling = true, message = null)
-        val outcome = runCatching { puller(plan, current.selected) }.getOrElse {
+        _state.value = current.copy(pulling = true, message = null, pullProgress = null)
+        val outcome = runCatching {
+            puller(plan, current.selected) { p ->
+                // v0.3.48：只认 pulling 期间的进度——操作已结束后的迟到回调不能把进度写回来
+                if (_state.value.pulling) {
+                    _state.value = _state.value.copy(pullProgress = p)
+                }
+            }
+        }.getOrElse {
             _state.value = _state.value.copy(
                 pulling = false,
+                pullProgress = null,
                 message = it.message ?: "恢复失败",
             )
             return false
         }
         _state.value = _state.value.copy(
             pulling = false,
+            pullProgress = null,
             outcome = outcome,
             selected = emptySet(),
             message = when {
