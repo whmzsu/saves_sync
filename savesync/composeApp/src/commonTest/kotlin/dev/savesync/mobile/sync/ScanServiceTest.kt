@@ -139,6 +139,20 @@ class ScanServiceTest {
     }
 
     @Test
+    fun `一个根都没找到时带出适配器自己的目录说明`() = runBlocking<Unit> {
+        // v1.89：melonDS 的目录是用户在设置里自己挑的，通用那句"启动玩一下、目录由它自己建"对它是假话
+        val fs = fsWith()
+        val adapter = FakeScanAdapter(
+            id = "melonds",
+            roots = emptyList(),
+            noRootsHintText = "melonDS 的目录由你在设置里挑",
+        )
+        val (svc, _, _) = service(fs, adapter)
+
+        assertEquals("melonDS 的目录由你在设置里挑", svc.scan().emulators.single().noRootsHint)
+    }
+
+    @Test
     fun `已经找到根就不列找过的位置`() = runBlocking<Unit> {
         // 探到根时界面逐条展示路径与证据，再补一串"我也找过这些"只是噪音
         val fs = fsWith("$root/SAVEDATA/ULJM05440")
@@ -691,6 +705,7 @@ class ScanServiceTest {
             slots = listOf(
                 fileSlot(MelonDsAdapter.ID, "melonds:Game0", "Game0.sav", "$dir/Game0.sav", 1, 1_000, platform = "nds"),
             ),
+            rootNoticeText = "按 melonDS 的 ROM 旁模式同步（只认同名的 .sav / .ml0-.ml8）",
         )
         val melonDsType = CustomRootType(
             adapterId = MelonDsAdapter.ID,
@@ -706,6 +721,11 @@ class ScanServiceTest {
         assertEquals(1_200, r.candidate.evidence.entryCount, "证据照实报一级条目数")
         assertFalse(r.candidate.broad, "melonDS 根是 ROM 目录，条目多不等于选错目录")
         assertNull(r.candidate.warning, "不该出现「不像存档目录」的警告")
+        assertEquals(
+            "按 melonDS 的 ROM 旁模式同步（只认同名的 .sav / .ml0-.ml8）",
+            r.candidate.modeNotice,
+            "检查结果要写明按哪种口径识别（v1.89）",
+        )
     }
 
     /**
@@ -728,6 +748,7 @@ class ScanServiceTest {
             slots = listOf(
                 fileSlot(MelonDsAdapter.ID, "melonds:Game0", "Game0.sav", "$dir/Game0.sav", 1, 1_000, platform = "nds"),
             ),
+            rootNoticeText = "按 melonDS 的独立存档目录同步（收全部 .sav / .ml0-.ml8）",
         )
         val melonDsType = CustomRootType(
             adapterId = MelonDsAdapter.ID,
@@ -742,6 +763,11 @@ class ScanServiceTest {
         assertTrue(r.candidate.usable)
         assertFalse(r.candidate.broad, "纯存档目录条目多也不判宽，能确认使用")
         assertNull(r.candidate.warning)
+        assertEquals(
+            "按 melonDS 的独立存档目录同步（收全部 .sav / .ml0-.ml8）",
+            r.candidate.modeNotice,
+            "检查结果要写明按哪种口径识别（v1.89）",
+        )
     }
 
     // ── 路径不许重叠（v1.37）────────────────────────────────────────────────────
@@ -930,6 +956,10 @@ private class FakeScanAdapter(
     private val slots: List<SaveSlot> = emptyList(),
     /** 一个根都没找到时 `candidatePaths` 报出来的位置（v1.52）。 */
     private val hints: List<String> = emptyList(),
+    /** `rootNotice` 的固定返回值（v1.89）：用来观察 `probeCustomRoot` 是否把识别口径带进 `modeNotice`。 */
+    private val rootNoticeText: String? = null,
+    /** 没有候选时 `noRootsHint` 的返回值（v1.89）。 */
+    private val noRootsHintText: String? = null,
 ) : EmulatorAdapter {
 
     override val packageNames = listOf("fake.$id")
@@ -941,6 +971,10 @@ private class FakeScanAdapter(
     override suspend fun locate(instance: EmulatorInstance): List<RootBinding> = roots
 
     override suspend fun candidatePaths(instance: EmulatorInstance): List<String> = hints
+
+    override suspend fun noRootsHint(instance: EmulatorInstance): String? = noRootsHintText
+
+    override suspend fun rootNotice(binding: RootBinding): String? = rootNoticeText
 
     override suspend fun identify(binding: RootBinding): List<SaveSlot> =
         if (binding.capability != RootCapability.READ_WRITE) emptyList() else slots

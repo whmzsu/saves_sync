@@ -190,10 +190,38 @@ class MelonDsAdapterTest {
     }
 
     @Test
-    fun `ROM 旁模式不显示独立目录说明`() = runBlocking<Unit> {
+    fun `根级说明在 ROM 旁模式下也点出开关前提`() = runBlocking<Unit> {
+        // v1.89：手动指定的 ROM 目录没有探针 note，ROM 旁模式若不说，主页卡片上一个字都没有
         val fs = romAndSave(MemoryFs(), "Pokemon")
 
-        assertNull(adapter(fs).rootNotice(binding()))
+        val notice = adapter(fs).rootNotice(binding())
+
+        assertNotNull(notice)
+        assertTrue(notice.contains("ROM 旁"), notice)
+        assertTrue(notice.contains("Save next to ROM file"), notice)
+        assertTrue(notice.contains("是打开的"), notice)
+    }
+
+    @Test
+    fun `空目录也按独立存档目录模式说明`() = runBlocking<Unit> {
+        // 刚手动绑上一个空目录时，最需要知道它会被当成哪种目录
+        val fs = MemoryFs().mkdir("$home/melonDS/saves")
+
+        val notice = adapter(fs).rootNotice(binding("$home/melonDS/saves"))
+
+        assertNotNull(notice)
+        assertTrue(notice.contains("独立存档目录"), notice)
+    }
+
+    @Test
+    fun `没找到目录时的说明点出两种位置由 melonDS 设置决定`() = runBlocking<Unit> {
+        val adapter = adapter(MemoryFs())
+
+        val hint = adapter.noRootsHint(adapter.discover().single())
+
+        assertNotNull(hint)
+        assertTrue(hint.contains("Save next to ROM file"), hint)
+        assertTrue(hint.contains("存档目录"), hint)
     }
 
     @Test

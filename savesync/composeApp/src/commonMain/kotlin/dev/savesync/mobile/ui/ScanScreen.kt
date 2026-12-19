@@ -426,11 +426,21 @@ private fun NoRootsHint(e: EmulatorScan, onSpecify: () -> Unit) {
     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text("还没有存档目录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(4.dp))
-        Text(
-            "先启动 ${e.displayName} 玩一下、在游戏内存档；目录由它自己建出来，然后点下面的「重新扫描」。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (e.noRootsHint != null) {
+            // v1.89：melonDS 这类"目录由用户在模拟器设置里自己挑"的，不能套用
+            // "启动玩一下、目录由它自己建出来"——对它是假话，也没说该指定哪个目录
+            Text(
+                e.noRootsHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                "先启动 ${e.displayName} 玩一下、在游戏内存档；目录由它自己建出来，然后点下面的「重新扫描」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         // v1.62：melonDS 的自动探测要求"至少一对 .sav + 同名 ROM"，新设备只拷了 ROM、
         // 还没玩过时一个都认不出。这类用户其实 ROM 都齐了，只差把目录绑上——
