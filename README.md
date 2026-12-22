@@ -4,8 +4,8 @@
 
 把 8 家安卓模拟器的存档通过 **WebDAV** 同步到你自己的云盘，支持换机恢复。App 不上传存档内容到任何第三方服务，云盘由你自己提供。
 
-> 当前基线：**App 0.3.40（versionCode 43）· 架构 v1.86 · UI v0.54 · 单测 832 例全绿**。
-> 整链在多台真机验过（Redmi K80 至尊版 / razr 2022 / 双 MI MAX / RK3528 盒子），文件层与恢复链路可用；少量进度级往返见文末边界。
+> 当前基线：**App 0.3.48（versionCode 51）· 架构 v1.91 · UI v0.57 · 单测 870 例全绿**（已发版 `v0.3.48`）。
+> 整链在多台真机验过（Redmi K80 至尊版 / razr 2022 / OnePlus 9R / 双 MI MAX / RK3528 盒子），文件层与恢复链路可用；少量进度级往返见文末边界。
 >
 > 许可：**源代码 MIT**（见 [LICENSE](LICENSE)）；随包分发的离线游戏名库 `game-names.tsv`、图标与截图**不在 MIT 范围**，来源与条款见 [NOTICE.md](NOTICE.md)。
 
@@ -25,7 +25,7 @@
 
 RetroArch · melonDS · PPSSPP · Citra / Azahar（3DS）· DraStic（NDS）· ARMSX2（PS2）· DuckStation（PS1）· Vita3K（PS Vita）。
 
-各家的存档落点、必需设置与不支持的形状**写在用户指南 §5**；适配状态与设计决策在模拟器支持清单。注意：RetroArch 只认核心分层、melonDS 只认「Save next to ROM file」、3DS / Vita3K 必须把数据目录外置到共享存储、Vita3K 只认用户 00——这些是硬前提，不满足就扫不到或同步无效。
+各家的存档落点、必需设置与不支持的形状**写在用户指南 §5**；适配状态与设计决策在模拟器支持清单。注意：RetroArch 只认核心分层、melonDS 支持「Save next to ROM file」与独立存档目录两种配置、3DS / Vita3K 必须把数据目录外置到共享存储、Vita3K 只认用户 00——这些是硬前提，不满足就扫不到或同步无效。
 
 ## 仓库地图
 
@@ -76,6 +76,7 @@ CI 发版只在受保护的 GitHub environment `release` 里经 Secrets 注入�
 
 - 部分模拟器只验到「文件往返一致」，未做「进游戏读回进度」级验证
 - melonDS `.mlN` 即时存档的槽位对应关系按源码推断，未做真机逐槽验证
+- 恢复后保留存档原始 mtime 需系统支持 `utimes`：Android 14+ 可用，Android 7.x 共享存储（如 MI MAX）静默退回恢复时刻；旧云版本没有时间旁路表、找不回原时间
 - 盒子（RK3528）ROM 裁了 DocumentsUI / SAF，做不了需目录选择器的场景；真机测试优先用 K80 或 AVD
 - 不做常驻后台；并发同步未测；两台设备各改一次不收敛（会并存多版本，需人工挑一版）
 
