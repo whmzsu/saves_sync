@@ -39,6 +39,23 @@ object ProgressText {
     fun pullFraction(p: PullProgress): Float =
         if (p.total <= 0) 0f else ((p.index - 1).toFloat() / p.total).coerceIn(0f, 1f)
 
+    /** 恢复中已请求停止、当前份收尾中的主句（v0.3.49）。 */
+    fun pullStopping(progress: PullProgress?): String =
+        if (progress == null) "正在停止…"
+        else "正在停止…（已完成 ${(progress.index - 1).coerceAtLeast(0)}/${progress.total}）"
+
+    /** 恢复停止完成的结果句（v0.3.49）：[downloaded] 成功份数，[total] 本次队列总份数。 */
+    fun pullStopped(downloaded: Int, total: Int): String =
+        "已停止：已恢复 $downloaded 个，剩余 ${(total - downloaded).coerceAtLeast(0)} 个未恢复"
+
+    /** 主页同步已请求停止、当前传输收尾中的节奏带句（v0.3.49）。 */
+    fun homeSyncStopping(transfers: Int): String =
+        if (transfers > 0) "正在停止…（已完成 $transfers 次传输）" else "正在停止…"
+
+    /** 主页同步停止完成后的节奏带句（v0.3.49）；不写失败、也不说"同步完成"。 */
+    fun syncStopped(transfers: Int): String =
+        "已停止同步，完成 $transfers 次传输，其余未处理"
+
     /** 主页同步按钮：同步中固定「同步中…」，只有预检阶段（尚无进度句）沿用阶段名。 */
     fun homeButtonLabel(syncing: Boolean, progress: SyncProgress?, stageLabel: String?): String = when {
         !syncing -> "同步存档"
@@ -46,14 +63,31 @@ object ProgressText {
         else -> stageLabel ?: "同步中…"
     }
 
-    /** 主页节奏带那一行：未同步时是原有节奏文案；同步中优先具体进度句。 */
+    /** 主页取消按钮：未请求停止时「取消」，已请求时「正在停止…」。 */
+    fun homeCancelLabel(stopping: Boolean): String = if (stopping) "正在停止…" else "取消"
+
+    /** 恢复页主按钮：恢复中变成取消入口，已请求停止后禁用。 */
+    fun restoreButtonLabel(pulling: Boolean, stopping: Boolean, selectedCount: Int): String = when {
+        !pulling -> "恢复 $selectedCount 个存档"
+        stopping -> "正在停止…"
+        else -> "取消恢复"
+    }
+
+    /**
+     * 主页节奏带那一行：未同步时是原有节奏文案；同步中优先具体进度句。
+     * [stoppedText] 非空 = 上一轮被用户停止（v0.3.49），一直显示到下次同步开始。
+     */
     fun homeSyncLine(
         syncing: Boolean,
         progress: SyncProgress?,
         stageLabel: String?,
         idle: String,
+        stoppedText: String? = null,
+        stopping: Boolean = false,
+        transfers: Int = 0,
     ): String = when {
-        !syncing -> idle
+        !syncing -> stoppedText ?: idle
+        stopping -> homeSyncStopping(transfers)
         progress != null -> sync(progress)
         // 预检阶段（首次相遇检查）只有阶段名「检查云端…」→ 补成「正在检查云端…」
         stageLabel != null -> "正在${stageLabel.trimEnd('…', '.')}…"

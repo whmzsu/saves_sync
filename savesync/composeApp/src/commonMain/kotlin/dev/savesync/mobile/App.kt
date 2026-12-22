@@ -14,12 +14,14 @@ import androidx.compose.ui.Modifier
 import dev.savesync.mobile.domain.CloudConfig
 import dev.savesync.mobile.domain.SyncScope
 import dev.savesync.mobile.sync.BackupRestoreResult
+import dev.savesync.mobile.sync.CancelSignal
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsage
 import dev.savesync.mobile.sync.FirstMeetItem
 import dev.savesync.mobile.sync.FirstMeetReport
 import dev.savesync.mobile.sync.PullProgress
 import dev.savesync.mobile.sync.RestoreRefusal
+import dev.savesync.mobile.sync.SyncPhase
 import dev.savesync.mobile.sync.SyncProgress
 import dev.savesync.mobile.ui.CloudConfigScreen
 import dev.savesync.mobile.ui.CloudConfigController
@@ -35,6 +37,7 @@ import dev.savesync.mobile.ui.FirstMeetDialog
 import dev.savesync.mobile.ui.FirstMeetWorking
 import dev.savesync.mobile.ui.PendingScreen
 import dev.savesync.mobile.ui.PeriodicSchedule
+import dev.savesync.mobile.ui.ProgressText
 import dev.savesync.mobile.ui.PlatformBackHandler
 import dev.savesync.mobile.ui.RestoreScreen
 import dev.savesync.mobile.ui.ResultScreen
@@ -62,6 +65,11 @@ fun App(container: AppContainer, startAt: String? = null) {
     var syncingLabel by remember { mutableStateOf<String?>(null) }
     /** 同步实时进度（v0.3.48）：只在手动同步期间非空；结束后清空，由结果页接管。 */
     var syncProgress by remember { mutableStateOf<SyncProgress?>(null) }
+    /** 阶段边界取消信号（v0.3.49）：只在手动同步期间非空，点在取消按钮上置位。 */
+    var syncCancel by remember { mutableStateOf<CancelSignal?>(null) }
+    var syncingStopping by remember { mutableStateOf(false) }
+    /** 上一轮同步被用户停止后的节奏带文案；下次同步开始清空。 */
+    var syncStoppedText by remember { mutableStateOf<String?>(null) }
     var outcome by remember { mutableStateOf<SyncOutcome?>(null) }
     /**
      * 请求打开「手动指定目录」弹窗（v1.24）。
@@ -223,25 +231,52 @@ fun App(container: AppContainer, startAt: String? = null) {
      *   不并进结果就会显示"本机已是最新"——用户刚选了用云端的，却看不到取回了几个，
      *   会以为选择没生效。
      */
+    /** 请求在阶段边界停止同步：当前传输跑完才停，不中途掐断 HTTP 流或写盘。 */
+    fun requestCancelSync() {
+        val signal = syncCancel ?: return
+        if (!syncing || syncingStopping) return
+        signal.request()
+        syncingStopping = true
+    }
+
     suspend fun performSync(target: SyncScope, label: String, extraDownloaded: Int = 0) {
         syncing = true
+        syncingStopping = false
+        syncStoppedText = null
         // v0.3.48：同步中按钮固定「同步中…」，具体进度句由 syncProgress 接管（节奏带那一行）。
         // label 仍保留在签名里供调用方标注触发原因，但不再直接显示成静态标签。
         syncingLabel = null
         syncProgress = null
+        val signal = CancelSignal()
+        syncCancel = signal
+        var lastTransfers = 0
         val result = runCatching {
-            container.runSync(target) { p -> syncProgress = p }
+            container.runSync(target, { p ->
+                syncProgress = p
+                if (p.phase == SyncPhase.UPLOAD || p.phase == SyncPhase.DOWNLOAD) {
+                    lastTransfers = p.transferOrdinal
+                }
+            }, signal)
         }.getOrElse {
             SyncOutcome(ran = true, failed = 1, errorMessage = it.message ?: "同步失败")
         }
+        syncCancel = null
+        syncing = false
+        syncingStopping = false
+        syncingLabel = null
+        syncProgress = null
+        if (result.cancelled) {
+            // v0.3.49：主动停止既不是失败也不是"同步完成"，留主页、节奏带说清已完成几次传输
+            syncStoppedText = ProgressText.syncStopped(lastTransfers)
+            refresh()
+            return
+        }
+        syncStoppedText = null
         outcome = if (extraDownloaded > 0) {
             result.copy(downloaded = result.downloaded + extraDownloaded)
         } else {
             result
         }
-        syncing = false
-        syncingLabel = null
-        syncProgress = null
         refresh()
         screen = Screen.Result
     }
@@ -257,6 +292,9 @@ fun App(container: AppContainer, startAt: String? = null) {
         if (syncing) return
         scope.launch {
             syncing = true
+            syncingStopping = false
+            syncStoppedText = null
+            syncCancel = null
             syncProgress = null
             syncingLabel = "检查云端…"
             val meet = runCatching {
@@ -288,6 +326,9 @@ fun App(container: AppContainer, startAt: String? = null) {
                     syncing = syncing,
                     syncingLabel = syncingLabel,
                     syncProgress = syncProgress,
+                    syncingStopping = syncingStopping,
+                    syncStoppedText = syncStoppedText,
+                    onCancelSync = { requestCancelSync() },
                     onConnectCloud = {
                         cloudBackTo = Screen.Home
                         screen = Screen.CloudConfig

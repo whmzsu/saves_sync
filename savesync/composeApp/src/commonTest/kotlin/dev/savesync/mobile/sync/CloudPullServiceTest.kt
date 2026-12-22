@@ -9,6 +9,7 @@ import dev.savesync.mobile.domain.SaveKind
 import dev.savesync.mobile.domain.SaveSlot
 import dev.savesync.mobile.domain.SaveVersion
 import dev.savesync.mobile.domain.SlotKind
+import dev.savesync.mobile.fs.EntryKind
 import dev.savesync.mobile.domain.VersionState
 import dev.savesync.mobile.spi.EmulatorAdapter
 import dev.savesync.mobile.spi.EmulatorInstance
@@ -279,6 +280,40 @@ class CloudPullServiceTest {
             ),
             seen,
         )
+    }
+
+    /**
+     * v0.3.49：取消只在**份边界**生效。请求到达时当前份正走到 WRITING，
+     * 必须让它完整写回+核对，下一份才停；不掐断写盘、不发布清单、不记失败。
+     */
+    @Test
+    fun `恢复取消在份边界生效 当前份完整跑完 后续份不发起`() = runTest {
+        val k = kit(
+            refs = listOf(
+                RemoteSlotRef("psp:ULJM05440", "SAVEDATA/ULJM05440", SlotKind.FILE),
+                RemoteSlotRef("psp:ULJM05441", "SAVEDATA/ULJM05441", SlotKind.FILE),
+            ),
+        )
+        seedFile(k, gameId = "psp:ULJM05440", path = "SAVEDATA/ULJM05440", text = "A")
+        seedFile(k, gameId = "psp:ULJM05441", path = "SAVEDATA/ULJM05441", text = "B")
+        val plan = k.service.plan().getOrThrow()
+        val keys = plan.items.mapNotNull { it.defaultVersionKey }.toSet()
+        val signal = CancelSignal()
+        val seen = mutableListOf<PullProgress>()
+
+        val outcome = k.service.pull(plan, keys, cancel = signal) { p ->
+            seen += p
+            if (p.phase == PullPhase.WRITING) signal.request()
+        }
+
+        assertTrue(outcome.cancelled)
+        assertEquals(1, outcome.downloaded)
+        assertEquals(2, outcome.total)
+        assertEquals(0, outcome.errors.size)
+        assertFalse(outcome.manifestPublished, "没跑完整个清单就不发布清单")
+        assertEquals(3, seen.size, "第二份的 DOWNLOADING 都不该出现")
+        assertEquals("A", k.fs.readBytes(plan.items[0].localPath)?.decodeToString())
+        assertEquals(EntryKind.MISSING, k.fs.kind(plan.items[1].localPath), "第二份不应被写回")
     }
 
     @Test

@@ -41,6 +41,8 @@ data class SyncOutcome(
     val uncheckedReason: String? = null,
     val note: String? = null,
     val errorMessage: String? = null,
+    /** 用户在阶段边界请求了停止（v0.3.49）：不是失败，也不能说"同步完成"。 */
+    val cancelled: Boolean = false,
 ) {
     val changed: Int get() = uploaded + downloaded
 

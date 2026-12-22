@@ -24,6 +24,7 @@ import dev.savesync.mobile.ui.SyncOutcome
 import dev.savesync.mobile.sync.PullOutcome
 import dev.savesync.mobile.sync.PullProgress
 import dev.savesync.mobile.sync.RevalidateReport
+import dev.savesync.mobile.sync.CancelSignal
 import dev.savesync.mobile.sync.SyncProgress
 
 /**
@@ -107,9 +108,10 @@ class AppContainer(
      * 手动同步（T4a/T4b）。未连云盘时返回 `ran=false`。
      *
      * 第二参是实时进度回调（v0.3.48，数量口径见 `SyncProgress`）：默认空实现 = 不看进度。
+     * 第三参是阶段边界取消信号（v0.3.49）：默认 null = 不可取消（周期检查/单测）。
      */
-    val runSync: suspend (SyncScope, suspend (SyncProgress) -> Unit) -> SyncOutcome =
-        { _, _ -> SyncOutcome(ran = false, note = "尚未连接云盘") },
+    val runSync: suspend (SyncScope, suspend (SyncProgress) -> Unit, CancelSignal?) -> SyncOutcome =
+        { _, _, _ -> SyncOutcome(ran = false, note = "尚未连接云盘") },
     /**
      * T2 周期检查（v1.23）。
      *
@@ -122,7 +124,7 @@ class AppContainer(
     val newRestoreController: () -> RestoreController = {
         RestoreController(
             planner = { Result.failure(IllegalStateException("尚未连接云盘")) },
-            puller = { _, _, _ -> PullOutcome() },
+            puller = { _, _, _, _ -> PullOutcome() },
             deleter = null,
         )
     },

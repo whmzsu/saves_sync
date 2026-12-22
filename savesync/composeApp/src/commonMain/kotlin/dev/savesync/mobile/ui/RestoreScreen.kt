@@ -176,7 +176,7 @@ fun RestoreScreen(
                 // "本机没有的"收成一个显式按钮；已勾任意项时给一个全不选出口。
                 // v0.3.48：恢复中这一行换成实时进度块（数量口径，不做字节）
                 if (state.pulling) {
-                    PullProgressBlock(state.pullProgress)
+                    PullProgressBlock(state.pullProgress, state.stopping)
                 } else if (state.plan != null && !state.loading && state.error == null && !state.finished) {
                     // v0.56：搜索时「本机没有的」计数与一键全选都只算当前匹配到的项；
                     // 已选总数仍是全局的——被筛掉的已选项不会悄悄取消，用括号明说有几个看不见
@@ -224,11 +224,16 @@ fun RestoreScreen(
                         Button(onClick = onBack, modifier = Modifier.height(48.dp)) { Text("完成") }
                     } else {
                         Button(
-                            onClick = { scope.launch { controller.restore() } },
-                            enabled = state.canRestore,
+                            onClick = {
+                                if (state.pulling) controller.requestCancel()
+                                else scope.launch { controller.restore() }
+                            },
+                            // v0.3.49：恢复中主按钮转为「取消恢复」；已请求停止后禁用，
+                            // 当前份完整写回才收尾（返回键仍拦截，不能靠退页中止）。
+                            enabled = if (state.pulling) !state.stopping else state.canRestore,
                             modifier = Modifier.height(48.dp),
                         ) {
-                            Text(if (state.pulling) "恢复中…" else "恢复 ${state.selectedCount} 个存档")
+                            Text(ProgressText.restoreButtonLabel(state.pulling, state.stopping, state.selectedCount))
                         }
                     }
                 }
@@ -331,23 +336,24 @@ fun RestoreScreen(
 }
 
 /**
- * 恢复中的进度块（v0.3.48）。
+ * 恢复中的进度块（v0.3.48，v0.3.49 加停止态）。
  *
  * 主句 `正在恢复 k/N：名字` + 份内阶段副行 + 确定进度条 = 已完成份数 / 总份数。
  * 还没有第一份的回报时只写「正在恢复…」，不画确定条（不编造 0% 以外的数）。
+ * [stopping] 时主句换「正在停止…（已完成 k/N）」，阶段副行留着说明当前份还在收尾。
  */
 @Composable
-private fun PullProgressBlock(progress: PullProgress?) {
+private fun PullProgressBlock(progress: PullProgress?, stopping: Boolean = false) {
     Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         if (progress == null) {
             Text(
-                "正在恢复…",
+                if (stopping) "正在停止…" else "正在恢复…",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
             Text(
-                ProgressText.pull(progress),
+                if (stopping) ProgressText.pullStopping(progress) else ProgressText.pull(progress),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth(),
             )

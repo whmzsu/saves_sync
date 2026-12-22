@@ -62,6 +62,12 @@ fun HomeScreen(
     syncingLabel: String? = null,
     /** 同步实时进度（v0.3.48）：仅在 [syncing] 期间由回调写入；null 时退回阶段标签/「同步中…」。 */
     syncProgress: SyncProgress? = null,
+    /** 已请求停止、当前传输收尾中（v0.3.49）：取消按钮禁用并显示「正在停止…」。 */
+    syncingStopping: Boolean = false,
+    /** 上一轮同步被用户停止后的节奏带文案（v0.3.49）：显示到下次同步开始。 */
+    syncStoppedText: String? = null,
+    /** 请求在阶段边界停止同步（v0.3.49）。 */
+    onCancelSync: () -> Unit = {},
     onConnectCloud: () -> Unit = {},
     onScan: () -> Unit = {},
     onAddCustom: () -> Unit = {},
@@ -135,6 +141,16 @@ fun HomeScreen(
                         Text("从云端恢复")
                     }
                     Spacer(Modifier.width(12.dp))
+                    // v0.3.49：同步中给显式「取消」，已请求停止后禁用并显示「正在停止…」。
+                    // 阶段边界才生效：当前传输完整跑完才停，不中途掐断 HTTP 流或写盘。
+                    if (syncing) {
+                        TextButton(
+                            onClick = onCancelSync,
+                            enabled = !syncingStopping,
+                            modifier = Modifier.height(56.dp),
+                        ) { Text(ProgressText.homeCancelLabel(syncingStopping)) }
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Button(
                         onClick = onSyncAll,
                         enabled = state.ready && !syncing,
@@ -163,7 +179,11 @@ fun HomeScreen(
         ) {
             CloudLine(state, onConnectCloud)
             Spacer(Modifier.height(8.dp))
-            RhythmBar(state, now, syncing, syncProgress, syncingLabel, onToggleAuto)
+            RhythmBar(
+                state, now, syncing, syncProgress, syncingLabel, onToggleAuto,
+                syncingStopping = syncingStopping, syncStoppedText = syncStoppedText,
+                transfers = syncProgress?.transferOrdinal ?: 0,
+            )
             // 坏掉的根必须先于列表出现：否则用户只看到"N 个存档"变成 0，以为档没了
             BrokenBanner(state.brokenRoots, onScan)
             // 并列版本（v1.76）：不主动去恢复页就永远发现不了的事，主页得提一句
@@ -410,6 +430,9 @@ private fun RhythmBar(
     syncProgress: SyncProgress?,
     syncingLabel: String?,
     onToggleAuto: (Boolean) -> Unit,
+    syncingStopping: Boolean = false,
+    syncStoppedText: String? = null,
+    transfers: Int = 0,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -424,7 +447,10 @@ private fun RhythmBar(
                 // 原来这里是"同步中… 剩 N"，N 取的是待确认删除数——同步进度里混进一个
                 // 跟同步无关的数，读起来像"还剩 2 个没传完"（v1.66 去掉）。
                 // v0.3.48：同步中显示实时进度句（数量口径，见 ProgressText）；未同步时照旧是节奏文案
-                text = ProgressText.homeSyncLine(syncing, syncProgress, syncingLabel, state.rhythm(now)),
+                text = ProgressText.homeSyncLine(
+                    syncing, syncProgress, syncingLabel, state.rhythm(now),
+                    stoppedText = syncStoppedText, stopping = syncingStopping, transfers = transfers,
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

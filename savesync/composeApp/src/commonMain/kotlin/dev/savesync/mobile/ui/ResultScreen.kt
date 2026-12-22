@@ -60,6 +60,17 @@ fun ResultScreen(
                     )
                 }
 
+                // v0.3.49：用户主动停止（防御性分支；正常路径留在主页由节奏带显示）
+                outcome.cancelled -> {
+                    Text("已停止同步", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        ProgressText.syncStopped(outcome.changed + outcome.keptBoth),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 // 保护性中止：一个文件都没传，也不能说"已是最新"（否则用户以为同步过了）
                 outcome.blocked > 0 -> {
                     Text("已暂停同步", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)

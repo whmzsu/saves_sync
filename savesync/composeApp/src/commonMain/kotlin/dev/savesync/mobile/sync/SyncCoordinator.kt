@@ -69,6 +69,8 @@ class SyncCoordinator(
         val uncheckedReason: String? = null,
         /** 自动被手动抢占 / AUTO_OFF 下检出变化——UI 据此画横幅。 */
         val note: String? = null,
+        /** 用户在阶段边界请求了停止（v0.3.49）：不是失败，也不写成功状态。 */
+        val cancelled: Boolean = false,
     ) {
         /**
          * 一个根都没能检查。
@@ -86,6 +88,8 @@ class SyncCoordinator(
         val deferred: CompletableDeferred<RunResult>,
         /** 本次请求的进度回调（v0.3.48）；随请求排进队列，由 drainer 执行时用。 */
         val onProgress: suspend (SyncProgress) -> Unit = {},
+        /** 手动同步的阶段边界取消信号（v0.3.49）；周期检查为 null。 */
+        val cancel: CancelSignal? = null,
     )
 
     private val mutex = Mutex()
@@ -105,9 +109,12 @@ class SyncCoordinator(
     suspend fun run(
         source: TriggerSource,
         scope: SyncScope,
+        /** 阶段边界取消信号（v0.3.49）；周期检查为 null。放在进度回调之前，
+         *  保证既有 `run(source, scope) { ... }` 的尾随 lambda 仍绑在回调上。 */
+        cancel: CancelSignal? = null,
         onProgress: suspend (SyncProgress) -> Unit = {},
     ): RunResult {
-        val request = Queued(source, scope, CompletableDeferred(), onProgress)
+        val request = Queued(source, scope, CompletableDeferred(), onProgress, cancel)
         val becomeDrainer = mutex.withLock {
             enqueue(request)
             if (!busy && !request.deferred.isCompleted) {
@@ -183,7 +190,9 @@ class SyncCoordinator(
 
             if (next.deferred.isCompleted) continue // 入队时已被并入全量
             val result = try {
-                execute(next.source, next.scope, next.onProgress)
+                execute(next.source, next.scope, next.onProgress, next.cancel)
+            } catch (t: SyncCancelledException) {
+                throw t // 受控中止绝不能被记成 COORDINATOR_ERROR
             } catch (t: Throwable) {
                 val at = clock.nowMillis()
                 stateStore.markFailure(SYNC_ALL, at, "COORDINATOR_ERROR", t.message ?: "", at)
@@ -201,6 +210,7 @@ class SyncCoordinator(
         source: TriggerSource,
         scope: SyncScope,
         onProgress: suspend (SyncProgress) -> Unit,
+        cancel: CancelSignal?,
     ): RunResult {
         val config = configProvider()
         val now = clock.nowMillis()
@@ -233,7 +243,25 @@ class SyncCoordinator(
         /** 每个模拟器自己的待确认删除数（一个模拟器可能有多个根，按 emulatorId 求和）。 */
         val pendingByEmulator = HashMap<String, Int>()
 
+        // v0.3.49：停止既不是失败也不算"这一轮全量成功"——已完成传输自己落了 base/snapshot，
+        // 但没跑过的根不能被 markSuccess 说成已同步；markRemoteCheck 照实记（确实连过云端）。
+        suspend fun stopped(): RunResult {
+            if (remoteChecked) stateStore.markRemoteCheck(clock.nowMillis())
+            return RunResult(
+                source = source,
+                scope = scope,
+                decision = decision,
+                scannedRoots = scanned,
+                changedRoots = changed,
+                remoteChecked = remoteChecked,
+                reconcile = aggregate,
+                note = "cancelled-by-user",
+                cancelled = true,
+            )
+        }
+
         for ((i, original) in roots.withIndex()) {
+            if (cancel?.isRequested == true) return stopped()
             val rootNo = i + 1
             // 手动请求在队列里 → 自动源在 root 边界让位（不打断单次写盘）
             val manualPending = mutex.withLock { queue.any { it.source.isManual && !it.deferred.isCompleted } }
@@ -307,6 +335,10 @@ class SyncCoordinator(
                 )
             )
             val transferSink: suspend (TransferEvent) -> Unit = { ev ->
+                // v0.3.49：真正发起上传/下载**之前**检查停止信号。抛受控中止，
+                // 由 DavRemoteReconciler 重抛、execute 捕获；当前这一份不受影响，
+                // 决不中途掐断 HTTP 流或写盘。
+                if (cancel?.isRequested == true) throw SyncCancelledException()
                 transfers++
                 onProgress(
                     SyncProgress(
@@ -316,10 +348,14 @@ class SyncCoordinator(
                     )
                 )
             }
-            val r = if (reconciler is ProgressAwareReconciler) {
-                reconciler.reconcile(binding, transferSink)
-            } else {
-                reconciler.reconcile(binding)
+            val r = try {
+                if (reconciler is ProgressAwareReconciler) {
+                    reconciler.reconcile(binding, transferSink)
+                } else {
+                    reconciler.reconcile(binding)
+                }
+            } catch (cancelled: SyncCancelledException) {
+                return stopped()
             }
             // 待确认删除要**按模拟器分开记**：直接把 aggregate 总值写给每一行（v1.64 之前）
             // 会让三个模拟器都显示别人的数——主页三张卡各挂一个不属于自己的待办。

@@ -18,6 +18,7 @@ import dev.savesync.mobile.util.sha256Hex
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -137,6 +138,16 @@ class DavRemoteReconcilerTest {
         val downloadEvents = mutableListOf<TransferEvent>()
         g.reconciler().reconcile(b) { downloadEvents += it }
         assertEquals(listOf(TransferEvent(SyncPhase.DOWNLOAD, "psp:A")), downloadEvents)
+    }
+
+    /** v0.3.49：`runCatching` 必须把传输边界的取消异常重抛，绝不能记成 reconcile 失败。 */
+    @Test
+    fun `传输边界的取消异常不被当失败吞掉`() = runBlocking {
+        val f = F("hello")
+        assertFailsWith<SyncCancelledException> {
+            f.reconciler().reconcile(b) { throw SyncCancelledException() }
+        }
+        assertEquals(0, f.versions.bySlot("psp:A", "SAVEDATA/A/DATA.BIN").size, "被拦下时这次上传还没发生")
     }
 
     @Test

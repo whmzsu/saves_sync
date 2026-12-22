@@ -219,8 +219,12 @@ data class PullOutcome(
     /** 逐条失败原因，最多保留若干条（不合并成一句"部分失败"）。 */
     val errors: List<String> = emptyList(),
     val manifestPublished: Boolean = false,
+    /** 用户在阶段边界请求了停止（v0.3.49）：不是失败，也不代表"全部恢复完"。 */
+    val cancelled: Boolean = false,
+    /** 本次实际进入队列的份数（v0.3.49）：与 `PullProgress.total` 同源，供停止文案算剩余。 */
+    val total: Int = 0,
 ) {
-    val clean: Boolean get() = failed == 0
+    val clean: Boolean get() = failed == 0 && !cancelled
 }
 
 /**
@@ -502,6 +506,9 @@ class CloudPullService(
     suspend fun pull(
         plan: PullPlan,
         selection: Set<String>,
+        /** 阶段边界取消信号（v0.3.49）：每份**开始前**检查，当前份跑完才停。
+         *  放在进度回调之前，保证既有 `pull(plan, keys) { ... }` 的尾随 lambda 仍绑在回调上。 */
+        cancel: CancelSignal? = null,
         onProgress: suspend (PullProgress) -> Unit = {},
     ): PullOutcome {
         val chosen = plan.items.mapNotNull { item ->
@@ -512,9 +519,16 @@ class CloudPullService(
         if (chosen.isEmpty()) return PullOutcome()
 
         var downloaded = 0
+        var stopped = false
         val errors = ArrayList<String>()
         val total = chosen.size
         for ((i, pair) in chosen.withIndex()) {
+            // v0.3.49：已请求停止 → 不再发起下一份；当前份已经完整跑完（含写回与核对），
+            // 不会出现半截本地档。分母 N 不变，UI 据此算「剩余 N−k 个未恢复」。
+            if (cancel?.isRequested == true) {
+                stopped = true
+                break
+            }
             val (item, version) = pair
             val index = i + 1
             // 进入队列就报第一句：适配器已不可用/取版本失败的那份也占一个序号——
@@ -534,8 +548,9 @@ class CloudPullService(
                 .onFailure { errors += "${item.displayName}：${it.message ?: "恢复失败"}" }
         }
 
-        val published = manifest?.publish() ?: false
-        return PullOutcome(downloaded, errors.size, errors.take(5), published)
+        // 被中途停止时没有跑完整个清单，不发布清单（下一轮恢复/同步会照常发布）
+        val published = if (stopped) false else (manifest?.publish() ?: false)
+        return PullOutcome(downloaded, errors.size, errors.take(5), published, cancelled = stopped, total = total)
     }
 
     private suspend fun pullOne(

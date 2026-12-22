@@ -57,6 +57,7 @@ import dev.savesync.mobile.sync.BackupPlace
 import dev.savesync.mobile.sync.BackupRestoreService
 import dev.savesync.mobile.sync.BackupRow
 import dev.savesync.mobile.sync.BackupUsageService
+import dev.savesync.mobile.sync.CancelSignal
 import dev.savesync.mobile.sync.CloudPullService
 import dev.savesync.mobile.sync.RootValidator
 import dev.savesync.mobile.sync.ScanService
@@ -361,10 +362,10 @@ class MainActivity : ComponentActivity() {
                 }
             },
             appVersion = appVersionName(),
-            runSync = { scope, onProgress -> runSyncWith(
+            runSync = { scope, onProgress, cancel -> runSyncWith(
                 TriggerSource.T4A_MANUAL_ALL.takeIf { scope == SyncScope.All } ?: TriggerSource.T4B_MANUAL_SINGLE,
                 scope, database, http, configStore, credentials, settingsStore, scanService,
-                onProgress = onProgress,
+                onProgress = onProgress, cancel = cancel,
             ) },
             // T2 周期检查：与手动同一个引擎，只是源不同（不跳结果页、不打转圈）
             runPeriodicCheck = {
@@ -433,9 +434,9 @@ class MainActivity : ComponentActivity() {
                             service.plan()
                         }
                     },
-                    puller = { plan, selection, onProgress ->
+                    puller = { plan, selection, onProgress, cancel ->
                         val service = buildPullService(database, http, configStore, credentials, settingsStore)
-                        service?.pull(plan, selection, onProgress)
+                        service?.pull(plan, selection, cancel, onProgress)
                             ?: PullOutcome(failed = 1, errors = listOf("请先连接云盘"))
                     },
                     deleter = { ref, versionKey ->
@@ -552,6 +553,8 @@ class MainActivity : ComponentActivity() {
         scanService: ScanService,
         /** 实时进度（v0.3.48）；null = 不看（周期自动检查保持静默）。 */
         onProgress: (suspend (SyncProgress) -> Unit)? = null,
+        /** 阶段边界取消信号（v0.3.49）；null = 不可取消（周期自动检查）。 */
+        cancel: CancelSignal? = null,
     ): SyncOutcome {
         val cfg = configStore.load()
         val password = credentials.load(CredentialStore.KEY_WEBDAV_PASSWORD)
@@ -576,7 +579,7 @@ class MainActivity : ComponentActivity() {
         val relay: suspend (SyncProgress) -> Unit = { p ->
             onProgress?.let { withContext(Dispatchers.Main) { it(p) } }
         }
-        return toOutcome(coordinator.run(source, scope, relay))
+        return toOutcome(coordinator.run(source, scope, cancel, relay))
     }
 
     /**
@@ -676,6 +679,7 @@ class MainActivity : ComponentActivity() {
             uncheckedReason = r.uncheckedReason,
             note = r.note,
             errorMessage = c?.errorMessage,
+            cancelled = r.cancelled,
         )
     }
 

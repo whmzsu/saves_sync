@@ -131,7 +131,11 @@ class DavRemoteReconciler(
             result = runCatching { reconcileOne(adapter, binding, slot, now, onTransfer) }
                 .fold(
                     onSuccess = { result.merge(it) },
-                    onFailure = { result.copy(failed = result.failed + 1, errorMessage = it.message ?: "reconcile 失败") },
+                    onFailure = {
+                        // v0.3.49：用户请求停止时在传输边界抛出的受控中止，绝不能被记成"同步失败"
+                        if (it is SyncCancelledException) throw it
+                        result.copy(failed = result.failed + 1, errorMessage = it.message ?: "reconcile 失败")
+                    },
                 )
         }
 

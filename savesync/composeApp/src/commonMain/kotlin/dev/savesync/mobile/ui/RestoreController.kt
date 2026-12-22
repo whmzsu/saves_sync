@@ -1,5 +1,6 @@
 package dev.savesync.mobile.ui
 
+import dev.savesync.mobile.sync.CancelSignal
 import dev.savesync.mobile.sync.LocalPresence
 import dev.savesync.mobile.spi.RemoteSlotRef
 import dev.savesync.mobile.domain.GameIds
@@ -55,6 +56,11 @@ data class RestoreUiState(
      * 数量口径：`index/total` 来自 `CloudPullService.pull` 的实时回调；不做字节/百分比。
      */
     val pullProgress: PullProgress? = null,
+    /**
+     * 已请求停止、当前份正在收尾（v0.3.49）：[pulling] 仍为 true，控件继续锁定、
+     * 返回键仍拦截；这一份完整写回后才结束，随后显示停止结果并保留选择集。
+     */
+    val stopping: Boolean = false,
 ) {
     val selectedCount: Int get() = selected.size
     /** 「本机没有的」条数（v0.54）：页级「全选本机没有的（S）」上的数字。 */
@@ -92,8 +98,14 @@ class RestoreController(
     private val planner: suspend () -> Result<PullPlan>,
     /**
      * @param onProgress 实时恢复进度（v0.3.48）：由 `CloudPullService.pull` 按份数与阶段上报。
+     * @param cancel 阶段边界取消信号（v0.3.49）：每份开始前检查，当前份完整跑完才停。
      */
-    private val puller: suspend (PullPlan, Set<String>, suspend (PullProgress) -> Unit) -> PullOutcome,
+    private val puller: suspend (
+        PullPlan,
+        Set<String>,
+        suspend (PullProgress) -> Unit,
+        CancelSignal?,
+    ) -> PullOutcome,
     /** 删除云端版本（v1.74）；null = 不支持（老装配/自测），UI 会隐藏删除入口。 */
     private val deleter: (suspend (RemoteSlotRef, String) -> Result<Unit>)? = null,
 ) {
@@ -101,6 +113,18 @@ class RestoreController(
 
     private val _state = MutableStateFlow(RestoreUiState())
     val state: StateFlow<RestoreUiState> = _state.asStateFlow()
+
+    /** 当前恢复的取消信号（v0.3.49）：只在 [RestoreUiState.pulling] 期间非空。 */
+    private var activeCancel: CancelSignal? = null
+
+    /** 请求在阶段边界停止：当前份完整跑完才结束，期间不可重复请求。 */
+    fun requestCancel() {
+        val signal = activeCancel ?: return
+        val cur = _state.value
+        if (!cur.pulling || cur.stopping) return
+        signal.request()
+        _state.value = cur.copy(stopping = true)
+    }
 
     suspend fun start() {
         // v0.56：重扫 / 删除刷新不改视图状态——搜索词与折叠分组原样保留（组还在就还折着），
@@ -298,19 +322,36 @@ class RestoreController(
             _state.value = current.copy(message = "请至少勾选一个存档")
             return false
         }
-        _state.value = current.copy(pulling = true, message = null, pullProgress = null)
+        val signal = CancelSignal()
+        activeCancel = signal
+        _state.value = current.copy(pulling = true, stopping = false, message = null, pullProgress = null, outcome = null)
         val outcome = runCatching {
-            puller(plan, current.selected) { p ->
+            puller(plan, current.selected, { p ->
                 // v0.3.48：只认 pulling 期间的进度——操作已结束后的迟到回调不能把进度写回来
                 if (_state.value.pulling) {
                     _state.value = _state.value.copy(pullProgress = p)
                 }
-            }
+            }, signal)
         }.getOrElse {
+            activeCancel = null
             _state.value = _state.value.copy(
                 pulling = false,
+                stopping = false,
                 pullProgress = null,
                 message = it.message ?: "恢复失败",
+            )
+            return false
+        }
+        activeCancel = null
+        if (outcome.cancelled) {
+            // v0.3.49：用户主动停止。不是失败，也不是"已恢复完"——
+            // 保留原选择集便于续恢复，不重扫（重扫会清掉选择），不写 outcome（不进完成态）。
+            _state.value = _state.value.copy(
+                pulling = false,
+                stopping = false,
+                pullProgress = null,
+                outcome = null,
+                message = ProgressText.pullStopped(outcome.downloaded, outcome.total),
             )
             return false
         }

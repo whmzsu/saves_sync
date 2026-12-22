@@ -67,4 +67,24 @@ class ProgressTextTest {
         assertEquals("正在检查云端…", ProgressText.homeSyncLine(true, null, "检查云端…", "idle"))
         assertEquals("同步中…", ProgressText.homeSyncLine(true, null, null, "idle"))
     }
+
+    /** v0.3.49：阶段边界取消的三态文案，口径仍是数量，不写失败也不说"完成"。 */
+    @Test
+    fun `停止态文案按已完成份数与传输次数如实报数`() {
+        val p = PullProgress(2, 5, "PokemonBlack", PullPhase.WRITING)
+        assertEquals("正在停止…（已完成 1/5）", ProgressText.pullStopping(p))
+        assertEquals("正在停止…", ProgressText.pullStopping(null))
+        assertEquals("已停止：已恢复 1 个，剩余 4 个未恢复", ProgressText.pullStopped(1, 5))
+        assertEquals("正在停止…（已完成 3 次传输）", ProgressText.homeSyncStopping(3))
+        assertEquals("正在停止…", ProgressText.homeSyncStopping(0))
+        assertEquals("已停止同步，完成 3 次传输，其余未处理", ProgressText.syncStopped(3))
+        assertEquals("取消", ProgressText.homeCancelLabel(false))
+        assertEquals("正在停止…", ProgressText.homeCancelLabel(true))
+        assertEquals("取消恢复", ProgressText.restoreButtonLabel(true, false, 3))
+        assertEquals("正在停止…", ProgressText.restoreButtonLabel(true, true, 3))
+        assertEquals("恢复 3 个存档", ProgressText.restoreButtonLabel(false, false, 3))
+        assertEquals("正在停止…（已完成 3 次传输）", ProgressText.homeSyncLine(true, null, null, "idle", stopping = true, transfers = 3))
+        assertEquals("已停止同步，完成 3 次传输，其余未处理",
+            ProgressText.homeSyncLine(false, null, null, "idle", stoppedText = ProgressText.syncStopped(3)))
+    }
 }

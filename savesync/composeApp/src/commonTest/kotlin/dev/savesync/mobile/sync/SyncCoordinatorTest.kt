@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -345,6 +346,39 @@ class SyncCoordinatorTest {
             ),
             events,
         )
+    }
+
+    /**
+     * v0.3.49：取消只在**传输发起前**生效。当前传输不受影响、下一份及后续根都不再发起；
+     * 不写 markFailure、也不写 markSuccess（没跑完不能谎报全量已同步）。
+     */
+    @Test
+    fun `同步取消在传输边界生效 不记失败也不谎报全量成功`() = runBlocking {
+        val f = Fixture(
+            changed = true,
+            transfers = mapOf(
+                "ppsspp" to listOf(
+                    TransferEvent(SyncPhase.UPLOAD, "PokemonBlack"),
+                    TransferEvent(SyncPhase.DOWNLOAD, "NestedGame"),
+                ),
+                "retroarch" to listOf(TransferEvent(SyncPhase.UPLOAD, "GoldenSun")),
+            ),
+        )
+        val signal = CancelSignal()
+        val events = mutableListOf<SyncProgress>()
+        val r = f.coordinator().run(TriggerSource.T4A_MANUAL_ALL, SyncScope.All, signal) { p ->
+            events += p
+            if (p.phase == SyncPhase.UPLOAD) signal.request()
+        }
+
+        assertTrue(r.cancelled)
+        assertEquals(1, f.reconcileCalls, "第二个根不该再进入对账")
+        assertEquals(1, events.count { it.phase == SyncPhase.UPLOAD || it.phase == SyncPhase.DOWNLOAD })
+        assertNull(f.state.rows["*"]!!.lastSuccessAt, "没跑完不能谎报全量成功")
+        assertNotEquals("FAILED", f.state.rows["*"]!!.lastResult, "主动停止不是失败")
+        // 取消发生在第一个根的对账中途，还没走到 remoteChecked 落位：保守不写，
+        // 下一轮同步照常补记，绝不为了"好看"去猜一个连过云端
+        assertFalse(r.remoteChecked)
     }
 
     @Test
